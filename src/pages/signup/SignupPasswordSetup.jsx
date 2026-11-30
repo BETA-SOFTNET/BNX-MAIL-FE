@@ -69,7 +69,6 @@ const SignupPasswordSetup = () => {
             }
 
             // 2. Call Auth Register
-            console.log("Registration Payload being sent:", payload);
             const registerRes = await authAPI.register(payload);
             const tempToken = registerRes.data?.data?.tempToken;
 
@@ -87,7 +86,7 @@ const SignupPasswordSetup = () => {
             navigate('/login');
 
         } catch (err) {
-            console.error(err);
+            console.error("Registration error:", err?.response?.data?.message || err?.message || 'Registration failed');
             const errMsg = err.response?.data?.message || err.message || 'Registration failed';
             const lower = errMsg.toLowerCase();
 
