@@ -16,7 +16,7 @@ const Send = ({ searchQuery }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleRemoveLabel, openCompose, matchesDateFilter } = useMail();
+  const { emails, totalEmails, loading, isRefreshing, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleRemoveLabel, openCompose, matchesDateFilter } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedRowKey, setSelectedRowKey] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
@@ -162,7 +162,7 @@ const Send = ({ searchQuery }) => {
           className="ml-2 text-xs font-normal"
           style={{ color: theme.subText }}
         >
-          ({visibleEmails.length})
+          ({totalEmails > 0 ? totalEmails : visibleEmails.length})
         </span>
       </h2>
       <button

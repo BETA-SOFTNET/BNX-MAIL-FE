@@ -675,7 +675,8 @@ export const syncSnoozedList = (apiEmails = [], userEmail) => {
  * 2. Seamlessly restores returned/unsnoozed emails with original read/unread status.
  * 3. Eliminates any duplicates.
  */
-export const syncInboxList = (apiEmails = [], userEmail) => {
+export const syncInboxList = (apiEmails = [], userEmail, options = {}) => {
+  const { includeReturned = true } = options || {};
   const list = getStoredSnoozedList(userEmail);
   const now = Date.now();
 
@@ -709,12 +710,12 @@ export const syncInboxList = (apiEmails = [], userEmail) => {
     }
   });
 
-  // 2. Re-insert returned or unsnoozed emails that haven't appeared in backend IMAP Inbox yet
-  const returnedOrUnsnoozed = list.filter(item => {
+  // 2. Re-insert returned or unsnoozed emails only on page 1 so older pages are never polluted
+  const returnedOrUnsnoozed = includeReturned ? list.filter(item => {
     if (item.status === 'snoozed' && item.wakeUpTime <= now) return true;
     if (item.status === 'returned' || item.status === 'unsnoozed') return true;
     return false;
-  });
+  }) : [];
 
   returnedOrUnsnoozed.forEach(item => {
     const msgId = item.messageId ? String(item.messageId).trim() : '';

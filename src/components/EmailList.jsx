@@ -107,7 +107,7 @@ const EmailList = ({
   const [snoozeCoords, setSnoozeCoords] = useState({ top: 0, right: 0 });
 
   // Pagination logic
-  const isClientPaginated = Boolean(isScheduledFolder || isSentFolder || isAllMailFolder);
+  const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder);
   const effectiveTotal = isClientPaginated
     ? emails.length
     : Math.max(totalEmails || 0, emails.length);

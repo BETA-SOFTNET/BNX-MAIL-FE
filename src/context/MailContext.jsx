@@ -131,7 +131,8 @@ export const saveStoredSelfSentEmail = (emailObj, userEmail) => {
     }
 };
 
-export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarredFn, readUids, unreadUids) => {
+export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarredFn, readUids, unreadUids, options = {}) => {
+    const { includeLocalAdditions = true } = options || {};
     if (!userEmail || !Array.isArray(emailsList)) return emailsList;
     const fKey = (folder || '').toLowerCase();
     const selfSentList = getStoredSelfSentEmails(userEmail);
@@ -140,47 +141,51 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
     let result = [...emailsList];
 
     if (fKey === 'sent') {
-        selfSentList.forEach(sMail => {
-            const uidStr = String(sMail.uid ?? sMail.id ?? '');
-            const msgId = sMail.messageId ? String(sMail.messageId) : null;
+        if (includeLocalAdditions) {
+            selfSentList.forEach(sMail => {
+                const uidStr = String(sMail.uid ?? sMail.id ?? '');
+                const msgId = sMail.messageId ? String(sMail.messageId) : null;
 
-            const existingIdx = result.findIndex(m => {
-                const mUid = String(m.uid ?? m.id ?? '');
-                if (uidStr && mUid && mUid === uidStr) return true;
-                if (msgId && m.messageId && String(m.messageId) === msgId) return true;
-                if (isSelfSentEmail(m, userEmail) && m.subject && sMail.subject && m.subject.trim() === sMail.subject.trim()) {
-                    const dateA = new Date(m.date || m.sentDate || m.receivedDate || 0).getTime();
-                    const dateB = new Date(sMail.date || sMail.sentDate || sMail.receivedDate || 0).getTime();
-                    if (dateA && dateB && Math.abs(dateA - dateB) < 300000) return true;
-                }
-                return false;
-            });
-
-            if (existingIdx >= 0) {
-                // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
-                result[existingIdx].uid = sMail.uid;
-                result[existingIdx].id = sMail.uid;
-            } else {
-                result.push({
-                    ...sMail,
-                    folderName: 'Sent',
-                    isDraft: false,
-                    draft: false,
-                    isRead: true,
-                    read: true,
-                    sentDate: sMail.sentDate || sMail.date || sMail.receivedDate,
-                    date: sMail.sentDate || sMail.date || sMail.receivedDate
+                const existingIdx = result.findIndex(m => {
+                    const mUid = String(m.uid ?? m.id ?? '');
+                    if (uidStr && mUid && mUid === uidStr) return true;
+                    if (msgId && m.messageId && String(m.messageId) === msgId) return true;
+                    if (isSelfSentEmail(m, userEmail) && m.subject && sMail.subject && m.subject.trim() === sMail.subject.trim()) {
+                        const dateA = new Date(m.date || m.sentDate || m.receivedDate || 0).getTime();
+                        const dateB = new Date(sMail.date || sMail.sentDate || sMail.receivedDate || 0).getTime();
+                        if (dateA && dateB && Math.abs(dateA - dateB) < 300000) return true;
+                    }
+                    return false;
                 });
-            }
-        });
 
-        // Deduplicate Sent by canonical UID
-        const seenSentUids = new Set();
+                if (existingIdx >= 0) {
+                    // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
+                    result[existingIdx].uid = sMail.uid;
+                    result[existingIdx].id = sMail.uid;
+                } else {
+                    result.push({
+                        ...sMail,
+                        folderName: 'Sent',
+                        isDraft: false,
+                        draft: false,
+                        isRead: true,
+                        read: true,
+                        sentDate: sMail.sentDate || sMail.date || sMail.receivedDate,
+                        date: sMail.sentDate || sMail.date || sMail.receivedDate
+                    });
+                }
+            });
+        }
+
+        // Deduplicate Sent by canonical Message-ID or folder-scoped UID
+        const seenSentKeys = new Set();
         result = result.filter(m => {
+            const msgId = m.messageId ? String(m.messageId).trim() : '';
             const u = String(m.uid ?? m.id ?? '');
-            if (!u) return true;
-            if (seenSentUids.has(u)) return false;
-            seenSentUids.add(u);
+            const key = msgId ? `msg:${msgId}` : (u ? `${m.folderName || 'Sent'}:${u}` : '');
+            if (!key) return true;
+            if (seenSentKeys.has(key)) return false;
+            seenSentKeys.add(key);
             return true;
         });
 
@@ -189,49 +194,51 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
     }
 
     if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(fKey)) {
-        selfSentList.forEach(sMail => {
-            if (sMail.deletedFromInbox) return;
-            const uidStr = String(sMail.uid ?? sMail.id ?? '');
-            const msgId = sMail.messageId ? String(sMail.messageId) : null;
+        if (includeLocalAdditions) {
+            selfSentList.forEach(sMail => {
+                if (sMail.deletedFromInbox) return;
+                const uidStr = String(sMail.uid ?? sMail.id ?? '');
+                const msgId = sMail.messageId ? String(sMail.messageId) : null;
 
-            const existingIdx = result.findIndex(m => {
-                const mUid = String(m.uid ?? m.id ?? '');
-                if (uidStr && mUid && mUid === uidStr) return true;
-                if (msgId && m.messageId && String(m.messageId) === msgId) return true;
-                if (isSelfSentEmail(m, userEmail) && m.subject && sMail.subject && m.subject.trim() === sMail.subject.trim()) {
-                    const dateA = new Date(m.date || m.receivedDate || m.sentDate || 0).getTime();
-                    const dateB = new Date(sMail.date || sMail.receivedDate || sMail.sentDate || 0).getTime();
-                    if (dateA && dateB && Math.abs(dateA - dateB) < 300000) return true;
-                }
-                return false;
-            });
-
-            if (existingIdx >= 0) {
-                // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
-                result[existingIdx].uid = sMail.uid;
-                result[existingIdx].id = sMail.uid;
-            } else {
-                const isMarkedRead = readUids ? readUids.has(uidStr) : false;
-                const isMarkedUnread = unreadUids ? unreadUids.has(uidStr) : false;
-                const isRead = !isMarkedUnread && (isMarkedRead || (sMail.isRead !== undefined ? Boolean(sMail.isRead) : false));
-                const isStarred = typeof isEmailStarredFn === 'function' ? isEmailStarredFn(uidStr, 'inbox', sMail) : Boolean(sMail.starred);
-
-                if (fKey === 'unread' && isRead) return;
-
-                result.push({
-                    ...sMail,
-                    folderName: 'INBOX',
-                    isDraft: false,
-                    draft: false,
-                    isRead,
-                    read: isRead,
-                    starred: isStarred,
-                    isStarred: isStarred,
-                    receivedDate: sMail.receivedDate || sMail.sentDate || sMail.date,
-                    date: sMail.receivedDate || sMail.sentDate || sMail.date
+                const existingIdx = result.findIndex(m => {
+                    const mUid = String(m.uid ?? m.id ?? '');
+                    if (uidStr && mUid && mUid === uidStr) return true;
+                    if (msgId && m.messageId && String(m.messageId) === msgId) return true;
+                    if (isSelfSentEmail(m, userEmail) && m.subject && sMail.subject && m.subject.trim() === sMail.subject.trim()) {
+                        const dateA = new Date(m.date || m.receivedDate || m.sentDate || 0).getTime();
+                        const dateB = new Date(sMail.date || sMail.receivedDate || sMail.sentDate || 0).getTime();
+                        if (dateA && dateB && Math.abs(dateA - dateB) < 300000) return true;
+                    }
+                    return false;
                 });
-            }
-        });
+
+                if (existingIdx >= 0) {
+                    // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
+                    result[existingIdx].uid = sMail.uid;
+                    result[existingIdx].id = sMail.uid;
+                } else {
+                    const isMarkedRead = readUids ? readUids.has(uidStr) : false;
+                    const isMarkedUnread = unreadUids ? unreadUids.has(uidStr) : false;
+                    const isRead = !isMarkedUnread && (isMarkedRead || (sMail.isRead !== undefined ? Boolean(sMail.isRead) : false));
+                    const isStarred = typeof isEmailStarredFn === 'function' ? isEmailStarredFn(uidStr, 'inbox', sMail) : Boolean(sMail.starred);
+
+                    if (fKey === 'unread' && isRead) return;
+
+                    result.push({
+                        ...sMail,
+                        folderName: 'INBOX',
+                        isDraft: false,
+                        draft: false,
+                        isRead,
+                        read: isRead,
+                        starred: isStarred,
+                        isStarred: isStarred,
+                        receivedDate: sMail.receivedDate || sMail.sentDate || sMail.date,
+                        date: sMail.receivedDate || sMail.sentDate || sMail.date
+                    });
+                }
+            });
+        }
 
         // Filter out any items marked deleted from Inbox
         const deletedInboxUids = new Set(selfSentList.filter(s => s.deletedFromInbox).map(s => String(s.uid ?? s.id ?? '')));
@@ -239,13 +246,15 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
             result = result.filter(m => !deletedInboxUids.has(String(m.uid ?? m.id ?? '')));
         }
 
-        // Deduplicate Inbox by canonical UID
-        const seenInboxUids = new Set();
+        // Deduplicate Inbox by canonical key
+        const seenInboxKeys = new Set();
         result = result.filter(m => {
+            const msgId = m.messageId ? String(m.messageId).trim() : '';
             const u = String(m.uid ?? m.id ?? '');
-            if (!u) return true;
-            if (seenInboxUids.has(u)) return false;
-            seenInboxUids.add(u);
+            const key = msgId ? `msg:${msgId}` : u;
+            if (!key) return true;
+            if (seenInboxKeys.has(key)) return false;
+            seenInboxKeys.add(key);
             return true;
         });
 
@@ -453,6 +462,11 @@ export const MailProvider = ({ children }) => {
             snoozed: getActiveSnoozedCount(user?.email)
         });
     }, [user?.email, user, invalidateCache]);
+
+    // Invalidate cached pages whenever items-per-page limit changes so page sizes remain consistent
+    useEffect(() => {
+        pagesCache.current = {};
+    }, [limit]);
     const [labels, setLabels] = useState([]);
     const [totalEmails, setTotalEmails] = useState(0);
     const [pendingUndoDelete, setPendingUndoDelete] = useState(null);
@@ -1190,6 +1204,225 @@ export const MailProvider = ({ children }) => {
         };
     }, [limit]);
 
+    const normalizeAndFilterFolderEmails = useCallback((folder, data, targetPage) => {
+        const folderKey = (folder || '').toLowerCase();
+        const rawEmails = Array.isArray(data) ? data : (data?.emails || []);
+        const isDraftFolder = folderKey === 'draft' || folderKey === 'drafts';
+
+        let normalizedEmails = rawEmails.map(m => {
+            const uidStr = String(m.uid ?? m.id ?? '');
+            const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
+            const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
+            const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
+            const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
+            const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
+            const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
+            return {
+                ...m,
+                folderName: isDraftItem ? 'Drafts' : (m.folderName || folderKey),
+                isDraft: isDraftItem,
+                draft: isDraftItem,
+                isRead,
+                read: isRead,
+                starred: isStarred,
+                isStarred: isStarred
+            };
+        });
+
+        if (folderKey !== 'trash') {
+            normalizedEmails = normalizedEmails.filter(m => {
+                const isTrash = m.folderName?.toLowerCase() === 'trash' || m.folderName?.toLowerCase() === 'deleted' || m.isTrash === true || m.isDeleted === true || m.deleted === true;
+                return !isTrash;
+            });
+        }
+
+        if (isDraftFolder) {
+            normalizedEmails = normalizedEmails.filter(m => {
+                const uidStr = String(m.uid ?? m.id ?? '');
+                return !sentDraftUidsRef.current.has(uidStr);
+            });
+        }
+
+        if (folderKey === 'sent') {
+            const seenSentKeys = new Set();
+            normalizedEmails = normalizedEmails.filter(m => {
+                const msgId = m.messageId ? String(m.messageId).trim() : '';
+                const uidStr = String(m.uid ?? m.id ?? '');
+                const key = msgId ? `msg:${msgId}` : (uidStr ? `${m.folderName || 'Sent'}:${uidStr}` : '');
+                if (!key) return true;
+                if (seenSentKeys.has(key)) return false;
+                seenSentKeys.add(key);
+                return true;
+            }).map(m => {
+                const uidStr = String(m.uid ?? m.id ?? '');
+                const serverLabels = Array.isArray(m.labels) ? m.labels : [];
+                const localCached = (sentEmailLabelsRef.current && sentEmailLabelsRef.current[uidStr]) || [];
+                const mergedLabels = [...serverLabels];
+                localCached.forEach(lbl => {
+                    if (!mergedLabels.some(s => matchesLabelIdentity(s, lbl))) {
+                        mergedLabels.push(lbl);
+                        const labelId = typeof lbl === 'object' ? lbl.id : lbl;
+                        if (labelId && (/^\d+$/.test(String(labelId)) || typeof labelId === 'number')) {
+                            handleApplyLabel(uidStr, labelId, 'Sent', true).catch(() => {});
+                        }
+                    }
+                });
+                if (serverLabels.length > 0 && (!sentEmailLabelsRef.current || sentEmailLabelsRef.current[uidStr] === undefined)) {
+                    updateSentEmailLabels(uidStr, serverLabels);
+                }
+                return {
+                    ...m,
+                    labels: mergedLabels
+                };
+            });
+        }
+
+        if (folderKey === 'spam') {
+            normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
+        }
+
+        if (folderKey === 'starred') {
+            normalizedEmails = deduplicateStarredEmails(normalizedEmails);
+        }
+
+        if (folderKey === 'all-mail' || folderKey === 'allmail') {
+            normalizedEmails = deduplicateAllMailEmails(normalizedEmails);
+        }
+
+        if (folderKey.startsWith('label-')) {
+            const lblId = folderKey.replace('label-', '');
+            const customLabelTarget = (labels || []).find(l => String(l.id) === String(lblId));
+            if (customLabelTarget) {
+                normalizedEmails = normalizedEmails.map(m => {
+                    let emailLabels = Array.isArray(m.labels) ? [...m.labels] : [];
+                    const hasTarget = emailLabels.some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId));
+                    if (!hasTarget) {
+                        emailLabels.push(customLabelTarget);
+                    }
+                    return { ...m, labels: emailLabels };
+                }).filter(m => (m.labels || []).some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId)));
+            }
+        }
+
+        normalizedEmails = attachStoredSystemLabels(normalizedEmails);
+
+        if (folderKey === 'scheduled') {
+            normalizedEmails = normalizedEmails.filter(isEmailValidScheduled);
+        }
+
+        if (folderKey === 'snoozed') {
+            normalizedEmails = syncSnoozedList(normalizedEmails, user?.email);
+        } else if (['inbox', 'all-inbox', 'allinbox'].includes(folderKey)) {
+            normalizedEmails = syncInboxList(normalizedEmails, user?.email, { includeReturned: targetPage === 1 });
+        }
+
+        if (folderKey !== 'snoozed') {
+            sortEmailsByDateDesc(normalizedEmails);
+        }
+
+        // Preserve all valid emails in Inbox/Sent including legacy domains, aliases, and secondary mailboxes
+        if (user?.email) {
+            const knownAddresses = new Set();
+            const addAddress = (addr) => {
+                if (!addr || typeof addr !== 'string') return;
+                const clean = addr.trim().toLowerCase();
+                if (!clean) return;
+                knownAddresses.add(clean);
+                if (clean.includes('@')) {
+                    const local = clean.split('@')[0];
+                    if (local) {
+                        knownAddresses.add(`${local}@bnxmail.com`);
+                        knownAddresses.add(`${local}@btctech.shop`);
+                    }
+                }
+            };
+            addAddress(user.email);
+            addAddress(user.recoveryEmail);
+            if (user.username) {
+                addAddress(user.username.includes('@') ? user.username : `${user.username}@bnxmail.com`);
+            }
+            if (Array.isArray(user.mailboxes)) {
+                user.mailboxes.forEach(mb => addAddress(mb?.email));
+            }
+
+            const matchesAnyAddress = (emailField, targetSet) => {
+                if (!emailField) return false;
+                const addrs = extractEmailAddresses(emailField);
+                return addrs.some(a => targetSet.has(a));
+            };
+
+            if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(folderKey)) {
+                normalizedEmails = normalizedEmails.filter(m => {
+                    const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
+                    if (isDraft) return false;
+
+                    const targetSet = new Set(knownAddresses);
+                    if (['all-inbox', 'allinbox'].includes(folderKey) && m.accountEmail) {
+                        targetSet.add(m.accountEmail.trim().toLowerCase());
+                    }
+
+                    const isSenderMe = matchesAnyAddress(m.senderEmail, targetSet) || matchesAnyAddress(m.from, targetSet);
+                    if (!isSenderMe) return true;
+
+                    const hasRecipientHeaders = Boolean(m.recipientEmail || m.to || m.cc || m.bcc);
+                    if (!hasRecipientHeaders) return true;
+
+                    const isRecipientMe = matchesAnyAddress(m.recipientEmail, targetSet) ||
+                        matchesAnyAddress(m.to, targetSet) ||
+                        matchesAnyAddress(m.cc, targetSet) ||
+                        matchesAnyAddress(m.bcc, targetSet);
+                    return isRecipientMe;
+                });
+            } else if (folderKey === 'sent') {
+                // Keep all non-draft emails from the authenticated user's IMAP Sent folder
+                normalizedEmails = normalizedEmails.filter(m => {
+                    const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
+                    return !isDraft;
+                });
+            }
+        }
+
+        if (folderKey === 'sent' && user?.email) {
+            normalizedEmails.forEach(sMail => {
+                if (isSelfSentEmail(sMail, user.email)) {
+                    saveStoredSelfSentEmail(sMail, user.email);
+                }
+            });
+        }
+
+        normalizedEmails = syncSelfSentEmails(
+            folderKey,
+            normalizedEmails,
+            user?.email,
+            isEmailStarred,
+            readUidsRef.current,
+            unreadUidsRef.current,
+            { includeLocalAdditions: targetPage === 1 }
+        );
+
+        if (folderKey === 'unread') {
+            normalizedEmails = normalizedEmails.filter(m => {
+                const uStr = String(m.uid ?? m.id ?? '');
+                if (unreadUidsRef.current?.has(uStr)) return true;
+                if (readUidsRef.current?.has(uStr)) return false;
+                return !m.isRead && !m.read;
+            });
+        }
+
+        let calculatedTotal = normalizedEmails.length;
+        if (['all-inbox', 'allinbox', 'spam', 'all-mail', 'allmail', 'scheduled', 'snoozed'].includes(folderKey)) {
+            calculatedTotal = normalizedEmails.length;
+        } else if (data?.totalCount !== undefined && data?.totalCount !== null) {
+            calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
+        }
+
+        if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
+        pagesCache.current[folderKey][targetPage] = normalizedEmails;
+        pagesCache.current[`${folderKey}_total`] = calculatedTotal;
+
+        return { normalizedEmails, calculatedTotal };
+    }, [user, labels, isEmailStarred, attachStoredSystemLabels, updateSentEmailLabels]);
+
     const fetchEmailsSilently = useCallback(async (folder, page = null) => {
         if (!user || isAuthRoute() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
         const startedGen = getSessionGeneration();
@@ -1262,188 +1495,7 @@ export const MailProvider = ({ children }) => {
             }
             if (res && res.data?.success) {
                 const data = res.data.data || {};
-                const rawEmails = Array.isArray(data) ? data : (data.emails || []);
-                const isDraftFolder = folderKey === 'draft' || folderKey === 'drafts';
-                let normalizedEmails = rawEmails.map(m => {
-                    const uidStr = String(m.uid ?? m.id ?? '');
-                    const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
-                    const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
-                    const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
-                    const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
-                    const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
-                    const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
-                    return {
-                        ...m,
-                        folderName: isDraftItem ? 'Drafts' : (m.folderName || folderKey),
-                        isDraft: isDraftItem,
-                        draft: isDraftItem,
-                        isRead,
-                        read: isRead,
-                        starred: isStarred,
-                        isStarred: isStarred
-                    };
-                });
-
-                if (folderKey !== 'trash') {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const isTrash = m.folderName?.toLowerCase() === 'trash' || m.folderName?.toLowerCase() === 'deleted' || m.isTrash === true || m.isDeleted === true || m.deleted === true;
-                        return !isTrash;
-                    });
-                }
-
-                if (isDraftFolder) {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        return !sentDraftUidsRef.current.has(uidStr);
-                    });
-                }
-
-                if (folderKey === 'sent') {
-                    const seenSentUids = new Set();
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        if (!uidStr) return true;
-                        if (seenSentUids.has(uidStr)) return false;
-                        seenSentUids.add(uidStr);
-                        return true;
-                    }).map(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        const serverLabels = Array.isArray(m.labels) ? m.labels : [];
-                        const localCached = (sentEmailLabelsRef.current && sentEmailLabelsRef.current[uidStr]) || [];
-                        const mergedLabels = [...serverLabels];
-                        localCached.forEach(lbl => {
-                            if (!mergedLabels.some(s => matchesLabelIdentity(s, lbl))) {
-                                mergedLabels.push(lbl);
-                                // If local badge exists but is missing from server, trigger background sync to persist it through existing API
-                                const labelId = typeof lbl === 'object' ? lbl.id : lbl;
-                                if (labelId && (/^\d+$/.test(String(labelId)) || typeof labelId === 'number')) {
-                                    handleApplyLabel(uidStr, labelId, 'Sent', true).catch(() => {});
-                                }
-                            }
-                        });
-                        if (serverLabels.length > 0 && (!sentEmailLabelsRef.current || sentEmailLabelsRef.current[uidStr] === undefined)) {
-                            updateSentEmailLabels(uidStr, serverLabels);
-                        }
-                        return {
-                            ...m,
-                            labels: mergedLabels
-                        };
-                    });
-                }
-
-                if (folderKey === 'spam') {
-                    normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
-                }
-
-                if (folderKey === 'starred') {
-                    normalizedEmails = deduplicateStarredEmails(normalizedEmails);
-                }
-
-                if (folderKey === 'all-mail' || folderKey === 'allmail') {
-                    normalizedEmails = deduplicateAllMailEmails(normalizedEmails);
-                }
-
-                if (folderKey.startsWith('label-')) {
-                    const lblId = folderKey.replace('label-', '');
-                    const customLabelTarget = (labels || []).find(l => String(l.id) === String(lblId));
-                    if (customLabelTarget) {
-                        normalizedEmails = normalizedEmails.map(m => {
-                            let emailLabels = Array.isArray(m.labels) ? [...m.labels] : [];
-                            const hasTarget = emailLabels.some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId));
-                            if (!hasTarget) {
-                                emailLabels.push(customLabelTarget);
-                            }
-                            return { ...m, labels: emailLabels };
-                        }).filter(m => (m.labels || []).some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId)));
-                    }
-                }
-
-                normalizedEmails = attachStoredSystemLabels(normalizedEmails);
-
-                if (folderKey === 'scheduled') {
-                    normalizedEmails = normalizedEmails.filter(isEmailValidScheduled);
-                }
-
-                if (folderKey === 'snoozed') {
-                    normalizedEmails = syncSnoozedList(normalizedEmails, user?.email);
-                } else if (['inbox', 'all-inbox', 'allinbox'].includes(folderKey)) {
-                    normalizedEmails = syncInboxList(normalizedEmails, user?.email);
-                }
-
-                // Always sort emails chronologically descending by original date (newest first), unless snoozed (sorted by scheduled return time)
-                if (folderKey !== 'snoozed') {
-                    sortEmailsByDateDesc(normalizedEmails);
-                }
-
-                if (user?.email) {
-                    const loginEmail = user.email.trim().toLowerCase();
-                    const isEmailMatch = (emailField, currentEmail) => {
-                        if (!emailField || !currentEmail) return false;
-                        const addrs = extractEmailAddresses(emailField);
-                        return addrs.includes(currentEmail);
-                    };
-
-                    if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(folderKey)) {
-                        normalizedEmails = normalizedEmails.filter(m => {
-                            const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
-                            if (isDraft) return false;
-                            const targetEmail = (['all-inbox', 'allinbox'].includes(folderKey) && m.accountEmail)
-                                ? m.accountEmail.trim().toLowerCase()
-                                : loginEmail;
-                            const isSenderMe = isEmailMatch(m.senderEmail, targetEmail) || isEmailMatch(m.from, targetEmail);
-                            const isRecipientMe = isEmailMatch(m.recipientEmail, targetEmail) || isEmailMatch(m.to, targetEmail) || isEmailMatch(m.cc, targetEmail) || isEmailMatch(m.bcc, targetEmail);
-                            return !isSenderMe || isRecipientMe;
-                        });
-                    } else if (folderKey === 'sent') {
-                        normalizedEmails = normalizedEmails.filter(m => {
-                            const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
-                            if (isDraft) return false;
-                            const isSenderMe = isEmailMatch(m.senderEmail, loginEmail) || isEmailMatch(m.from, loginEmail);
-                            return isSenderMe;
-                        });
-                    }
-                }
-
-                if (folderKey === 'sent' && user?.email) {
-                    normalizedEmails.forEach(sMail => {
-                        if (isSelfSentEmail(sMail, user.email)) {
-                            saveStoredSelfSentEmail(sMail, user.email);
-                        }
-                    });
-                }
-
-                normalizedEmails = syncSelfSentEmails(
-                    folderKey,
-                    normalizedEmails,
-                    user?.email,
-                    isEmailStarred,
-                    readUidsRef.current,
-                    unreadUidsRef.current
-                );
-
-                if (folderKey === 'unread') {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uStr = String(m.uid ?? m.id ?? '');
-                        if (unreadUidsRef.current?.has(uStr)) return true;
-                        if (readUidsRef.current?.has(uStr)) return false;
-                        return !m.isRead && !m.read;
-                    });
-                }
-
-                // Calculate dynamic total count reflecting actual filtered unique emails
-                let calculatedTotal = normalizedEmails.length;
-                if (['all-inbox', 'allinbox', 'spam', 'all-mail', 'allmail', 'snoozed'].includes(folderKey)) {
-                    calculatedTotal = normalizedEmails.length;
-                } else if (data.totalCount !== undefined && data.totalCount !== null) {
-                    const rawCount = rawEmails.length;
-                    const filteredDiff = Math.max(0, rawCount - normalizedEmails.length);
-                    calculatedTotal = Math.max(normalizedEmails.length, data.totalCount - filteredDiff);
-                }
-
-                // Update caches
-                if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
-                pagesCache.current[folderKey][targetPage] = normalizedEmails;
-                pagesCache.current[`${folderKey}_total`] = calculatedTotal;
+                const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
 
                 // Sync unread counts in real-time across all tabs and folders
                 const countKey = folderKey.replace('-', '').replace(' ', '');
@@ -1510,7 +1562,7 @@ export const MailProvider = ({ children }) => {
         } finally {
             silentFetchInFlight.current.delete(reqKey);
         }
-    }, [user, limit, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails]);
+    }, [user, limit, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
 
     const fetchEmails = useCallback(async (folder = currentFolderRef.current, silent = false, page = null, force = false) => {
         const folderKey = (folder || currentFolderRef.current).toLowerCase();
@@ -1625,192 +1677,7 @@ export const MailProvider = ({ children }) => {
             if (res.data?.success) {
                 setFetchError(null);
                 const data = res.data.data || {};
-                const rawEmails = Array.isArray(data) ? data : (data.emails || []);
-                const isDraftFolder = folderKey === 'draft' || folderKey === 'drafts';
-                let normalizedEmails = rawEmails.map(m => {
-                    const uidStr = String(m.uid ?? m.id ?? '');
-                    const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
-                    const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
-                    const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
-                    const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
-                    const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
-                    const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
-                    return {
-                        ...m,
-                        folderName: isDraftItem ? 'Drafts' : (m.folderName || folderKey),
-                        isDraft: isDraftItem,
-                        draft: isDraftItem,
-                        isRead,
-                        read: isRead,
-                        starred: isStarred,
-                        isStarred: isStarred
-                    };
-                });
-
-                if (folderKey !== 'trash') {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const isTrash = m.folderName?.toLowerCase() === 'trash' || m.folderName?.toLowerCase() === 'deleted' || m.isTrash === true || m.isDeleted === true || m.deleted === true;
-                        return !isTrash;
-                    });
-                }
-
-                if (isDraftFolder) {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        return !sentDraftUidsRef.current.has(uidStr);
-                    });
-                }
-
-                if (folderKey === 'sent') {
-                    const seenSentUids = new Set();
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        if (!uidStr) return true;
-                        if (seenSentUids.has(uidStr)) return false;
-                        seenSentUids.add(uidStr);
-                        return true;
-                    }).map(m => {
-                        const uidStr = String(m.uid ?? m.id ?? '');
-                        const serverLabels = Array.isArray(m.labels) ? m.labels : [];
-                        const localCached = (sentEmailLabelsRef.current && sentEmailLabelsRef.current[uidStr]) || [];
-                        const mergedLabels = [...serverLabels];
-                        localCached.forEach(lbl => {
-                            if (!mergedLabels.some(s => matchesLabelIdentity(s, lbl))) {
-                                mergedLabels.push(lbl);
-                                // If local badge exists but is missing from server, trigger background sync to persist it through existing API
-                                const labelId = typeof lbl === 'object' ? lbl.id : lbl;
-                                if (labelId && (/^\d+$/.test(String(labelId)) || typeof labelId === 'number')) {
-                                    handleApplyLabel(uidStr, labelId, 'Sent', true).catch(() => {});
-                                }
-                            }
-                        });
-                        if (serverLabels.length > 0 && (!sentEmailLabelsRef.current || sentEmailLabelsRef.current[uidStr] === undefined)) {
-                            updateSentEmailLabels(uidStr, serverLabels);
-                        }
-                        return {
-                            ...m,
-                            labels: mergedLabels
-                        };
-                    });
-                }
-
-                if (folderKey === 'spam') {
-                    normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
-                }
-
-                if (folderKey === 'starred') {
-                    normalizedEmails = deduplicateStarredEmails(normalizedEmails);
-                }
-
-                if (folderKey === 'all-mail' || folderKey === 'allmail') {
-                    normalizedEmails = deduplicateAllMailEmails(normalizedEmails);
-                }
-
-                if (folderKey.startsWith('label-')) {
-                    const lblId = folderKey.replace('label-', '');
-                    const customLabelTarget = (labels || []).find(l => String(l.id) === String(lblId));
-                    if (customLabelTarget) {
-                        normalizedEmails = normalizedEmails.map(m => {
-                            let emailLabels = Array.isArray(m.labels) ? [...m.labels] : [];
-                            const hasTarget = emailLabels.some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId));
-                            if (!hasTarget) {
-                                emailLabels.push(customLabelTarget);
-                            }
-                            return { ...m, labels: emailLabels };
-                        }).filter(m => (m.labels || []).some(l => matchesLabelIdentity(l, customLabelTarget) || String(l?.id ?? l) === String(lblId)));
-                    }
-                }
-
-                normalizedEmails = attachStoredSystemLabels(normalizedEmails);
-
-                if (folderKey === 'scheduled') {
-                    normalizedEmails = normalizedEmails.filter(isEmailValidScheduled);
-                }
-
-                if (folderKey === 'snoozed') {
-                    normalizedEmails = syncSnoozedList(normalizedEmails, user?.email);
-                } else if (['inbox', 'all-inbox', 'allinbox'].includes(folderKey)) {
-                    normalizedEmails = syncInboxList(normalizedEmails, user?.email);
-                }
-
-                // Always sort emails chronologically descending by original date (newest first), unless snoozed (sorted by scheduled return time)
-                if (folderKey !== 'snoozed') {
-                    sortEmailsByDateDesc(normalizedEmails);
-                }
-
-                // Filter logic for Inbox and Sent folders based on currently logged-in user's email ID
-                const lowerFolder = folder.toLowerCase();
-                if (user?.email) {
-                    const loginEmail = user.email.trim().toLowerCase();
-                    const isEmailMatch = (emailField, currentEmail) => {
-                        if (!emailField || !currentEmail) return false;
-                        const addrs = extractEmailAddresses(emailField);
-                        return addrs.includes(currentEmail);
-                    };
-
-                    if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(lowerFolder)) {
-                        normalizedEmails = normalizedEmails.filter(m => {
-                            const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
-                            if (isDraft) return false;
-                            const targetEmail = (['all-inbox', 'allinbox'].includes(lowerFolder) && m.accountEmail)
-                                ? m.accountEmail.trim().toLowerCase()
-                                : loginEmail;
-                            const isSenderMe = isEmailMatch(m.senderEmail, targetEmail) || isEmailMatch(m.from, targetEmail);
-                            const isRecipientMe = isEmailMatch(m.recipientEmail, targetEmail) || isEmailMatch(m.to, targetEmail) || isEmailMatch(m.cc, targetEmail) || isEmailMatch(m.bcc, targetEmail);
-
-                            // Keep if I am NOT the sender, OR if I am both the sender and the recipient (self-send)
-                            return !isSenderMe || isRecipientMe;
-                        });
-                    } else if (lowerFolder === 'sent') {
-                        normalizedEmails = normalizedEmails.filter(m => {
-                            const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
-                            if (isDraft) return false;
-                            const isSenderMe = isEmailMatch(m.senderEmail, loginEmail) || isEmailMatch(m.from, loginEmail);
-                            return isSenderMe;
-                        });
-                    }
-                }
-
-                if (lowerFolder === 'sent' && user?.email) {
-                    normalizedEmails.forEach(sMail => {
-                        if (isSelfSentEmail(sMail, user.email)) {
-                            saveStoredSelfSentEmail(sMail, user.email);
-                        }
-                    });
-                }
-
-                normalizedEmails = syncSelfSentEmails(
-                    lowerFolder,
-                    normalizedEmails,
-                    user?.email,
-                    isEmailStarred,
-                    readUidsRef.current,
-                    unreadUidsRef.current
-                );
-
-                if (lowerFolder === 'unread') {
-                    normalizedEmails = normalizedEmails.filter(m => {
-                        const uStr = String(m.uid ?? m.id ?? '');
-                        if (unreadUidsRef.current?.has(uStr)) return true;
-                        if (readUidsRef.current?.has(uStr)) return false;
-                        return !m.isRead && !m.read;
-                    });
-                }
-
-                // Calculate dynamic total count reflecting actual filtered unique emails
-                let calculatedTotal = normalizedEmails.length;
-                if (['all-inbox', 'allinbox', 'spam', 'all-mail', 'allmail', 'scheduled', 'snoozed'].includes(folderKey)) {
-                    calculatedTotal = normalizedEmails.length;
-                } else if (data.totalCount !== undefined && data.totalCount !== null) {
-                    const rawCount = rawEmails.length;
-                    const filteredDiff = Math.max(0, rawCount - normalizedEmails.length);
-                    calculatedTotal = Math.max(normalizedEmails.length, data.totalCount - filteredDiff);
-                }
-
-                // Update Cache
-                if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
-                pagesCache.current[folderKey][targetPage] = normalizedEmails;
-                pagesCache.current[`${folderKey}_total`] = calculatedTotal;
+                const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
 
                 // Sync unread counts in real-time across all tabs and folders
                 const countKey = folderKey.replace('-', '').replace(' ', '');
@@ -1879,7 +1746,7 @@ export const MailProvider = ({ children }) => {
     const fetchPromise = runFetch();
     activeFetchInFlight.current.set(reqKey, fetchPromise);
     return fetchPromise;
-}, [user, limit, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails]);
+}, [user, limit, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
 
 // Restore real-time folder emails automatically when network recovers
 useEffect(() => {
