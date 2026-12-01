@@ -926,6 +926,8 @@ const Settings = () => {
   };
 
   const fetchSignatures = async () => {
+    const emailKey = (user?.email || '').trim().toLowerCase();
+    const cacheKey = emailKey ? `bnx_cached_signatures_${emailKey}` : "bnx_cached_signatures";
     try {
       setLoading(true);
       const res = await signatureAPI.getSignatures();
@@ -933,7 +935,7 @@ const Settings = () => {
         const sigs = res.data.data;
         if (Array.isArray(sigs)) {
           setSignatures(sigs);
-          sessionStorage.setItem("bnx_cached_signatures", JSON.stringify(sigs));
+          sessionStorage.setItem(cacheKey, JSON.stringify(sigs));
           signaturesLoadedRef.current = true;
           if (sigs.length > 0 && !editingSignatureId) {
             setEditingSignatureId(sigs[0].id);
@@ -945,7 +947,7 @@ const Settings = () => {
     } catch (err) {
       console.error("Failed to load signatures", err);
       try {
-        const cached = sessionStorage.getItem("bnx_cached_signatures");
+        const cached = sessionStorage.getItem(cacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) {

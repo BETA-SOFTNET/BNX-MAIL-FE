@@ -12,7 +12,11 @@ import {
     clearAuthSession,
     getStoredSessions,
     saveStoredSession,
-    saveAllStoredSessions
+    saveAllStoredSessions,
+    getSessionGeneration,
+    normalizeEmailKey,
+    isAuthRoute,
+    doesTokenMatchProfile
 } from '../utils/tokenStorage';
 
 export const getApiBaseUrl = () => {
@@ -232,11 +236,30 @@ const processQueue = (error, token = null) => {
     failedQueue = [];
 };
 
+export const resetRefreshState = () => {
+    const cancelErr = new axios.CanceledError('Account session changed');
+    processQueue(cancelErr, null);
+    refreshPromise = null;
+    isRefreshing = false;
+    isHandlingExpiry = false;
+};
+
+export const clearAllApiCaches = () => {
+    inFlightGetRequests.clear();
+    cachedStorageQuota = null;
+    cachedStorageQuotaEmail = '';
+    lastStorageQuotaFetch = 0;
+    inFlightStorageQuotaPromise = null;
+    chatCache.clearAll();
+};
+
 export const refreshAccessToken = async () => {
     if (refreshPromise) {
         return refreshPromise;
     }
 
+    const startedGen = getSessionGeneration();
+    const startedEmail = normalizeEmailKey(getActiveEmail());
     const refreshToken = getRefreshToken();
     if (!refreshToken) {
         const noTokenErr = new Error('No refresh token available');
@@ -256,6 +279,11 @@ export const refreshAccessToken = async () => {
                 refreshTimeout
             ]);
 
+            // Abort updating storage if the active account or session changed while refresh was in flight
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                throw new axios.CanceledError('Stale token refresh ignored after account change');
+            }
+
             // Extract tokens from ApiResponse structure: res.data.data or res.data
             const responseData = res.data?.data || res.data || {};
             const newAccessToken = responseData.accessToken;
@@ -265,18 +293,31 @@ export const refreshAccessToken = async () => {
                 throw new Error('No access token in refresh response');
             }
 
+            // Verify refreshed token belongs to the account that initiated refresh
+            if (startedEmail && !doesTokenMatchProfile(newAccessToken, {
+                email: startedEmail,
+                mailboxes: responseData.mailboxes,
+                username: responseData.username
+            }) && !doesTokenMatchProfile(newAccessToken, startedEmail)) {
+                throw new Error('Refreshed token identity mismatch');
+            }
+
+            // Double-check generation again right before committing tokens
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                throw new axios.CanceledError('Stale token refresh ignored after account change');
+            }
+
             // Persist tokens isolated to this tab's sessionStorage
             setAccessToken(newAccessToken);
             setRefreshToken(newRefreshToken);
 
-            // Sync multi-account sessions store if activeEmail is known
-            const activeEmail = getActiveEmail();
-            if (activeEmail) {
+            // Sync multi-account sessions store strictly for startedEmail
+            if (startedEmail) {
                 const currentProfile = getUserProfile();
-                saveStoredSession(activeEmail, {
+                saveStoredSession(startedEmail, {
                     accessToken: newAccessToken,
                     refreshToken: newRefreshToken,
-                    ...(currentProfile ? { userProfile: currentProfile } : {})
+                    ...(currentProfile && normalizeEmailKey(currentProfile.email) === startedEmail ? { userProfile: currentProfile } : {})
                 });
             }
 
@@ -286,7 +327,7 @@ export const refreshAccessToken = async () => {
             // Notify WebSocket and active listeners of token rotation within the current tab
             if (typeof window !== 'undefined') {
                 window.dispatchEvent(new CustomEvent('bnx-token-refreshed', {
-                    detail: { accessToken: newAccessToken, refreshToken: newRefreshToken }
+                    detail: { accessToken: newAccessToken, refreshToken: newRefreshToken, email: startedEmail }
                 }));
             }
 
@@ -309,13 +350,12 @@ const handleSessionExpiry = () => {
     if (isHandlingExpiry) return;
     isHandlingExpiry = true;
 
-    const isAuthPage = ['/login', '/register', '/forgot-password', '/reset-password', '/create-mailbox'].includes(window.location.pathname) || window.location.pathname.startsWith('/signup');
-    if (isAuthPage) {
+    if (isAuthRoute()) {
         isHandlingExpiry = false;
         return;
     }
 
-    const activeEmail = getActiveEmail();
+    const activeEmail = normalizeEmailKey(getActiveEmail());
     let sessions = getStoredSessions();
 
     if (activeEmail && sessions[activeEmail]) {
@@ -323,25 +363,10 @@ const handleSessionExpiry = () => {
         saveAllStoredSessions(sessions);
     }
 
-    // Clean up current tab's session
+    // Clean up current tab's session and caches without silently switching to another account
     clearAuthSession();
-
-    const remainingEmails = Object.keys(sessions);
-    if (remainingEmails.length > 0) {
-        const nextEmail = remainingEmails[0];
-        const nextSession = sessions[nextEmail];
-
-        setAuthSession({
-            accessToken: nextSession.accessToken,
-            refreshToken: nextSession.refreshToken || '',
-            userProfile: nextSession.userProfile,
-            activeEmail: nextEmail
-        });
-
-        window.location.href = '/inbox';
-    } else {
-        window.location.href = '/login';
-    }
+    clearAllApiCaches();
+    window.location.href = '/login';
 };
 
 // Request Interceptor
@@ -358,15 +383,25 @@ api.interceptors.request.use(
             return config;
         }
 
+        const reqGen = getSessionGeneration();
+        config._sessionGeneration = reqGen;
+        config._requestEmail = normalizeEmailKey(getActiveEmail());
+
         // If a token refresh is currently in flight, wait for it so pending requests use the fresh token
         if (refreshPromise) {
             try {
                 const freshToken = await refreshPromise;
+                if (getSessionGeneration() !== reqGen) {
+                    return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+                }
                 if (freshToken) {
                     setAuthHeader(config, freshToken);
                     return config;
                 }
             } catch (e) {
+                if (getSessionGeneration() !== reqGen) {
+                    return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+                }
                 // If refresh failed, allow request to proceed to response interceptor for 401 handling
             }
         }
@@ -390,6 +425,10 @@ api.interceptors.request.use(
             }
         }
 
+        if (getSessionGeneration() !== reqGen) {
+            return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+        }
+
         if (token) {
             setAuthHeader(config, token);
         }
@@ -411,6 +450,9 @@ api.interceptors.response.use(
         }
 
         const originalRequest = error.config;
+        if (originalRequest?._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration()) {
+            return Promise.reject(new axios.CanceledError('Stale response from previous account ignored'));
+        }
         const method = (originalRequest?.method || 'get').toLowerCase();
         const isGetRequest = method === 'get';
         const isAuthReq = isAuthEndpoint(originalRequest?.url);
@@ -465,7 +507,7 @@ api.interceptors.response.use(
         );
 
         if (isSuspendedError) {
-            const activeEmail = getActiveEmail();
+            const activeEmail = normalizeEmailKey(getActiveEmail());
             let sessions = getStoredSessions();
 
             if (activeEmail && sessions[activeEmail]) {
@@ -474,24 +516,8 @@ api.interceptors.response.use(
             }
 
             clearAuthSession();
-
-            const remainingEmails = Object.keys(sessions);
-            if (remainingEmails.length > 0) {
-                // If they have other active sessions, just switch this tab to one of them
-                const nextEmail = remainingEmails[0];
-                const nextSession = sessions[nextEmail];
-
-                setAuthSession({
-                    accessToken: nextSession.accessToken,
-                    refreshToken: nextSession.refreshToken || '',
-                    userProfile: nextSession.userProfile,
-                    activeEmail: nextEmail
-                });
-
-                window.location.href = '/inbox';
-            } else {
-                window.location.href = `/login?suspended=true&email=${encodeURIComponent(activeEmail || '')}`;
-            }
+            clearAllApiCaches();
+            window.location.href = `/login?suspended=true&email=${encodeURIComponent(activeEmail || '')}`;
             return Promise.reject(error);
         }
 
@@ -655,11 +681,13 @@ const cleanSenderEmailParam = (input) => {
 // In-flight promise and short-term cache for storage quota to prevent duplicate/concurrent requests
 let inFlightStorageQuotaPromise = null;
 let cachedStorageQuota = null;
+let cachedStorageQuotaEmail = '';
 let lastStorageQuotaFetch = 0;
 const STORAGE_QUOTA_CACHE_TTL = 30000; // 30 seconds
 
 export const invalidateStorageQuotaCache = () => {
     cachedStorageQuota = null;
+    cachedStorageQuotaEmail = '';
     lastStorageQuotaFetch = 0;
 };
 
@@ -670,22 +698,28 @@ export const mailAPI = {
     getDrafts: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.DRAFTS}?page=${page}&limit=${limit}`),
     getStorageQuota: (forceRefresh = false) => {
         const now = Date.now();
-        if (!forceRefresh && cachedStorageQuota && (now - lastStorageQuotaFetch < STORAGE_QUOTA_CACHE_TTL)) {
+        const currentEmail = normalizeEmailKey(getActiveEmail());
+        const startedGen = getSessionGeneration();
+        if (!forceRefresh && cachedStorageQuota && cachedStorageQuotaEmail === currentEmail && (now - lastStorageQuotaFetch < STORAGE_QUOTA_CACHE_TTL)) {
             return Promise.resolve(cachedStorageQuota);
         }
 
-        if (inFlightStorageQuotaPromise) {
+        if (inFlightStorageQuotaPromise && cachedStorageQuotaEmail === currentEmail) {
             return inFlightStorageQuotaPromise;
         }
 
+        cachedStorageQuotaEmail = currentEmail;
         inFlightStorageQuotaPromise = api.get('/api/mail/storage-quota')
             .then((res) => {
-                cachedStorageQuota = res;
-                lastStorageQuotaFetch = Date.now();
+                if (getSessionGeneration() === startedGen && normalizeEmailKey(getActiveEmail()) === currentEmail) {
+                    cachedStorageQuota = res;
+                    cachedStorageQuotaEmail = currentEmail;
+                    lastStorageQuotaFetch = Date.now();
+                }
                 return res;
             })
             .catch((err) => {
-                if (cachedStorageQuota) {
+                if (cachedStorageQuota && cachedStorageQuotaEmail === currentEmail && getSessionGeneration() === startedGen) {
                     console.warn('Storage quota fetch failed/timed out, using cached quota:', err?.message || err);
                     return cachedStorageQuota;
                 }
@@ -807,6 +841,7 @@ export const emailAPI = {
 
 // User APIs
 export const userAPI = {
+    getMe: () => api.get('/api/users/me'),
     getSettings: () => api.get(API_ENDPOINTS.USERS.SETTINGS),
     updateSettings: (data) => api.patch(API_ENDPOINTS.USERS.SETTINGS, data),
     activityLogs: () => api.get(API_ENDPOINTS.USERS.ACTIVITY_LOGS, {

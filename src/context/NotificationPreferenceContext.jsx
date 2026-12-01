@@ -1,27 +1,35 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { userAPI } from '../services/api';
 import { useAuth } from './AuthContext';
+import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
+
+const DEFAULT_PREFERENCES = {
+  inboxNotifications: true,
+  sentNotifications: false,
+  starredNotifications: true,
+  snoozedNotifications: true,
+};
 
 const NotificationPreferenceContext = createContext();
 
 export const NotificationPreferenceProvider = ({ children }) => {
   const { isAuthenticated, user } = useAuth();
-  const [preferences, setPreferences] = useState({
-    inboxNotifications: true,
-    sentNotifications: false,
-    starredNotifications: true,
-    snoozedNotifications: true,
-  });
+  const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
   const [loading, setLoading] = useState(false);
   const isFetchingRef = useRef(false);
 
   // Fetch preferences from existing backend API (no localStorage/sessionStorage)
   const fetchPreferences = useCallback(async () => {
-    if (!isAuthenticated || isFetchingRef.current) return;
+    if (!isAuthenticated || isAuthRoute() || isFetchingRef.current) return;
+    const startedGen = getSessionGeneration();
+    const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
     try {
       isFetchingRef.current = true;
       setLoading(true);
       const res = await userAPI.getSettings();
+      if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+        return;
+      }
       const d = res.data?.data || res.data || {};
       setPreferences({
         inboxNotifications: d.inboxNotifications ?? true,
@@ -35,11 +43,14 @@ export const NotificationPreferenceProvider = ({ children }) => {
       setLoading(false);
       isFetchingRef.current = false;
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, user?.email]);
 
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && user?.email && !isAuthRoute()) {
+      setPreferences(DEFAULT_PREFERENCES);
       fetchPreferences();
+    } else {
+      setPreferences(DEFAULT_PREFERENCES);
     }
   }, [isAuthenticated, user?.email, fetchPreferences]);
 

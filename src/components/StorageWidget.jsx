@@ -1,10 +1,13 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from "../context/LanguageContext";
+import { useAuth } from "../context/AuthContext";
 import { mailAPI } from '../services/api';
+import { getSessionGeneration, getActiveEmail, normalizeEmailKey } from '../utils/tokenStorage';
 import { Cloud } from 'lucide-react';
 
 const StorageWidget = ({ isDesktopOpen, isExpanded }) => {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const [storageData, setStorageData] = useState({
     used: 0,
     limit: 1073741824, // 1 GB fallback
@@ -20,9 +23,14 @@ const StorageWidget = ({ isDesktopOpen, isExpanded }) => {
       return;
     }
     lastFetchRef.current = now;
+    const startedGen = getSessionGeneration();
+    const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
 
     try {
       const res = await mailAPI.getStorageQuota(force);
+      if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+        return;
+      }
       const apiData = res.data?.data || res.data;
       if (apiData && (apiData.storageUsed !== undefined || apiData.used !== undefined || res.data?.success)) {
         const rawUsed = apiData.storageUsed ?? apiData.used ?? 0;
@@ -57,7 +65,9 @@ const StorageWidget = ({ isDesktopOpen, isExpanded }) => {
   }, []);
 
   useEffect(() => {
-    fetchStorage(false);
+    lastFetchRef.current = 0;
+    setStorageData({ used: 0, limit: 1073741824, percentage: 0 });
+    fetchStorage(true);
 
     const handleFocusUpdate = () => {
       fetchStorage(false);
@@ -76,7 +86,7 @@ const StorageWidget = ({ isDesktopOpen, isExpanded }) => {
       window.removeEventListener('storageQuotaUpdated', handleForcedUpdate);
       window.removeEventListener('bnx_storage_updated', handleForcedUpdate);
     };
-  }, [fetchStorage]);
+  }, [fetchStorage, user?.email]);
 
   const formatSize = (bytes) => {
     if (!bytes || bytes === 0) return '0 B';

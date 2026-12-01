@@ -6,12 +6,15 @@ const readUserScopedJson = (baseKey, fallback = {}) => {
     if (typeof window === 'undefined') return fallback;
     const activeEmail = getActiveEmail();
     const trimmedEmail = activeEmail ? activeEmail.trim() : '';
-    const userKey = trimmedEmail ? `${baseKey}_${trimmedEmail}` : null;
-    const lowerKey = trimmedEmail ? `${baseKey}_${trimmedEmail.toLowerCase()}` : null;
-    const raw =
-      (userKey && localStorage.getItem(userKey)) ||
-      (lowerKey && localStorage.getItem(lowerKey)) ||
-      localStorage.getItem(baseKey);
+    if (trimmedEmail) {
+      const userKey = `${baseKey}_${trimmedEmail}`;
+      const lowerKey = `${baseKey}_${trimmedEmail.toLowerCase()}`;
+      const raw = localStorage.getItem(userKey) || localStorage.getItem(lowerKey);
+      if (!raw) return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
+    }
+    const raw = localStorage.getItem(baseKey);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : fallback;
@@ -23,7 +26,6 @@ const readUserScopedJson = (baseKey, fallback = {}) => {
 export const writeUserScopedJson = (baseKey, value) => {
   if (typeof window === 'undefined' || !value || typeof value !== 'object') return;
   const json = JSON.stringify(value);
-  localStorage.setItem(baseKey, json);
   const activeEmail = getActiveEmail();
   const trimmedEmail = activeEmail ? activeEmail.trim() : '';
   if (trimmedEmail) {
@@ -32,6 +34,8 @@ export const writeUserScopedJson = (baseKey, value) => {
     if (lower !== trimmedEmail) {
       localStorage.setItem(`${baseKey}_${lower}`, json);
     }
+  } else {
+    localStorage.setItem(baseKey, json);
   }
 };
 

@@ -130,12 +130,16 @@ const readStoredSidebarPrefs = () => {
   try {
     if (typeof window !== 'undefined') {
       const activeEmail = getActiveEmail();
-      const userKey = activeEmail ? `bnx_sidebar_prefs_${activeEmail}` : null;
-      const lowerKey = activeEmail ? `bnx_sidebar_prefs_${activeEmail.trim().toLowerCase()}` : null;
-      const saved =
-        (userKey && localStorage.getItem(userKey)) ||
-        (lowerKey && localStorage.getItem(lowerKey)) ||
-        localStorage.getItem("bnx_sidebar_prefs");
+      if (activeEmail) {
+        const userKey = `bnx_sidebar_prefs_${activeEmail}`;
+        const lowerKey = `bnx_sidebar_prefs_${activeEmail.trim().toLowerCase()}`;
+        const saved = localStorage.getItem(userKey) || localStorage.getItem(lowerKey);
+        if (saved) {
+          return sanitizeSidebarPrefs(JSON.parse(saved));
+        }
+        return { ...DEFAULT_SIDEBAR_PREFS };
+      }
+      const saved = localStorage.getItem("bnx_sidebar_prefs");
       if (saved) {
         return sanitizeSidebarPrefs(JSON.parse(saved));
       }
@@ -148,12 +152,17 @@ const readStoredCustomPrefs = () => {
   try {
     if (typeof window !== 'undefined') {
       const activeEmail = getActiveEmail();
-      const userKey = activeEmail ? `bnx_custom_label_prefs_${activeEmail}` : null;
-      const lowerKey = activeEmail ? `bnx_custom_label_prefs_${activeEmail.trim().toLowerCase()}` : null;
-      const saved =
-        (userKey && localStorage.getItem(userKey)) ||
-        (lowerKey && localStorage.getItem(lowerKey)) ||
-        localStorage.getItem("bnx_custom_label_prefs");
+      if (activeEmail) {
+        const userKey = `bnx_custom_label_prefs_${activeEmail}`;
+        const lowerKey = `bnx_custom_label_prefs_${activeEmail.trim().toLowerCase()}`;
+        const saved = localStorage.getItem(userKey) || localStorage.getItem(lowerKey);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+        }
+        return {};
+      }
+      const saved = localStorage.getItem("bnx_custom_label_prefs");
       if (saved) {
         const parsed = JSON.parse(saved);
         return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};

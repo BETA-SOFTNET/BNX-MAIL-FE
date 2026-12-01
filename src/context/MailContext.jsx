@@ -2,6 +2,7 @@ import React, { createContext, useState, useContext, useEffect, useCallback, use
 import { mailAPI, api } from '../services/api';
 import { API_ENDPOINTS } from '../Data/constants';
 import { useAuth } from './AuthContext';
+import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
 import { useTheme } from './ThemeContext';
 import { filterDuplicateSpamEmails } from '../utils/spamFilter';
 import { matchesDateRange } from '../utils/dateFilter';
@@ -427,14 +428,30 @@ export const MailProvider = ({ children }) => {
     useEffect(() => {
         pagesCache.current = {};
         silentFetchInFlight.current.clear();
+        activeFetchInFlight.current.clear();
+        if (typeof window !== 'undefined') {
+            delete window.__bnx_scheduled_cache;
+        }
+        if (undoCountdownTimerRef.current) {
+            clearInterval(undoCountdownTimerRef.current);
+            undoCountdownTimerRef.current = null;
+        }
+        pendingUndoDeleteRef.current = null;
+        setPendingUndoDelete(null);
         invalidateCache('all-inbox');
         invalidateCache('allinbox');
         invalidateCache('inbox');
         setEmails([]);
         setTotalEmails(0);
-        if (!canAccessAllInbox(user)) {
-            setUnreadCounts(prev => ({ ...prev, allinbox: 0 }));
-        }
+        setLabels([]);
+        setUnreadCounts({
+            inbox: 0,
+            unread: 0,
+            spam: 0,
+            trash: 0,
+            important: 0,
+            snoozed: getActiveSnoozedCount(user?.email)
+        });
     }, [user?.email, user, invalidateCache]);
     const [labels, setLabels] = useState([]);
     const [totalEmails, setTotalEmails] = useState(0);
@@ -452,35 +469,43 @@ export const MailProvider = ({ children }) => {
     const [starredIds, setStarredIds] = useState(() => getStoredStarredIds(user?.email));
     const starredIdsRef = useRef(starredIds);
 
-    const getInitialSentDraftUids = () => {
+    const getInitialSentDraftUids = (email) => {
         try {
-            const stored = sessionStorage.getItem('bnx_sent_draft_uids');
+            const key = getUserKey('bnx_sent_draft_uids', email);
+            const stored = sessionStorage.getItem(key);
             return stored ? new Set(JSON.parse(stored)) : new Set();
         } catch (e) {
             return new Set();
         }
     };
-    const sentDraftUidsRef = useRef(getInitialSentDraftUids());
+    const sentDraftUidsRef = useRef(getInitialSentDraftUids(user?.email));
 
-    const getInitialSentEmailLabels = () => {
+    const getInitialSentEmailLabels = (email) => {
         try {
-            const stored = localStorage.getItem('bnx_sent_email_labels') || sessionStorage.getItem('bnx_sent_email_labels');
+            const key = getUserKey('bnx_sent_email_labels', email);
+            const stored = localStorage.getItem(key) || sessionStorage.getItem(key);
             return stored ? JSON.parse(stored) : {};
         } catch (e) {
             return {};
         }
     };
-    const sentEmailLabelsRef = useRef(getInitialSentEmailLabels());
+    const sentEmailLabelsRef = useRef(getInitialSentEmailLabels(user?.email));
+
+    useEffect(() => {
+        sentDraftUidsRef.current = getInitialSentDraftUids(user?.email);
+        sentEmailLabelsRef.current = getInitialSentEmailLabels(user?.email);
+    }, [user?.email]);
 
     const updateSentEmailLabels = useCallback((uid, labelsList) => {
         if (!uid) return;
         const normalizedList = Array.isArray(labelsList) ? labelsList : [];
         sentEmailLabelsRef.current[String(uid)] = normalizedList;
         try {
-            localStorage.setItem('bnx_sent_email_labels', JSON.stringify(sentEmailLabelsRef.current));
-            sessionStorage.setItem('bnx_sent_email_labels', JSON.stringify(sentEmailLabelsRef.current));
+            const key = getUserKey('bnx_sent_email_labels', user?.email);
+            localStorage.setItem(key, JSON.stringify(sentEmailLabelsRef.current));
+            sessionStorage.setItem(key, JSON.stringify(sentEmailLabelsRef.current));
         } catch (e) { }
-    }, []);
+    }, [user?.email]);
 
     const attachStoredSystemLabels = useCallback((emailList) => {
         if (!Array.isArray(emailList)) return emailList;
@@ -730,6 +755,8 @@ export const MailProvider = ({ children }) => {
 
         updateCurrentPage(targetPage);
         if (!user) return;
+        const startedGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
         if (!silent || force) setLoading(true);
         if (force) {
             setIsRefreshing(true);
@@ -743,6 +770,9 @@ export const MailProvider = ({ children }) => {
             // Fetching all emails for a specific label
             // Endpoint follows the pattern /api/mail/labels/{id}
             const res = await api.get(`${API_ENDPOINTS.MAIL.LABELS}/${labelId}?page=${targetPage}&limit=${limit}`);
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                return;
+            }
             if (res.data?.success) {
                 const data = res.data.data;
                 const totalCount = data.totalCount || 0;
@@ -1069,7 +1099,8 @@ export const MailProvider = ({ children }) => {
         // 3. Drafts
         let starOverrides = {};
         try {
-            const stored = localStorage.getItem('bnx_draft_star_overrides');
+            const key = getUserKey('bnx_draft_star_overrides', user?.email);
+            const stored = localStorage.getItem(key);
             if (stored) starOverrides = JSON.parse(stored);
         } catch (e) { }
 
@@ -1160,10 +1191,12 @@ export const MailProvider = ({ children }) => {
     }, [limit]);
 
     const fetchEmailsSilently = useCallback(async (folder, page = null) => {
-        if (!user || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+        if (!user || isAuthRoute() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+        const startedGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
         const folderKey = folder.toLowerCase();
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
-        const reqKey = `${folderKey}_${targetPage}`;
+        const reqKey = `${startedEmail}_${folderKey}_${targetPage}`;
 
         // Avoid duplicate concurrent silent refreshes for same folder & page
         if (silentFetchInFlight.current.has(reqKey)) {
@@ -1224,6 +1257,9 @@ export const MailProvider = ({ children }) => {
                 }
             }
 
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                return;
+            }
             if (res && res.data?.success) {
                 const data = res.data.data || {};
                 const rawEmails = Array.isArray(data) ? data : (data.emails || []);
@@ -1491,7 +1527,9 @@ export const MailProvider = ({ children }) => {
 
         updateCurrentPage(targetPage);
 
-        if (!user) return;
+        if (!user || isAuthRoute()) return;
+        const startedGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
 
         if (force) {
             invalidateCache(folderKey);
@@ -1510,8 +1548,8 @@ export const MailProvider = ({ children }) => {
             return;
         }
 
-        // Deduplicate concurrent in-flight requests for the exact same folder and page
-        const reqKey = `${folderKey}_${targetPage}_${limit}`;
+        // Deduplicate concurrent in-flight requests for the exact same account, folder and page
+        const reqKey = `${startedEmail}_${folderKey}_${targetPage}_${limit}`;
         if (!force && activeFetchInFlight.current.has(reqKey)) {
             return activeFetchInFlight.current.get(reqKey);
         }
@@ -1581,6 +1619,9 @@ export const MailProvider = ({ children }) => {
                 default: res = await mailAPI.getInbox(targetPage, limit);
             }
 
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                return;
+            }
             if (res.data?.success) {
                 setFetchError(null);
                 const data = res.data.data || {};
@@ -1878,12 +1919,17 @@ useEffect(() => {
     }, [fetchEmails, fetchLabelEmails]);
 
     const fetchLabels = useCallback(async () => {
-        if (!user) {
+        if (!user || isAuthRoute()) {
             setLabels([]);
             return;
         }
+        const startedGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
         try {
             const res = await mailAPI.getLabels();
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                return;
+            }
             if (res.data?.success) {
                 setLabels(res.data.data || []);
             }
@@ -1922,7 +1968,7 @@ useEffect(() => {
 
         let isSyncing = false;
         const syncAllMailStatus = async () => {
-            if (isSyncing || document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+            if (isSyncing || isAuthRoute() || document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
             const isChatMode = typeof window !== 'undefined' &&
                 (window.location.pathname.startsWith('/colab') ||
                     window.location.pathname.startsWith('/chat') ||
@@ -2010,6 +2056,7 @@ useEffect(() => {
     useEffect(() => {
         if (!user) return;
         const checkSnoozeReturns = () => {
+            if (isAuthRoute()) return;
             const dueSnoozed = getDueSnoozedEmails(user?.email);
             if (dueSnoozed.length > 0) {
                 dueSnoozed.forEach(item => {
@@ -3677,7 +3724,8 @@ useEffect(() => {
         if (targetDraftUids.length > 0) {
             targetDraftUids.forEach(uid => sentDraftUidsRef.current.add(String(uid)));
             try {
-                sessionStorage.setItem('bnx_sent_draft_uids', JSON.stringify(Array.from(sentDraftUidsRef.current)));
+                const key = getUserKey('bnx_sent_draft_uids', user?.email);
+                sessionStorage.setItem(key, JSON.stringify(Array.from(sentDraftUidsRef.current)));
             } catch (e) { }
         }
 
@@ -3814,11 +3862,12 @@ useEffect(() => {
         // Also purge any matching draft from star overrides
         if (targetDraftUids.length > 0) {
             try {
-                const stored = localStorage.getItem('bnx_draft_star_overrides');
+                const key = getUserKey('bnx_draft_star_overrides', user?.email);
+                const stored = localStorage.getItem(key);
                 if (stored) {
                     const overrides = JSON.parse(stored);
                     targetDraftUids.forEach(uid => { delete overrides[String(uid)]; });
-                    localStorage.setItem('bnx_draft_star_overrides', JSON.stringify(overrides));
+                    localStorage.setItem(key, JSON.stringify(overrides));
                 }
             } catch (e) { }
         }

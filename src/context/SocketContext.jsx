@@ -6,7 +6,7 @@ import { useMail } from './MailContext';
 import toast from 'react-hot-toast';
 import { useNotificationPreferences } from './NotificationPreferenceContext';
 import { refreshAccessToken, parseJwt } from '../services/api';
-import { getAccessToken } from '../utils/tokenStorage';
+import { getAccessToken, getActiveEmail, isAuthRoute, normalizeEmailKey } from '../utils/tokenStorage';
 
 const SocketContext = createContext();
 
@@ -428,8 +428,13 @@ export const SocketProvider = ({ children }) => {
     // Listen to token refresh events from api.js to keep STOMP connect headers fresh
     useEffect(() => {
         const handleTokenRefreshed = (e) => {
+            const refreshedEmail = normalizeEmailKey(e.detail?.email || '');
+            const activeEmail = normalizeEmailKey(getActiveEmail());
+            if (refreshedEmail && activeEmail && refreshedEmail !== activeEmail) {
+                return;
+            }
             const freshToken = e.detail?.accessToken;
-            if (freshToken && isAuthenticatedRef.current) {
+            if (freshToken && isAuthenticatedRef.current && !isAuthRoute()) {
                 if (clientRef.current) {
                     clientRef.current.connectHeaders = {
                         Authorization: `Bearer ${freshToken}`
@@ -448,7 +453,8 @@ export const SocketProvider = ({ children }) => {
     }, [connectSocket, clearReconnectTimer, isConnected]);
 
     useEffect(() => {
-        if (!isAuthenticated) {
+        if (!isAuthenticated || isAuthRoute()) {
+            generationRef.current += 1;
             clearReconnectTimer();
             isConnectingRef.current = false;
             if (clientRef.current) {
@@ -461,14 +467,19 @@ export const SocketProvider = ({ children }) => {
             return;
         }
 
+        // Clear any pending outbound messages from previous account before establishing new socket
+        messageQueueRef.current = [];
+
         // Only establish connection if not already connected or actively connecting
         if (!clientRef.current || (!clientRef.current.connected && !clientRef.current.active)) {
             connectSocket();
         }
 
         return () => {
+            generationRef.current += 1;
             clearReconnectTimer();
             isConnectingRef.current = false;
+            messageQueueRef.current = [];
             if (clientRef.current) {
                 safeDeactivate(clientRef.current);
                 clientRef.current = null;

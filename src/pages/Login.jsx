@@ -65,7 +65,7 @@ const Login = () => {
         setLoading(true);
 
         try {
-            let loginEmail = formData.email;
+            let loginEmail = formData.email.trim();
             if (!loginEmail.includes('@')) {
                 loginEmail = `${loginEmail}@bnxmail.com`;
             }
@@ -83,7 +83,7 @@ const Login = () => {
                     setOtp('');
                     setError('');
                 } else {
-                    // Pass the whole data object to login context
+                    // Replace active session atomically with newly authenticated account
                     login(responseData);
 
                     if (responseData.accountType === 'BUSINESS' && responseData.onboarded === false) {
@@ -92,9 +92,11 @@ const Login = () => {
                         navigate('/inbox');
                     }
                 }
+            } else {
+                setError(response.data?.message || 'Login failed. Please check your credentials.');
             }
         } catch (err) {
-            const errorMessage = err.response?.data?.message || 'Login failed. Please check your credentials.';
+            const errorMessage = err.response?.data?.message || err.message || 'Login failed. Please check your credentials.';
             setError(errorMessage);
             
             // If the account is suspended/banned due to reports, transition to the appeal step.

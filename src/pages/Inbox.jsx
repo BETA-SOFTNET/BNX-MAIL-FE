@@ -196,17 +196,18 @@ const Inbox = ({ searchQuery }) => {
     }
   };
 
+  const visibleTabsKey = user?.email ? `inbox_visible_tabs_${user.email.trim().toLowerCase()}` : 'inbox_visible_tabs';
   const [activeTabs, setActiveTabs] = useState(() => {
-    const saved = localStorage.getItem('inbox_visible_tabs');
+    const saved = localStorage.getItem(visibleTabsKey);
     if (saved) {
       let parsed = JSON.parse(saved);
       if (parsed.includes('PRIMARY')) {
         parsed = parsed.map(t => t === 'PRIMARY' ? 'ALL' : t);
-        localStorage.setItem('inbox_visible_tabs', JSON.stringify(parsed));
+        localStorage.setItem(visibleTabsKey, JSON.stringify(parsed));
       }
       if (parsed.includes('REVIEW')) {
         parsed = parsed.filter(t => t !== 'REVIEW');
-        localStorage.setItem('inbox_visible_tabs', JSON.stringify(parsed));
+        localStorage.setItem(visibleTabsKey, JSON.stringify(parsed));
       }
       if (!parsed.includes('ALL')) parsed.unshift('ALL');
       return parsed;
@@ -214,13 +215,27 @@ const Inbox = ({ searchQuery }) => {
     return ['ALL'];
   });
 
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(visibleTabsKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          setActiveTabs(parsed.includes('ALL') ? parsed : ['ALL', ...parsed]);
+          return;
+        }
+      }
+    } catch {}
+    setActiveTabs(['ALL']);
+  }, [visibleTabsKey]);
+
   const [showTabMenu, setShowTabMenu] = useState(false);
 
   const toggleTab = (tabId) => {
     if (tabId === 'ALL') return;
     setActiveTabs(prev => {
       const next = prev.includes(tabId) ? prev.filter(t => t !== tabId) : [...prev, tabId];
-      localStorage.setItem('inbox_visible_tabs', JSON.stringify(next));
+      localStorage.setItem(visibleTabsKey, JSON.stringify(next));
       if (activeTab === tabId && prev.includes(tabId)) {
         setActiveTab('ALL');
       }

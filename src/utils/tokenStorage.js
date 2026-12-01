@@ -22,11 +22,80 @@ const KEYS = {
 
 const isBrowser = typeof window !== 'undefined';
 
+let sessionGeneration = 0;
+
+export const getSessionGeneration = () => sessionGeneration;
+
+export const bumpSessionGeneration = () => {
+    sessionGeneration += 1;
+    return sessionGeneration;
+};
+
+export const normalizeEmailKey = (email) => {
+    if (!email || typeof email !== 'string') return '';
+    return email.trim().toLowerCase();
+};
+
+export const isAuthRoute = () => {
+    if (!isBrowser) return false;
+    const p = window.location.pathname || '';
+    return (
+        ['/login', '/register', '/forgot-password', '/reset-password', '/create-mailbox'].includes(p) ||
+        p.startsWith('/signup')
+    );
+};
+
+const extractJwtPayload = (token) => {
+    if (!token || typeof token !== 'string') return null;
+    try {
+        const parts = token.split('.');
+        if (parts.length !== 3) return null;
+        let base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const pad = base64.length % 4;
+        if (pad) base64 += '='.repeat(4 - pad);
+        const json = decodeURIComponent(
+            atob(base64)
+                .split('')
+                .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+                .join('')
+        );
+        return JSON.parse(json);
+    } catch {
+        return null;
+    }
+};
+
+export const doesTokenMatchProfile = (token, emailOrProfile) => {
+    const payload = extractJwtPayload(token);
+    if (!payload) return false;
+    const sub = normalizeEmailKey(payload.sub || '');
+    if (!sub) return false;
+
+    if (typeof emailOrProfile === 'string') {
+        return sub === normalizeEmailKey(emailOrProfile);
+    }
+    if (emailOrProfile && typeof emailOrProfile === 'object') {
+        const profileEmail = normalizeEmailKey(emailOrProfile.email);
+        const profileUsername = normalizeEmailKey(emailOrProfile.username);
+        if (profileEmail && sub === profileEmail) return true;
+        if (profileUsername && sub === profileUsername) return true;
+        if (Array.isArray(emailOrProfile.mailboxes)) {
+            return emailOrProfile.mailboxes.some((m) => normalizeEmailKey(m?.email) === sub);
+        }
+    }
+    return false;
+};
+
 export const getAccessToken = () => {
     if (!isBrowser) return null;
     // 1. Primary: current tab's sessionStorage
     const tabToken = sessionStorage.getItem(KEYS.ACCESS_TOKEN);
     if (tabToken) return tabToken;
+
+    // Never auto-adopt another account into sessionStorage while on an auth route
+    if (isAuthRoute()) {
+        return null;
+    }
 
     // 2. Cold-start migration: if tab has empty sessionStorage, check legacy localStorage
     try {
@@ -38,7 +107,7 @@ export const getAccessToken = () => {
             if (refresh) sessionStorage.setItem(KEYS.REFRESH_TOKEN, refresh);
             const profile = localStorage.getItem(KEYS.USER_PROFILE);
             if (profile) sessionStorage.setItem(KEYS.USER_PROFILE, profile);
-            const activeEmail = localStorage.getItem(KEYS.ACTIVE_EMAIL);
+            const activeEmail = normalizeEmailKey(localStorage.getItem(KEYS.ACTIVE_EMAIL));
             if (activeEmail) sessionStorage.setItem(KEYS.ACTIVE_EMAIL, activeEmail);
 
             // Clean up legacy global keys to prevent tab leakage
@@ -55,8 +124,8 @@ export const getAccessToken = () => {
             const sessions = JSON.parse(sessionsStr);
             const emails = Object.keys(sessions);
             if (emails.length > 0) {
-                const defaultEmail = emails[0];
-                const defaultSession = sessions[defaultEmail];
+                const defaultEmail = normalizeEmailKey(emails[0]);
+                const defaultSession = sessions[emails[0]] || sessions[defaultEmail];
                 if (defaultSession?.accessToken) {
                     sessionStorage.setItem(KEYS.ACCESS_TOKEN, defaultSession.accessToken);
                     if (defaultSession.refreshToken) sessionStorage.setItem(KEYS.REFRESH_TOKEN, defaultSession.refreshToken);
@@ -87,22 +156,23 @@ export const getRefreshToken = () => {
     const tabRefresh = sessionStorage.getItem(KEYS.REFRESH_TOKEN);
     if (tabRefresh) return tabRefresh;
 
-    try {
-        const localRefresh = localStorage.getItem(KEYS.REFRESH_TOKEN);
-        if (localRefresh) {
-            sessionStorage.setItem(KEYS.REFRESH_TOKEN, localRefresh);
-            return localRefresh;
-        }
+    if (isAuthRoute()) {
+        return null;
+    }
 
-        // Multi-tab / cold-start fallback from bnx_sessions
-        const activeEmail = getActiveEmail();
+    try {
+        const activeEmail = normalizeEmailKey(getActiveEmail());
         const sessionsStr = localStorage.getItem(KEYS.SESSIONS);
         if (sessionsStr) {
             const sessions = JSON.parse(sessionsStr);
-            if (activeEmail && sessions[activeEmail]?.refreshToken) {
-                const token = sessions[activeEmail].refreshToken;
-                sessionStorage.setItem(KEYS.REFRESH_TOKEN, token);
-                return token;
+            if (activeEmail) {
+                const sess = sessions[activeEmail];
+                if (sess?.refreshToken) {
+                    sessionStorage.setItem(KEYS.REFRESH_TOKEN, sess.refreshToken);
+                    return sess.refreshToken;
+                }
+                // Never fall back to a DIFFERENT user's refresh token when activeEmail is known
+                return null;
             }
             const emails = Object.keys(sessions);
             if (emails.length > 0 && sessions[emails[0]]?.refreshToken) {
@@ -125,6 +195,7 @@ export const getUserProfile = () => {
     try {
         const raw = sessionStorage.getItem(KEYS.USER_PROFILE);
         if (raw) return JSON.parse(raw);
+        if (isAuthRoute()) return null;
         const localRaw = localStorage.getItem(KEYS.USER_PROFILE);
         if (localRaw) {
             sessionStorage.setItem(KEYS.USER_PROFILE, localRaw);
@@ -143,19 +214,22 @@ export const setUserProfile = (profile) => {
 export const getActiveEmail = () => {
     if (!isBrowser) return '';
     const tabEmail = sessionStorage.getItem(KEYS.ACTIVE_EMAIL);
-    if (tabEmail && tabEmail.trim()) return tabEmail.trim();
+    if (tabEmail && tabEmail.trim()) return tabEmail.trim().toLowerCase();
+
+    if (isAuthRoute()) return '';
 
     try {
         const profile = getUserProfile();
         if (profile?.email && String(profile.email).trim()) {
-            const email = String(profile.email).trim();
+            const email = normalizeEmailKey(String(profile.email));
             sessionStorage.setItem(KEYS.ACTIVE_EMAIL, email);
             return email;
         }
         const localEmail = localStorage.getItem(KEYS.ACTIVE_EMAIL);
         if (localEmail && localEmail.trim()) {
-            sessionStorage.setItem(KEYS.ACTIVE_EMAIL, localEmail.trim());
-            return localEmail.trim();
+            const clean = normalizeEmailKey(localEmail);
+            sessionStorage.setItem(KEYS.ACTIVE_EMAIL, clean);
+            return clean;
         }
     } catch (e) {}
     return '';
@@ -163,22 +237,40 @@ export const getActiveEmail = () => {
 
 export const setActiveEmail = (email) => {
     if (!isBrowser || !email) return;
-    sessionStorage.setItem(KEYS.ACTIVE_EMAIL, email.trim());
+    sessionStorage.setItem(KEYS.ACTIVE_EMAIL, normalizeEmailKey(email));
 };
 
 export const setAuthSession = ({ accessToken, refreshToken, userProfile, activeEmail }) => {
     if (!isBrowser) return;
+    bumpSessionGeneration();
+
+    // Remove previous tab session keys cleanly so no stale data from prior account remains
+    sessionStorage.removeItem(KEYS.ACCESS_TOKEN);
+    sessionStorage.removeItem(KEYS.REFRESH_TOKEN);
+    sessionStorage.removeItem(KEYS.USER_PROFILE);
+    sessionStorage.removeItem(KEYS.ACTIVE_EMAIL);
+    sessionStorage.removeItem(KEYS.TEMP_TOKEN);
+
+    // Clean up any legacy global auth keys in localStorage that could cause cross-tab leakage
+    try {
+        localStorage.removeItem(KEYS.ACCESS_TOKEN);
+        localStorage.removeItem(KEYS.REFRESH_TOKEN);
+        localStorage.removeItem(KEYS.USER_PROFILE);
+        localStorage.removeItem(KEYS.ACTIVE_EMAIL);
+    } catch {}
+
     if (accessToken) sessionStorage.setItem(KEYS.ACCESS_TOKEN, accessToken);
     if (refreshToken) sessionStorage.setItem(KEYS.REFRESH_TOKEN, refreshToken);
     if (userProfile) {
         sessionStorage.setItem(KEYS.USER_PROFILE, typeof userProfile === 'string' ? userProfile : JSON.stringify(userProfile));
     }
-    const email = activeEmail || (typeof userProfile === 'object' ? userProfile?.email : '');
-    if (email) sessionStorage.setItem(KEYS.ACTIVE_EMAIL, email.trim());
+    const email = normalizeEmailKey(activeEmail || (typeof userProfile === 'object' ? userProfile?.email : ''));
+    if (email) sessionStorage.setItem(KEYS.ACTIVE_EMAIL, email);
 };
 
 export const clearAuthSession = () => {
     if (!isBrowser) return;
+    bumpSessionGeneration();
     sessionStorage.removeItem(KEYS.ACCESS_TOKEN);
     sessionStorage.removeItem(KEYS.REFRESH_TOKEN);
     sessionStorage.removeItem(KEYS.USER_PROFILE);
@@ -245,9 +337,18 @@ export const saveAllStoredSessions = (sessions) => {
 export const removeStoredSession = (email) => {
     if (!isBrowser || !email) return;
     try {
+        const clean = normalizeEmailKey(email);
         const sessions = getStoredSessions();
+        let changed = false;
+        if (sessions[clean]) {
+            delete sessions[clean];
+            changed = true;
+        }
         if (sessions[email]) {
             delete sessions[email];
+            changed = true;
+        }
+        if (changed) {
             saveAllStoredSessions(sessions);
         }
     } catch (e) {}
@@ -266,16 +367,17 @@ export const clearAllStoredSessions = () => {
 };
 
 // Cross-tab synchronization:
-// When another tab rotates or refreshes the access token, seamlessly sync into this tab's sessionStorage
+// When another tab rotates or refreshes the access token for the SAME active account,
+// sync tokens into this tab's sessionStorage strictly after verifying token identity.
 if (isBrowser) {
     window.addEventListener('storage', (event) => {
         if (event.key === KEYS.SESSIONS && event.newValue) {
             try {
                 const sessions = JSON.parse(event.newValue);
-                const activeEmail = getActiveEmail();
-                if (activeEmail && sessions[activeEmail]) {
-                    const session = sessions[activeEmail];
-                    if (session.accessToken) {
+                const activeEmail = normalizeEmailKey(getActiveEmail());
+                const session = activeEmail ? sessions[activeEmail] : null;
+                if (activeEmail && session) {
+                    if (session.accessToken && doesTokenMatchProfile(session.accessToken, session.userProfile || activeEmail)) {
                         sessionStorage.setItem(KEYS.ACCESS_TOKEN, session.accessToken);
                     }
                     if (session.refreshToken) {

@@ -302,6 +302,28 @@ export const chatCache = {
     writeSS('invitations', invitations);
   },
 
+  // Clear all memory & sessionStorage caches on account switch or login
+  clearAll() {
+    memoryCache.userChats.clear();
+    memoryCache.chatsById.clear();
+    memoryCache.messages.clear();
+    memoryCache.broadcasts.clear();
+    memoryCache.members.clear();
+    memoryCache.inFlight.clear();
+    delete memoryCache.invitations;
+    if (this._prefetchTimer) {
+      clearTimeout(this._prefetchTimer);
+      this._prefetchTimer = null;
+    }
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith(SS_PREFIX)) {
+          sessionStorage.removeItem(k);
+        }
+      });
+    } catch (e) {}
+  },
+
   // Prefetch Chat Room Data (called on hover over a Colab item)
   _prefetchTimer: null,
   prefetchChat(chatId, chatAPI) {
