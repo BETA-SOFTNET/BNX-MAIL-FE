@@ -186,6 +186,14 @@ export const setAuthHeader = (config, token) => {
     }
 };
 
+const hasExplicitAuthHeader = (config) => {
+    if (!config || !config.headers) return false;
+    if (typeof config.headers.get === 'function' && config.headers.get('Authorization')) {
+        return true;
+    }
+    return Boolean(config.headers['Authorization'] || config.headers['authorization']);
+};
+
 const isAuthEndpoint = (url) => {
     if (!url || typeof url !== 'string') return false;
     return (
@@ -379,7 +387,7 @@ api.interceptors.request.use(
             return Promise.reject(offlineErr);
         }
 
-        if (isAuthEndpoint(config.url)) {
+        if (isAuthEndpoint(config.url) || config.skipAuthInterceptor || hasExplicitAuthHeader(config)) {
             return config;
         }
 
@@ -524,7 +532,7 @@ api.interceptors.response.use(
         if (error.response?.status === 401) {
             const isAuthPage = ['/login', '/register', '/forgot-password', '/reset-password', '/create-mailbox'].includes(window.location.pathname) || window.location.pathname.startsWith('/signup');
 
-            if (isAuthPage || isAuthEndpoint(originalRequest?.url)) {
+            if (isAuthPage || isAuthEndpoint(originalRequest?.url) || originalRequest?.skipAuthInterceptor) {
                 return Promise.reject(error);
             }
 
@@ -833,7 +841,7 @@ export const readReceiptAPI = {
 // Email Management APIs
 export const emailAPI = {
     createEmail: (data, token) => api.post(API_ENDPOINTS.EMAILS.CREATE, data, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {}
+        ...(token ? { headers: { Authorization: `Bearer ${token}` }, skipAuthInterceptor: true } : {})
     }),
     listEmails: () => api.get(API_ENDPOINTS.EMAILS.LIST),
     setPrimary: (emailId) => api.post(API_ENDPOINTS.EMAILS.SET_PRIMARY.replace(':emailId', emailId)),

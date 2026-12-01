@@ -38,10 +38,15 @@ const SignupPasswordSetup = () => {
 
         setLoading(true);
         try {
+            const cleanUsername = (formData.username || '').trim().toLowerCase();
+            if (!cleanUsername) {
+                throw new Error('Username is required');
+            }
+
             // 1. Build Register Payload
             let payload = {
                 mode: formData.accountType === 'CHILD' ? 'PERSONAL' : formData.accountType,
-                username: formData.username,
+                username: cleanUsername,
                 password: formData.password,
                 phoneNumber: formData.recoveryPhone || formData.mobileNumber || null,
             };
@@ -72,15 +77,19 @@ const SignupPasswordSetup = () => {
             const registerRes = await authAPI.register(payload);
             const tempToken = registerRes.data?.data?.tempToken;
 
-            if (!tempToken) {
-                throw new Error("Registration failed to return a temporary token");
+            if (registerRes.data?.success === false || !tempToken) {
+                throw new Error(registerRes.data?.message || "Registration failed to return a temporary token");
             }
 
             // 3. Create the email mailbox with the tempToken for ALL account types
-            await emailAPI.createEmail({
-                emailName: formData.username,
+            const emailRes = await emailAPI.createEmail({
+                emailName: cleanUsername,
                 password: formData.password,
             }, tempToken);
+
+            if (emailRes?.data?.success === false) {
+                throw new Error(emailRes?.data?.message || "Failed to create mailbox");
+            }
 
             toast.success('Account created successfully! Please log in.');
             navigate('/login');
