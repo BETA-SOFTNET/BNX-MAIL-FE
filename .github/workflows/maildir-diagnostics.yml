@@ -1,0 +1,387 @@
+name: Maildir Read-Only Diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      email:
+        description: "Affected email address (e.g. user@bnxmail.com or user@btctech.shop)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose-maildir:
+    name: Locate Historical Maildir (Read-Only)
+    runs-on: ubuntu-latest
+    environment: production-diagnostics
+
+    steps:
+      - name: Validate affected email input
+        env:
+          RAW_EMAIL: ${{ inputs.email }}
+        run: |
+          set -euo pipefail
+
+          clean_email="$(printf '%s' "$RAW_EMAIL" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+          if [ -z "$clean_email" ] || [ "${#clean_email}" -gt 120 ]; then
+            echo "Invalid email input length." >&2
+            exit 1
+          fi
+
+          case "$clean_email" in
+            *..*)
+              echo "Invalid sequence in email input." >&2
+              exit 1
+              ;;
+          esac
+
+          if [[ "$clean_email" =~ ^([a-z0-9._-]+)@([a-z0-9.-]+\.[a-z]{2,})$ ]]; then
+            local_part="${BASH_REMATCH[1]}"
+            email_domain="${BASH_REMATCH[2]}"
+          else
+            echo "Invalid email format. Provide a full valid email address (local@domain)." >&2
+            exit 1
+          fi
+
+          if [[ ! "$local_part" =~ ^[a-z0-9._-]+$ ]] || [ "${#local_part}" -lt 1 ] || [ "${#local_part}" -gt 64 ]; then
+            echo "Invalid email local-part." >&2
+            exit 1
+          fi
+
+          {
+            echo "TARGET_EMAIL=${local_part}@${email_domain}"
+            echo "LOCAL_PART=${local_part}"
+            echo "EMAIL_DOMAIN=${email_domain}"
+          } >> "$GITHUB_ENV"
+
+          echo "Validated target mailbox: ${local_part}@${email_domain}"
+
+      - name: Verify host fingerprint and run read-only diagnostics
+        env:
+          SSH_HOST: 204.168.244.118
+          SSH_USER: root
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          EXPECTED_FINGERPRINT: ${{ secrets.SSH_HOST_FINGERPRINT || vars.SSH_HOST_FINGERPRINT }}
+          TARGET_EMAIL: ${{ env.TARGET_EMAIL }}
+          LOCAL_PART: ${{ env.LOCAL_PART }}
+          EMAIL_DOMAIN: ${{ env.EMAIL_DOMAIN }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$SSH_PRIVATE_KEY" ]; then
+            echo "Missing required SSH_PRIVATE_KEY secret." >&2
+            exit 1
+          fi
+
+          if [ -z "$EXPECTED_FINGERPRINT" ]; then
+            echo "Missing SSH_HOST_FINGERPRINT secret/variable in environment 'production-diagnostics'." >&2
+            echo "Configure the pinned SHA256 host fingerprint before running diagnostics." >&2
+            exit 1
+          fi
+
+          KEY_FILE="$(mktemp)"
+          KNOWN_HOSTS_FILE="$(mktemp)"
+          REMOTE_SCRIPT_FILE="$(mktemp)"
+          cleanup() {
+            rm -f "$KEY_FILE" "$KNOWN_HOSTS_FILE" "$REMOTE_SCRIPT_FILE"
+          }
+          trap cleanup EXIT
+
+          chmod 600 "$KEY_FILE"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
+
+          ssh-keyscan -T 10 "$SSH_HOST" 2>/dev/null > "$KNOWN_HOSTS_FILE"
+          if [ ! -s "$KNOWN_HOSTS_FILE" ]; then
+            echo "Failed to retrieve SSH host key from $SSH_HOST." >&2
+            exit 1
+          fi
+
+          SCANNED_FPS="$(ssh-keygen -lf "$KNOWN_HOSTS_FILE" | awk '{print $2}')"
+          if ! printf '%s\n' "$SCANNED_FPS" | grep -Fxq "$EXPECTED_FINGERPRINT"; then
+            echo "SSH host fingerprint verification FAILED for $SSH_HOST." >&2
+            exit 1
+          fi
+          echo "Verified SSH host fingerprint for $SSH_HOST."
+
+          cat << 'EOF' > "$REMOTE_SCRIPT_FILE"
+          #!/usr/bin/env bash
+          set -u
+
+          TARGET_EMAIL="$1"
+          LOCAL_PART="$2"
+          EMAIL_DOMAIN="$3"
+
+          case "$LOCAL_PART" in
+            ""|*[!a-z0-9._-]*|*..*)
+              echo "Rejected invalid local-part." >&2
+              exit 1
+              ;;
+          esac
+          case "$EMAIL_DOMAIN" in
+            ""|*[!a-z0-9.-]*|*..*)
+              echo "Rejected invalid domain." >&2
+              exit 1
+              ;;
+          esac
+          case "$TARGET_EMAIL" in
+            "${LOCAL_PART}@${EMAIL_DOMAIN}") ;;
+            *)
+              echo "Rejected mismatched target email." >&2
+              exit 1
+              ;;
+          esac
+
+          echo "================================================================"
+          echo "1. VERIFY PRODUCTION DOVECOT MAIL SERVER HOST (READ-ONLY)"
+          echo "================================================================"
+          echo "Host: $(hostname -f 2>/dev/null || hostname)"
+          echo "UTC Time: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+
+          DOVECOT_ACTIVE="no"
+          if command -v doveadm >/dev/null 2>&1 || [ -d /var/mail/vmail ]; then
+            DOVECOT_ACTIVE="yes"
+          fi
+          if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet dovecot 2>/dev/null; then
+            DOVECOT_ACTIVE="yes"
+          fi
+
+          echo "doveadm path: $(command -v doveadm || echo 'NOT FOUND')"
+          echo "doveconf path: $(command -v doveconf || echo 'NOT FOUND')"
+          if command -v systemctl >/dev/null 2>&1; then
+            echo "dovecot service: $(systemctl is-active dovecot 2>/dev/null || echo 'inactive/not-found')"
+            echo "postfix service: $(systemctl is-active postfix 2>/dev/null || echo 'inactive/not-found')"
+            echo "mailapp service: $(systemctl is-active mailapp 2>/dev/null || echo 'inactive/not-found')"
+          fi
+          echo "/var/mail/vmail exists: $([ -d /var/mail/vmail ] && echo 'YES' || echo 'NO')"
+
+          if [ "$DOVECOT_ACTIVE" != "yes" ]; then
+            echo "STOPPED: Connected server does NOT host production Dovecot or /var/mail/vmail."
+            if command -v docker >/dev/null 2>&1; then
+              echo "--- Running containers on this host ---"
+              docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Ports}}\t{{.Mounts}}" 2>/dev/null || true
+            fi
+            if [ -d /etc/nginx ]; then
+              echo "--- Non-secret Nginx server_name/proxy_pass entries ---"
+              grep -RniE "server_name|proxy_pass" /etc/nginx/sites-enabled /etc/nginx/conf.d 2>/dev/null | head -n 40 || true
+            fi
+            exit 2
+          fi
+
+          echo ""
+          echo "================================================================"
+          echo "2. DOVECOT STORAGE CONFIG & ACTIVE MAILDIR MAPPING (READ-ONLY)"
+          echo "================================================================"
+          if command -v doveconf >/dev/null 2>&1; then
+            doveconf -n 2>/dev/null | grep -E "^(mail_location|mail_home|mail_uid|mail_gid|mail_privileged_group|first_valid_uid|quota|namespace)" || true
+          fi
+
+          if command -v doveadm >/dev/null 2>&1; then
+            ADDR_LIST="$TARGET_EMAIL"
+            for extra_addr in "${LOCAL_PART}@btctech.shop" "${LOCAL_PART}@bnxmail.com"; do
+              case " $ADDR_LIST " in
+                *" $extra_addr "*) ;;
+                *) ADDR_LIST="$ADDR_LIST $extra_addr" ;;
+              esac
+            done
+            for addr in $ADDR_LIST; do
+              echo "--- doveadm lookup: $addr ---"
+              doveadm user "$addr" 2>&1 | grep -viE "pass|secret|crypt" || true
+              doveadm quota get -u "$addr" 2>&1 || true
+              doveadm mailbox status -u "$addr" "messages unseen vsize" "*" 2>&1 || true
+            done
+          fi
+
+          echo ""
+          echo "================================================================"
+          echo "3. MAIL_ACCOUNTS DATABASE MAPPING (READ-ONLY, NO CREDENTIALS)"
+          echo "================================================================"
+          if command -v mysql >/dev/null 2>&1; then
+            DB_NAME=""
+            for cand in mail_app_db mailserver; do
+              if mysql -N -B -e "SHOW TABLES FROM \`$cand\` LIKE 'mail_accounts';" 2>/dev/null | grep -q mail_accounts; then
+                DB_NAME="$cand"
+                break
+              fi
+            done
+            if [ -n "$DB_NAME" ]; then
+              echo "Database: $DB_NAME"
+              mysql -t "$DB_NAME" -e "
+                SELECT u.id AS user_id, u.username, u.email AS user_email, u.account_type, u.active, u.created_at, u.updated_at
+                FROM users u
+                WHERE LOWER(u.username) = '${LOCAL_PART}' OR LOWER(u.email) LIKE '${LOCAL_PART}@%';
+                SELECT ma.id AS mail_account_id, ma.user_id, ma.domain_id, d.domain AS domain_name,
+                       ma.email_name, ma.email, ma.maildir_path, ma.is_primary, ma.active,
+                       ma.storage_used, ma.created_at, ma.updated_at
+                FROM mail_accounts ma
+                LEFT JOIN domains d ON d.id = ma.domain_id
+                WHERE LOWER(ma.email_name) = '${LOCAL_PART}'
+                   OR LOWER(ma.email) LIKE '${LOCAL_PART}@%';
+              " 2>&1 || echo "MySQL read-only query requires socket/auth privileges."
+            else
+              echo "No local MySQL database named mail_app_db or mailserver accessible via socket."
+            fi
+          else
+            echo "mysql client not installed."
+          fi
+
+          echo ""
+          echo "================================================================"
+          echo "4. FOLDER-WISE COUNTS & STORAGE SIZES (NESTED & ROOT LAYOUTS)"
+          echo "================================================================"
+          HISTORICAL_FOUND=""
+          count_folder_layout() {
+            base_dir="$1"
+            label="$2"
+            inbox_total=0; inbox_pre=0
+            sent_total=0; sent_pre=0
+            drafts_total=0; drafts_pre=0
+            spam_total=0; spam_pre=0
+            trash_total=0; trash_pre=0
+            archive_total=0; archive_pre=0
+            other_total=0; other_pre=0
+
+            for folder_root in "$base_dir" "$base_dir/Maildir"; do
+              [ -d "$folder_root" ] || continue
+
+              # Root cur/new inside folder_root corresponds to Inbox
+              for leaf in cur new; do
+                if [ -d "$folder_root/$leaf" ]; then
+                  t=$(find "$folder_root/$leaf" -maxdepth 1 -type f 2>/dev/null | wc -l)
+                  p=$(find "$folder_root/$leaf" -maxdepth 1 -type f ! -newermt "2026-11-30 00:00:00" 2>/dev/null | wc -l)
+                  inbox_total=$((inbox_total + t))
+                  inbox_pre=$((inbox_pre + p))
+                fi
+              done
+
+              # Dot-prefixed Maildir subfolders (.Sent, .Drafts, .Spam, .Trash, .Archive, etc.)
+              for sub in "$folder_root"/.*; do
+                [ -d "$sub" ] || continue
+                bname="$(basename "$sub")"
+                case "$bname" in
+                  .|..) continue ;;
+                esac
+                sub_total=0; sub_pre=0
+                for leaf in cur new; do
+                  if [ -d "$sub/$leaf" ]; then
+                    t=$(find "$sub/$leaf" -maxdepth 1 -type f 2>/dev/null | wc -l)
+                    p=$(find "$sub/$leaf" -maxdepth 1 -type f ! -newermt "2026-11-30 00:00:00" 2>/dev/null | wc -l)
+                    sub_total=$((sub_total + t))
+                    sub_pre=$((sub_pre + p))
+                  fi
+                done
+                upper_name="$(printf '%s' "$bname" | tr '[:lower:]' '[:upper:]')"
+                case "$upper_name" in
+                  *SENT*)
+                    sent_total=$((sent_total + sub_total)); sent_pre=$((sent_pre + sub_pre)) ;;
+                  *DRAFT*)
+                    drafts_total=$((drafts_total + sub_total)); drafts_pre=$((drafts_pre + sub_pre)) ;;
+                  *SPAM*|*JUNK*)
+                    spam_total=$((spam_total + sub_total)); spam_pre=$((spam_pre + sub_pre)) ;;
+                  *TRASH*|*DELETED*)
+                    trash_total=$((trash_total + sub_total)); trash_pre=$((trash_pre + sub_pre)) ;;
+                  *ARCHIVE*)
+                    archive_total=$((archive_total + sub_total)); archive_pre=$((archive_pre + sub_pre)) ;;
+                  *)
+                    other_total=$((other_total + sub_total)); other_pre=$((other_pre + sub_pre)) ;;
+                esac
+                echo "  Subfolder ($label): $sub -> total=$sub_total (before_2026-11-30=$sub_pre)"
+              done
+            done
+
+            echo "  Summary [$label]:"
+            echo "    Inbox:   total=$inbox_total (before_2026-11-30=$inbox_pre)"
+            echo "    Sent:    total=$sent_total (before_2026-11-30=$sent_pre)"
+            echo "    Drafts:  total=$drafts_total (before_2026-11-30=$drafts_pre)"
+            echo "    Spam:    total=$spam_total (before_2026-11-30=$spam_pre)"
+            echo "    Trash:   total=$trash_total (before_2026-11-30=$trash_pre)"
+            echo "    Archive: total=$archive_total (before_2026-11-30=$archive_pre)"
+            echo "    Other:   total=$other_total (before_2026-11-30=$other_pre)"
+
+            if [ "$inbox_total" -ge 50 ] || [ "$inbox_pre" -gt 0 ]; then
+              echo "  >>> HISTORICAL INBOX CANDIDATE FOUND at $base_dir (Inbox total=$inbox_total, pre-Nov-30=$inbox_pre) <<<"
+              HISTORICAL_FOUND="${HISTORICAL_FOUND}${base_dir} (Inbox total=${inbox_total}, pre-Nov-30=${inbox_pre}); "
+            fi
+          }
+
+          inspect_candidate_dir() {
+            cand="$1"
+            [ -d "$cand" ] || return 0
+            human_size="$(du -sh "$cand" 2>/dev/null | cut -f1)"
+            byte_size="$(du -sb "$cand" 2>/dev/null | cut -f1)"
+            owner_meta="$(stat -c 'Owner=%U:%G Mode=%a' "$cand" 2>/dev/null || echo 'unknown')"
+            echo "----------------------------------------------------------------"
+            echo "Directory: $cand"
+            echo "Storage Size: ${human_size:-unknown} (${byte_size:-unknown} bytes) | $owner_meta"
+            count_folder_layout "$cand" "$cand"
+          }
+
+          echo "--- Non-secret mail.domain / mail.storage.base-path references ---"
+          for cfg in /opt/mailapp/*/application*.properties /opt/mailapp/application*.properties /root/application*.properties /root/*/application*.properties; do
+            [ -f "$cfg" ] || continue
+            echo "Config: $cfg"
+            grep -E "^(mail\.domain|mail\.storage\.base-path)=" "$cfg" 2>/dev/null || true
+          done
+
+          echo "--- Inspecting btctech.shop and bnxmail.com paths ---"
+          inspect_candidate_dir "/var/mail/vmail/btctech.shop/${LOCAL_PART}"
+          inspect_candidate_dir "/var/mail/vmail/bnxmail.com/${LOCAL_PART}"
+          if [ "$EMAIL_DOMAIN" != "btctech.shop" ] && [ "$EMAIL_DOMAIN" != "bnxmail.com" ]; then
+            inspect_candidate_dir "/var/mail/vmail/${EMAIL_DOMAIN}/${LOCAL_PART}"
+          fi
+
+          echo "--- Discovering any additional matching directories under /var/mail/vmail, legacy paths, mounts, or backups ---"
+          SEEN_DIRS=""
+          for search_root in /var/mail/vmail /opt/mailapp /root /home /mnt /var/backups /backup /backups /opt/backups /root/backups; do
+            [ -d "$search_root" ] || continue
+            while IFS= read -r found_dir; do
+              [ -d "$found_dir" ] || continue
+              case "$found_dir" in
+                "/var/mail/vmail/btctech.shop/${LOCAL_PART}"|"/var/mail/vmail/bnxmail.com/${LOCAL_PART}"|"/var/mail/vmail/${EMAIL_DOMAIN}/${LOCAL_PART}")
+                  continue
+                  ;;
+              esac
+              case "|$SEEN_DIRS|" in
+                *"|$found_dir|"*) continue ;;
+              esac
+              SEEN_DIRS="${SEEN_DIRS}|${found_dir}"
+              inspect_candidate_dir "$found_dir"
+            done < <(find "$search_root" -maxdepth 5 -type d -iname "*${LOCAL_PART}*" 2>/dev/null | sort)
+          done
+
+          echo ""
+          echo "================================================================"
+          echo "5. MOUNTED STORAGE VOLUMES, DOCKER VOLUMES & BACKUP DIRECTORIES"
+          echo "================================================================"
+          df -h 2>/dev/null || true
+          echo "--- Mounted filesystems ---"
+          mount 2>/dev/null | grep -vE "cgroup|proc|sysfs|devpts|tmpfs|overlay" || true
+          if command -v docker >/dev/null 2>&1; then
+            echo "--- Docker volumes & mounts ---"
+            docker volume ls 2>/dev/null || true
+            docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Mounts}}" 2>/dev/null || true
+          fi
+          echo "--- Available backup directories (metadata listing only) ---"
+          ls -lah /var/backups /backup /backups /opt/backups /root/backups 2>/dev/null || true
+
+          echo ""
+          echo "================================================================"
+          echo "6. HISTORICAL 61-INBOX EMAIL LOCATION SUMMARY"
+          echo "================================================================"
+          if [ -n "$HISTORICAL_FOUND" ]; then
+            echo "LOCATED HISTORICAL CANDIDATE(S): $HISTORICAL_FOUND"
+          else
+            echo "NO HISTORICAL CANDIDATE (>=50 Inbox or pre-Nov-30 files) FOUND IN SCANNED PATHS."
+          fi
+          EOF
+
+          chmod 700 "$REMOTE_SCRIPT_FILE"
+          ssh \
+            -i "$KEY_FILE" \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" \
+            -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" \
+            "bash -s -- '$TARGET_EMAIL' '$LOCAL_PART' '$EMAIL_DOMAIN'" < "$REMOTE_SCRIPT_FILE"
