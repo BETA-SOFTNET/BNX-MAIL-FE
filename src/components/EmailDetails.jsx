@@ -2219,22 +2219,22 @@ const EmailDetails = ({
       </div>
 
       {/* CONTENT AREA (WHITE BACKGROUND CANVAS) */}
-      <div className="flex-1 overflow-y-auto px-2.5 sm:px-6 md:px-8 py-5 sm:py-8 bg-[#FFFFFF] dark:bg-[#0c1017] transition-colors">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 sm:px-6 md:px-8 py-5 sm:py-8 bg-[#FFFFFF] dark:bg-[#0c1017] transition-colors">
         {/* CENTERED EMAIL CONTAINER */}
-        <div className="w-full max-w-4xl mx-auto flex flex-col gap-5">
+        <div className="w-full max-w-4xl mx-auto flex flex-col gap-5 min-w-0">
 
           {/* MAIN WHITE EMAIL CARD */}
-          <div className="bg-white dark:bg-[#161b24] rounded-2xl border border-gray-200/90 dark:border-neutral-800/90 shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.02)] overflow-hidden transition-all">
+          <div className="bg-white dark:bg-[#161b24] rounded-2xl border border-gray-200/90 dark:border-neutral-800/90 shadow-[0_4px_24px_rgba(0,0,0,0.04),0_1px_2px_rgba(0,0,0,0.02)] overflow-hidden transition-all min-w-0">
 
             {/* EMAIL HEADER (SUBJECT, LABELS & QUICK ACTIONS) */}
             <div
-              className="px-5 sm:px-8 lg:px-9 py-3 sm:py-3.5 border-b border-gray-100 dark:border-neutral-800/80 flex items-center justify-between gap-3 sm:gap-4 bg-[#FFFFFF] min-w-0"
+              className="px-4 sm:px-8 lg:px-9 py-3 sm:py-3.5 border-b border-gray-100 dark:border-neutral-800/80 flex flex-wrap items-start sm:items-center justify-between gap-x-4 gap-y-2 bg-[#FFFFFF] min-w-0"
               style={{ backgroundColor: '#FFFFFF' }}
             >
               {/* Header Left: Email Subject & Labels */}
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 flex-1 basis-[220px]">
                 <h1
-                  className="text-lg sm:text-xl lg:text-[22px] font-bold leading-snug tracking-tight text-gray-900 dark:text-gray-100 break-words line-clamp-2 min-w-0"
+                  className="text-lg sm:text-xl lg:text-[22px] font-bold leading-snug tracking-tight text-gray-900 dark:text-gray-100 break-words line-clamp-2 min-w-0 max-w-full"
                   style={{ color: theme.text }}
                   title={email.subject || "(No Subject)"}
                 >
@@ -2317,7 +2317,7 @@ const EmailDetails = ({
               </div>
 
               {/* Header Right: Mailbox Category & Quick Actions */}
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-3 shrink-0 ml-auto">
                 <span className="text-[10.5px] sm:text-[11.5px] font-bold tracking-widest uppercase text-gray-400 dark:text-gray-500 select-none">
                   {currentFolder ? String(currentFolder).toUpperCase() : t("sidebar.inbox", "INBOX")}
                 </span>
@@ -2348,7 +2348,7 @@ const EmailDetails = ({
             </div>
 
             {/* INNER CARD CONTENT */}
-            <div className="px-5 sm:px-8 lg:px-9 pt-5 sm:pt-6 pb-6 sm:pb-8 lg:pb-9">
+            <div className="px-4 sm:px-8 lg:px-9 pt-5 sm:pt-6 pb-6 sm:pb-8 lg:pb-9 min-w-0">
 
               {/* Read Receipt Request Banner for Recipient */}
               {!isSentMail && !isSender && email?.readReceiptRequested && !isReceiptDismissed && (!email?.readReceiptStatus || email?.readReceiptStatus === 'PENDING') && (
@@ -2431,8 +2431,8 @@ const EmailDetails = ({
               )}
 
               {/* SENDER INFO (EMAIL HEADER - GMAIL/PEPSICO STYLE) */}
-              <div className="flex items-start justify-between gap-3 pb-3 mb-5 border-b border-gray-100 dark:border-neutral-800">
-                <div className="flex items-start gap-3 min-w-0 flex-1">
+              <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2.5 pb-3 mb-5 border-b border-gray-100 dark:border-neutral-800 min-w-0">
+                <div className="flex items-start gap-3 min-w-[min(100%,240px)] flex-1 basis-[260px] max-w-full">
                   {/* Sender Avatar */}
                   <div
                     className="h-10 w-10 sm:h-10.5 sm:w-10.5 rounded-full flex items-center justify-center text-white font-bold text-sm sm:text-base shadow-xs shrink-0 select-none overflow-hidden"
@@ -2452,18 +2452,18 @@ const EmailDetails = ({
                   </div>
 
                   {/* Sender Name & Recipient Info */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-snug">
-                      <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100 tracking-tight">
+                  <div className="min-w-0 flex-1 max-w-full">
+                    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-snug min-w-0 max-w-full">
+                      <span className="font-semibold text-sm sm:text-base text-gray-900 dark:text-gray-100 tracking-tight break-words min-w-0 max-w-full">
                         {senderDisplayName}
                       </span>
                       {senderDisplayName.toLowerCase().includes("linkedin") && (
-                        <span className="inline-flex items-center text-blue-600 dark:text-blue-400" title="Verified sender">
+                        <span className="inline-flex items-center text-blue-600 dark:text-blue-400 shrink-0" title="Verified sender">
                           <MdCheck size={14} className="bg-blue-600 text-white rounded-full p-0.5 inline-block" />
                         </span>
                       )}
                       {senderEmailAddress && (
-                        <span className="text-xs text-gray-500 dark:text-gray-400 font-normal">
+                        <span className="text-xs text-gray-500 dark:text-gray-400 font-normal break-all min-w-0 max-w-full">
                           &lt;{senderEmailAddress}&gt;
                         </span>
                       )}
@@ -2472,7 +2472,7 @@ const EmailDetails = ({
                           type="button"
                           onClick={() => handleToggleSubscription()}
                           disabled={subscriptionLoading}
-                          className="text-xs font-normal text-blue-600 dark:text-blue-400 hover:underline cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ml-1"
+                          className="text-xs font-normal text-blue-600 dark:text-blue-400 hover:underline cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                           title={isUnsubscribed ? t("bulk_actions.resubscribe", "Resubscribe to this sender") : t("bulk_actions.unsubscribe", "Unsubscribe from this sender")}
                         >
                           {subscriptionLoading
@@ -2483,7 +2483,7 @@ const EmailDetails = ({
                     </div>
 
                     {/* Recipient Dropdown Line */}
-                    <div className="relative mt-0.5" ref={recipientDetailsRef}>
+                    <div className="relative mt-0.5 min-w-0 max-w-full" ref={recipientDetailsRef}>
                       {(() => {
                         const toDisplay = formatRecipientsDisplay(email) || email.to || email.recipientEmail || email.recipient || "me";
                         const tooltip = getRecipientFullTooltip(email) || toDisplay;
@@ -2496,12 +2496,12 @@ const EmailDetails = ({
                             <button
                               type="button"
                               onClick={() => setShowRecipientDetails((prev) => !prev)}
-                              className="inline-flex items-center gap-0.5 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer rounded transition-colors group max-w-full"
+                              className="inline-flex items-center gap-0.5 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer rounded transition-colors group max-w-full min-w-0 text-left"
                               title={tooltip}
                             >
-                              <span className="inline-flex items-center gap-1 min-w-0">
+                              <span className="inline-flex items-center gap-1 min-w-0 max-w-full overflow-hidden">
                                 <span className="shrink-0">to</span>{" "}
-                                <span className="text-gray-600 dark:text-gray-300 font-normal max-w-[200px] sm:max-w-md md:max-w-lg lg:max-w-xl truncate">
+                                <span className="text-gray-600 dark:text-gray-300 font-normal min-w-0 max-w-full sm:max-w-md md:max-w-lg lg:max-w-xl truncate">
                                   {toDisplay}
                                 </span>
                               </span>
@@ -2514,7 +2514,7 @@ const EmailDetails = ({
                             </button>
 
                             {showRecipientDetails && (
-                              <div className="absolute left-0 top-full mt-1.5 w-80 sm:w-96 p-3.5 bg-white dark:bg-neutral-800 rounded-xl shadow-xl border border-gray-100 dark:border-neutral-700 z-50 text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
+                              <div className="absolute left-0 top-full mt-1.5 w-[min(calc(100vw-3rem),24rem)] sm:w-96 max-w-full p-3.5 bg-white dark:bg-neutral-800 rounded-xl shadow-xl border border-gray-100 dark:border-neutral-700 z-50 text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
                                 <div className="flex justify-between items-start py-0.5 border-b border-gray-50 dark:border-neutral-700/50 pb-1">
                                   <span className="text-gray-400 font-medium shrink-0">from:</span>
                                   <span className="font-semibold text-gray-800 dark:text-gray-100 break-words text-right ml-2" title={email.from}>
@@ -2559,15 +2559,16 @@ const EmailDetails = ({
                 </div>
 
                 {/* Right Actions: Date, Star, Reaction, Reply, More */}
-                <div className="flex items-center gap-1 sm:gap-1.5 shrink-0 pt-0.5">
+                <div className="flex flex-wrap items-center justify-end gap-x-1 gap-y-1 sm:gap-1.5 shrink-0 max-w-full ml-auto pt-0.5">
                   {/* Date & Time */}
                   <span
-                    className="text-xs text-gray-500 dark:text-gray-400 mr-1 whitespace-nowrap cursor-default hidden sm:inline-block"
+                    className="text-[11px] sm:text-xs text-gray-500 dark:text-gray-400 mr-1 whitespace-nowrap cursor-default inline-block"
                     title={emailDateFormatted}
                   >
                     {gmailFormattedDate}
                   </span>
 
+                  <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
                   {/* Star Button */}
                   <button
                     type="button"
@@ -2730,6 +2731,7 @@ const EmailDetails = ({
                         </button>
                       </div>
                     )}
+                  </div>
                   </div>
                 </div>
               </div>
