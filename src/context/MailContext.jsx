@@ -912,26 +912,28 @@ export const MailProvider = ({ children }) => {
             });
         }
 
-        // 2. Populate from locally stored starred emails (optimistic/offline starred items)
-        storedMap.forEach((email) => {
-            const isDraft = email.isDraft === true || email.draft === true || email.folderName?.toLowerCase()?.includes('draft');
-            const isTrash = email.folderName?.toLowerCase() === 'trash' || email.isTrash === true || email.deleted === true;
-            if (isTrash) return;
+        // 2. Populate from locally stored starred emails only on page 1 (or offline fallback)
+        if (targetPage === 1 || !apiSuccess) {
+            storedMap.forEach((email) => {
+                const isDraft = email.isDraft === true || email.draft === true || email.folderName?.toLowerCase()?.includes('draft');
+                const isTrash = email.folderName?.toLowerCase() === 'trash' || email.isTrash === true || email.deleted === true;
+                if (isTrash) return;
 
-            const uidStr = String(email.uid ?? email.id ?? '');
-            const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
+                const uidStr = String(email.uid ?? email.id ?? '');
+                const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
 
-            if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
-                rawStarredList.push({
-                    ...email,
-                    folderName: isDraft ? 'Drafts' : (email.folderName || normFolder),
-                    isDraft: isDraft,
-                    draft: isDraft,
-                    starred: true,
-                    isStarred: true
-                });
-            }
-        });
+                if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
+                    rawStarredList.push({
+                        ...email,
+                        folderName: isDraft ? 'Drafts' : (email.folderName || normFolder),
+                        isDraft: isDraft,
+                        draft: isDraft,
+                        starred: true,
+                        isStarred: true
+                    });
+                }
+            });
+        }
 
         saveStoredStarredIds(nextStarredIds, user?.email);
         setStarredIds(nextStarredIds);
@@ -956,6 +958,45 @@ export const MailProvider = ({ children }) => {
             }
         };
     }, [user?.email, limit]);
+
+    const fetchAllPages = useCallback(async (fetchPageFn, pageSize = 200) => {
+        const firstRes = await fetchPageFn(1, pageSize);
+        if (!firstRes?.data?.success) {
+            return { success: false, emails: [], totalCount: 0, unreadCount: 0 };
+        }
+        const firstData = firstRes.data.data || {};
+        const firstBatch = Array.isArray(firstData) ? firstData : (firstData.emails || []);
+        const totalCount = typeof firstData.totalCount === 'number' ? firstData.totalCount : firstBatch.length;
+        const unreadCount = typeof firstData.unreadCount === 'number' ? firstData.unreadCount : 0;
+
+        if (firstBatch.length === 0 || totalCount <= firstBatch.length) {
+            return { success: true, emails: firstBatch, totalCount, unreadCount };
+        }
+
+        const totalPages = Math.ceil(totalCount / pageSize);
+        const collected = [...firstBatch];
+        const remainingPages = [];
+        for (let p = 2; p <= totalPages; p++) {
+            remainingPages.push(p);
+        }
+
+        const BATCH_SIZE = 4;
+        for (let i = 0; i < remainingPages.length; i += BATCH_SIZE) {
+            const slice = remainingPages.slice(i, i + BATCH_SIZE);
+            const batchResults = await Promise.all(
+                slice.map(p => fetchPageFn(p, pageSize).catch(() => null))
+            );
+            for (const r of batchResults) {
+                if (r?.data?.success) {
+                    const d = r.data.data || {};
+                    const items = Array.isArray(d) ? d : (d.emails || []);
+                    collected.push(...items);
+                }
+            }
+        }
+
+        return { success: true, emails: collected, totalCount: Math.max(totalCount, collected.length), unreadCount };
+    }, []);
 
     const fetchAllInboxEmails = useCallback(async (targetPage = 1, pageLimit = limit) => {
         // Personal accounts or unauthorized users must never access or fetch All Inbox
@@ -991,15 +1032,13 @@ export const MailProvider = ({ children }) => {
             const token = sessionObj?.accessToken;
             if (!token) return [];
             try {
-                const inboxRes = await api.get(API_ENDPOINTS.MAIL.INBOX, {
-                    headers: {
-                        Authorization: `Bearer ${token}`
-                    }
-                });
-                if (inboxRes.data?.success) {
-                    const dataObj = inboxRes.data.data;
-                    const emailsList = dataObj?.emails || (Array.isArray(dataObj) ? dataObj : []);
-                    return emailsList.map(e => ({
+                const paged = await fetchAllPages((p, l) =>
+                    api.get(`${API_ENDPOINTS.MAIL.INBOX}?page=${p}&limit=${l}`, {
+                        headers: { Authorization: `Bearer ${token}` }
+                    })
+                );
+                if (paged.success) {
+                    return paged.emails.map(e => ({
                         ...e,
                         accountEmail: email
                     }));
@@ -1015,11 +1054,9 @@ export const MailProvider = ({ children }) => {
         if (!isCurrentFetched && currentEmail) {
             fetchPromises.push((async () => {
                 try {
-                    const fallbackRes = await mailAPI.getInbox(targetPage, pageLimit);
-                    if (fallbackRes?.data?.success) {
-                        const dataObj = fallbackRes.data.data;
-                        const emailsList = dataObj?.emails || (Array.isArray(dataObj) ? dataObj : []);
-                        return emailsList.map(e => ({
+                    const paged = await fetchAllPages((p, l) => mailAPI.getInbox(p, l));
+                    if (paged.success) {
+                        return paged.emails.map(e => ({
                             ...e,
                             accountEmail: currentEmail
                         }));
@@ -1036,11 +1073,9 @@ export const MailProvider = ({ children }) => {
 
         if (allEmails.length === 0 && isCurrentFetched) {
             try {
-                const fallbackRes = await mailAPI.getInbox(targetPage, pageLimit);
-                if (fallbackRes?.data?.success) {
-                    const dataObj = fallbackRes.data.data;
-                    const emailsList = dataObj?.emails || (Array.isArray(dataObj) ? dataObj : []);
-                    allEmails = emailsList.map(e => ({
+                const paged = await fetchAllPages((p, l) => mailAPI.getInbox(p, l));
+                if (paged.success) {
+                    allEmails = paged.emails.map(e => ({
                         ...e,
                         accountEmail: currentEmail
                     }));
@@ -1078,39 +1113,115 @@ export const MailProvider = ({ children }) => {
                 }
             }
         };
-    }, [user, limit]);
+    }, [user, limit, fetchAllPages]);
 
     const fetchAllMailEmails = useCallback(async (targetPage = 1, pageLimit = limit) => {
-        const [inboxRes, sentRes, draftRes, archiveRes, snoozedRes] = await Promise.all([
-            mailAPI.getInbox(1, 100).catch(() => ({ data: { success: false } })),
-            mailAPI.getSent(1, 100).catch(() => ({ data: { success: false } })),
-            mailAPI.getDrafts(1, 100).catch(() => ({ data: { success: false } })),
-            mailAPI.getArchive(1, 100).catch(() => ({ data: { success: false } })),
-            mailAPI.getSnoozed(1, 100).catch(() => ({ data: { success: false } }))
-        ]);
-
         let mergedEmails = [];
 
-        // 1. Inbox
-        if (inboxRes.data?.success) {
-            const raw = inboxRes.data.data?.emails || (Array.isArray(inboxRes.data.data) ? inboxRes.data.data : []);
-            mergedEmails.push(...raw.map(e => ({
-                ...e,
-                folderName: e.folderName || 'INBOX'
-            })));
+        // Prefer dedicated backend /api/mail/all-mail endpoint paginated across all retained mail,
+        // falling back to fetching all pages per folder if /all-mail is unavailable.
+        let usedBackendAllMail = false;
+        try {
+            const backendAll = await fetchAllPages((p, l) => mailAPI.getAllMail(p, l), 200);
+            if (backendAll.success) {
+                usedBackendAllMail = true;
+                mergedEmails.push(...backendAll.emails.map(e => {
+                    const folderLower = (e.folderName || 'INBOX').toLowerCase();
+                    const isDraft = folderLower.includes('draft') || e.isDraft === true || e.draft === true;
+                    const isSent = folderLower.includes('sent');
+                    const isSnoozed = folderLower.includes('snooz');
+                    return {
+                        ...e,
+                        folderName: e.folderName || 'INBOX',
+                        isDraft: isDraft,
+                        draft: isDraft,
+                        isSent: isSent,
+                        isSnoozed: isSnoozed
+                    };
+                }));
+            }
+        } catch (err) {
+            console.warn('[AllMail] /api/mail/all-mail unavailable, falling back to per-folder full pagination:', err?.message || err);
         }
 
-        // 2. Sent
-        if (sentRes.data?.success) {
-            const raw = sentRes.data.data?.emails || (Array.isArray(sentRes.data.data) ? sentRes.data.data : []);
-            mergedEmails.push(...raw.map(e => ({
-                ...e,
-                folderName: e.folderName || 'Sent',
-                isSent: true
-            })));
+        if (!usedBackendAllMail) {
+            const [inboxRes, sentRes, draftRes, archiveRes, snoozedRes] = await Promise.all([
+                fetchAllPages((p, l) => mailAPI.getInbox(p, l), 200).catch(() => ({ success: false, emails: [] })),
+                fetchAllPages((p, l) => mailAPI.getSent(p, l), 200).catch(() => ({ success: false, emails: [] })),
+                fetchAllPages((p, l) => mailAPI.getDrafts(p, l), 200).catch(() => ({ success: false, emails: [] })),
+                fetchAllPages((p, l) => mailAPI.getArchive(p, l), 200).catch(() => ({ success: false, emails: [] })),
+                fetchAllPages((p, l) => mailAPI.getSnoozed(p, l), 200).catch(() => ({ success: false, emails: [] }))
+            ]);
+
+            // 1. Inbox
+            if (inboxRes.success) {
+                mergedEmails.push(...inboxRes.emails.map(e => ({
+                    ...e,
+                    folderName: e.folderName || 'INBOX'
+                })));
+            }
+
+            // 2. Sent
+            if (sentRes.success) {
+                mergedEmails.push(...sentRes.emails.map(e => ({
+                    ...e,
+                    folderName: e.folderName || 'Sent',
+                    isSent: true
+                })));
+            }
+
+            // 3. Drafts
+            let starOverrides = {};
+            try {
+                const key = getUserKey('bnx_draft_star_overrides', user?.email);
+                const stored = localStorage.getItem(key);
+                if (stored) starOverrides = JSON.parse(stored);
+            } catch (e) { }
+
+            const allDraftsMap = new Map();
+            const registerDraft = (d) => {
+                if (!d) return;
+                const uidStr = String(d.uid ?? d.id ?? '');
+                if (!uidStr || (sentDraftUidsRef.current && sentDraftUidsRef.current.has(uidStr))) return;
+                allDraftsMap.set(uidStr, {
+                    ...d,
+                    folderName: d.folderName || 'Drafts',
+                    isDraft: true,
+                    draft: true,
+                    starred: starOverrides[uidStr] !== undefined ? starOverrides[uidStr] : (d.starred ?? d.isStarred ?? false)
+                });
+            };
+            if (draftRes.success) {
+                draftRes.emails.forEach(registerDraft);
+            }
+            ['draft', 'drafts'].forEach(f => {
+                if (pagesCache.current[f]) {
+                    Object.values(pagesCache.current[f]).forEach(pageList => {
+                        if (Array.isArray(pageList)) pageList.forEach(registerDraft);
+                    });
+                }
+            });
+            allDraftsMap.forEach(d => mergedEmails.push(d));
+
+            // 4. Archive
+            if (archiveRes.success) {
+                mergedEmails.push(...archiveRes.emails.map(e => ({
+                    ...e,
+                    folderName: e.folderName || 'Archive'
+                })));
+            }
+
+            // 5. Snoozed
+            if (snoozedRes.success) {
+                const syncedSnoozed = syncSnoozedList(snoozedRes.emails, user?.email, { includeLocalAdditions: true });
+                mergedEmails.push(...syncedSnoozed.map(e => ({
+                    ...e,
+                    folderName: e.folderName || 'Snoozed'
+                })));
+            }
         }
 
-        // 3. Drafts
+        // Apply client draft overrides and active snoozed records cleanly
         let starOverrides = {};
         try {
             const key = getUserKey('bnx_draft_star_overrides', user?.email);
@@ -1118,51 +1229,16 @@ export const MailProvider = ({ children }) => {
             if (stored) starOverrides = JSON.parse(stored);
         } catch (e) { }
 
-        const rawDrafts = draftRes.data?.success
-            ? (draftRes.data.data?.emails || (Array.isArray(draftRes.data.data) ? draftRes.data.data : []))
-            : [];
-
-        const allDraftsMap = new Map();
-        const registerDraft = (d) => {
-            if (!d) return;
-            const uidStr = String(d.uid ?? d.id ?? '');
-            if (!uidStr || (sentDraftUidsRef.current && sentDraftUidsRef.current.has(uidStr))) return;
-            allDraftsMap.set(uidStr, {
-                ...d,
-                folderName: d.folderName || 'Drafts',
-                isDraft: true,
-                draft: true,
-                starred: starOverrides[uidStr] !== undefined ? starOverrides[uidStr] : (d.starred ?? d.isStarred ?? false)
-            });
-        };
-        rawDrafts.forEach(registerDraft);
-        ['draft', 'drafts'].forEach(f => {
-            if (pagesCache.current[f]) {
-                Object.values(pagesCache.current[f]).forEach(pageList => {
-                    if (Array.isArray(pageList)) pageList.forEach(registerDraft);
-                });
+        mergedEmails = mergedEmails.map(item => {
+            const uidStr = String(item.uid ?? item.id ?? '');
+            if ((item.isDraft || item.draft) && sentDraftUidsRef.current?.has(uidStr)) {
+                return null;
             }
-        });
-        allDraftsMap.forEach(d => mergedEmails.push(d));
-
-        // 4. Archive
-        if (archiveRes.data?.success) {
-            const raw = archiveRes.data.data?.emails || (Array.isArray(archiveRes.data.data) ? archiveRes.data.data : []);
-            mergedEmails.push(...raw.map(e => ({
-                ...e,
-                folderName: e.folderName || 'Archive'
-            })));
-        }
-
-        // 5. Snoozed
-        if (snoozedRes.data?.success) {
-            const raw = snoozedRes.data.data?.emails || (Array.isArray(snoozedRes.data.data) ? snoozedRes.data.data : []);
-            const syncedSnoozed = syncSnoozedList(raw, user?.email);
-            mergedEmails.push(...syncedSnoozed.map(e => ({
-                ...e,
-                folderName: e.folderName || 'Snoozed'
-            })));
-        }
+            if ((item.isDraft || item.draft) && starOverrides[uidStr] !== undefined) {
+                return { ...item, starred: starOverrides[uidStr], isStarred: starOverrides[uidStr] };
+            }
+            return item;
+        }).filter(Boolean);
 
         // 6. Filter out trash and spam from All Mail
         mergedEmails = mergedEmails.filter(e => {
@@ -1202,7 +1278,7 @@ export const MailProvider = ({ children }) => {
                 }
             }
         };
-    }, [limit]);
+    }, [limit, user?.email, fetchAllPages, isEmailStarred]);
 
     const normalizeAndFilterFolderEmails = useCallback((folder, data, targetPage) => {
         const folderKey = (folder || '').toLowerCase();
@@ -1311,7 +1387,7 @@ export const MailProvider = ({ children }) => {
         }
 
         if (folderKey === 'snoozed') {
-            normalizedEmails = syncSnoozedList(normalizedEmails, user?.email);
+            normalizedEmails = syncSnoozedList(normalizedEmails, user?.email, { includeLocalAdditions: targetPage === 1 });
         } else if (['inbox', 'all-inbox', 'allinbox'].includes(folderKey)) {
             normalizedEmails = syncInboxList(normalizedEmails, user?.email, { includeReturned: targetPage === 1 });
         }
@@ -1410,7 +1486,7 @@ export const MailProvider = ({ children }) => {
         }
 
         let calculatedTotal = normalizedEmails.length;
-        if (['all-inbox', 'allinbox', 'spam', 'all-mail', 'allmail', 'scheduled', 'snoozed'].includes(folderKey)) {
+        if (['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled'].includes(folderKey)) {
             calculatedTotal = normalizedEmails.length;
         } else if (data?.totalCount !== undefined && data?.totalCount !== null) {
             calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
@@ -1456,10 +1532,12 @@ export const MailProvider = ({ children }) => {
                 case 'archive': res = await mailAPI.getArchive(targetPage, limit); break;
                 case 'scheduled': res = await mailAPI.getScheduled(); break;
                 case 'unread': {
+                    let usedInboxFallback = false;
                     try {
                         res = await mailAPI.getUnread(targetPage, limit);
                     } catch (err) {
                         if (err?.response?.status === 401) throw err;
+                        usedInboxFallback = true;
                         res = await mailAPI.getInbox(targetPage, limit);
                     }
                     if (res?.data?.success && res.data.data) {
@@ -1470,11 +1548,17 @@ export const MailProvider = ({ children }) => {
                             if (readUidsRef.current?.has(uStr)) return false;
                             return !m.isRead && !m.read;
                         });
+                        const serverTotal = !usedInboxFallback && typeof res.data.data.totalCount === 'number'
+                            ? res.data.data.totalCount
+                            : unreadItems.length;
+                        const serverUnread = !usedInboxFallback && typeof res.data.data.unreadCount === 'number'
+                            ? res.data.data.unreadCount
+                            : serverTotal;
                         res.data.data = {
                             ...(Array.isArray(res.data.data) ? {} : res.data.data),
                             emails: unreadItems,
-                            totalCount: unreadItems.length,
-                            unreadCount: unreadItems.length
+                            totalCount: Math.max(unreadItems.length, serverTotal),
+                            unreadCount: Math.max(unreadItems.length, serverUnread)
                         };
                     }
                     break;
@@ -1635,10 +1719,12 @@ export const MailProvider = ({ children }) => {
                 case 'archive': res = await mailAPI.getArchive(targetPage, limit); break;
                 case 'scheduled': res = await mailAPI.getScheduled(); break;
                 case 'unread': {
+                    let usedInboxFallback = false;
                     try {
                         res = await mailAPI.getUnread(targetPage, limit);
                     } catch (err) {
                         if (err?.response?.status === 401) throw err;
+                        usedInboxFallback = true;
                         res = await mailAPI.getInbox(targetPage, limit);
                     }
                     if (res?.data?.success && res.data.data) {
@@ -1649,11 +1735,17 @@ export const MailProvider = ({ children }) => {
                             if (readUidsRef.current?.has(uStr)) return false;
                             return !m.isRead && !m.read;
                         });
+                        const serverTotal = !usedInboxFallback && typeof res.data.data.totalCount === 'number'
+                            ? res.data.data.totalCount
+                            : unreadItems.length;
+                        const serverUnread = !usedInboxFallback && typeof res.data.data.unreadCount === 'number'
+                            ? res.data.data.unreadCount
+                            : serverTotal;
                         res.data.data = {
                             ...(Array.isArray(res.data.data) ? {} : res.data.data),
                             emails: unreadItems,
-                            totalCount: unreadItems.length,
-                            unreadCount: unreadItems.length
+                            totalCount: Math.max(unreadItems.length, serverTotal),
+                            unreadCount: Math.max(unreadItems.length, serverUnread)
                         };
                     }
                     break;

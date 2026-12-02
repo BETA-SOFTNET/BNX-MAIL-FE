@@ -299,7 +299,7 @@ export const isEmailCurrentlySnoozed = (email, userEmail) => {
     return Boolean(stored.wakeUpTime && stored.wakeUpTime > now);
   }
 
-  // 4. Check email object's own scheduled return timestamp (from API)
+  // 4. Check email object's own scheduled return timestamp (from API) or authoritative Snoozed folder membership
   const rawWake = email.wakeUpAt || email.snoozedUntil || email.snoozeUntil;
   if (rawWake) {
     const wakeTime = new Date(rawWake).getTime();
@@ -308,7 +308,7 @@ export const isEmailCurrentlySnoozed = (email, userEmail) => {
     }
   }
 
-  return false;
+  return folder === 'snoozed' || email.isSnoozed === true;
 };
 
 /**
@@ -549,11 +549,14 @@ export const getDueSnoozedEmails = (userEmail) => {
  * 4. Deduplicates strictly by messageId or UID.
  * 5. Orders by scheduled return date/time ascending.
  */
-export const syncSnoozedList = (apiEmails = [], userEmail) => {
+export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
+  const { includeLocalAdditions = true } = options || {};
   const list = getStoredSnoozedList(userEmail);
   const now = Date.now();
 
-  const activeRecords = list.filter(item => item.status === 'snoozed' && item.wakeUpTime > now);
+  const activeRecords = includeLocalAdditions
+    ? list.filter(item => item.status === 'snoozed' && item.wakeUpTime > now)
+    : [];
   const result = [];
   const matchedStoredKeys = new Set();
 
@@ -612,11 +615,11 @@ export const syncSnoozedList = (apiEmails = [], userEmail) => {
       };
       result.push(merged);
     } else {
-      // Email in Snoozed without local storage record: only include if it has an active API snooze schedule
+      // Email returned by authoritative IMAP Snoozed folder (e.g. fresh session / after logout-login)
       const rawWake = apiEmail.wakeUpAt || apiEmail.snoozedUntil || apiEmail.snoozeUntil;
       if (rawWake) {
         const parsed = new Date(rawWake).getTime();
-        if (parsed > now) {
+        if (!isNaN(parsed) && parsed > now) {
           result.push({
             ...apiEmail,
             wakeUpAt: new Date(rawWake).toISOString(),
@@ -626,6 +629,12 @@ export const syncSnoozedList = (apiEmails = [], userEmail) => {
             isSnoozed: true,
           });
         }
+      } else {
+        result.push({
+          ...apiEmail,
+          folderName: 'Snoozed',
+          isSnoozed: true,
+        });
       }
     }
   });

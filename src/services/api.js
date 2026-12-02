@@ -114,7 +114,7 @@ api.request = function (configOrUrl, maybeConfig) {
         let paramStr = '';
         try {
             paramStr = config.params ? JSON.stringify(config.params) : '';
-        } catch {}
+        } catch { }
         const dedupeKey = `GET:${config.url || ''}?${paramStr}#${activeEmail}`;
 
         if (inFlightGetRequests.has(dedupeKey)) {
@@ -569,7 +569,7 @@ api.interceptors.response.use(
                 const status = refreshError.response?.status;
                 const refreshData = refreshError.response?.data || {};
                 const refreshMsg = (refreshData.message || refreshData.error || '').toLowerCase();
-                
+
                 // ONLY log out if the backend /api/auth/refresh endpoint explicitly rejected the refresh token as revoked/expired/not in database
                 const isExplicitRefreshRejection = status === 401 && (
                     refreshMsg.includes('expired') ||
@@ -779,6 +779,7 @@ export const mailAPI = {
     },
     snooze: (uid, wakeUpAt, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.SNOOZE}/${uid}?wakeUpAt=${encodeURIComponent(wakeUpAt)}&folder=${encodeURIComponent(folder)}`),
     getArchive: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.ARCHIVE}?page=${page}&limit=${limit}`),
+    getAllMail: (page = 1, limit = 50) => api.get(`/api/mail/all-mail?page=${page}&limit=${limit}`),
     archive: (uid, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.MOVE_ARCHIVE}/${uid}?folder=${folder}`),
     unarchive: (uid) => api.post(`${API_ENDPOINTS.MAIL.UNARCHIVE}/${uid}`),
     markSpam: (uid, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.SPAM}/${uid}?folder=${folder}`),
