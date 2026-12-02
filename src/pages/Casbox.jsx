@@ -7,7 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
 import { useMail } from "../context/MailContext";
 import { casboxAPI, api, userAPI, mailAPI, contactAliasAPI, connectionAPI, blockedContactsAPI } from "../services/api";
-import { MdCheck, MdDoneAll, MdStarBorder, MdStar, MdDeleteOutline, MdRefresh, MdSend, MdClose, MdRemoveRedEye, MdFileDownload, MdReply, MdForward, MdAttachFile, MdBlock, MdArrowBack, MdArchive, MdUnarchive, MdAccessTime, MdLabel, MdDelete, MdMoreVert, MdInsertEmoticon, MdChevronRight, MdChevronLeft, MdEdit, MdPersonAdd, MdSearch, MdFilterList, MdContentCopy, MdFilterAlt, MdMail, MdArrowDownward, MdArrowUpward, MdPushPin, MdRestore, MdOutlineEmojiEmotions, MdAdd, MdCheckBox } from "react-icons/md";
+import { MdCheck, MdDoneAll, MdStarBorder, MdStar, MdDeleteOutline, MdRefresh, MdSend, MdClose, MdRemoveRedEye, MdFileDownload, MdReply, MdForward, MdAttachFile, MdBlock, MdArrowBack, MdArchive, MdUnarchive, MdAccessTime, MdLabel, MdDelete, MdMoreVert, MdInsertEmoticon, MdChevronRight, MdChevronLeft, MdEdit, MdPersonAdd, MdSearch, MdContentCopy, MdPushPin, MdRestore, MdOutlineEmojiEmotions, MdAdd, MdCheckBox } from "react-icons/md";
 import { SiAdobeacrobatreader } from "react-icons/si";
 import toast from "react-hot-toast";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
@@ -626,39 +626,6 @@ const getStatusIcon = (status) => {
   return <MdCheck size={14} className="text-gray-400 dark:text-gray-500 inline-block" title="Sent" />;
 };
 
-const CalendarNumberIcon = ({ number, size = 16, className = "" }) => (
-  <div className={`relative inline-flex items-center justify-center shrink-0 ${className}`} style={{ width: size, height: size }}>
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
-      <line x1="16" y1="2" x2="16" y2="6" />
-      <line x1="8" y1="2" x2="8" y2="6" />
-      <line x1="3" y1="10" x2="21" y2="10" />
-    </svg>
-    <span className="absolute bottom-[2px] font-bold text-[8px] leading-none select-none pointer-events-none">
-      {number}
-    </span>
-  </div>
-);
-
-const CASBOX_MESSAGE_FILTERS = [
-  { id: 'all', label: 'All Messages', icon: MdMail },
-  { id: 'received', label: 'Received Only', icon: MdArrowDownward },
-  { id: 'sent', label: 'Sent Only', icon: MdArrowUpward },
-  { id: 'divider-1', isDivider: true },
-  { id: '1day', label: 'Last 1 Day', number: '1' },
-  { id: '1week', label: 'Last 1 Week', number: '7' },
-  { id: '1month', label: 'Last 1 Month', number: '31' },
-];
-
 export const getCasboxDraftStorageKey = (currentUserEmail) => {
   const normUser = normalizeEmail(currentUserEmail || 'default_user');
   return `bnx_casbox_drafts_${normUser}`;
@@ -790,10 +757,6 @@ const Casbox = () => {
 
   const isCombineTab = activeTab === 'combine' || activeTab === 'combined';
 
-  const [messagesSearch, setMessagesSearch] = useState("");
-  const [messagesFilter, setMessagesFilter] = useState("all");
-  const [showMessagesFilterMenu, setShowMessagesFilterMenu] = useState(false);
-  const messagesFilterMenuRef = React.useRef(null);
   const [selectedRowIds, setSelectedRowIds] = useState(new Set());
   const [showDeleteConfirmModal, setShowDeleteConfirmModal] = useState(false);
   const [isDeletingSelected, setIsDeletingSelected] = useState(false);
@@ -936,12 +899,8 @@ const Casbox = () => {
     return Boolean(m.isArchived || m.archived);
   }, [archivedMessageIds, unarchivedMessageIds, archivedContacts, unarchivedContacts, getOtherUserEmail]);
 
-  const [combineSearch, setCombineSearch] = useState("");
-  const [combineFilter, setCombineFilter] = useState("all");
-  const [showFilterMenu, setShowFilterMenu] = useState(false);
   const [openCombineMenuId, setOpenCombineMenuId] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
-  const filterMenuRef = React.useRef(null);
   const combineMenuRef = React.useRef(null);
 
   // Three-Dot Message Actions: Reply, Pin, Edit, Unsend, Forward
@@ -1164,12 +1123,6 @@ const Casbox = () => {
 
   useEffect(() => {
     const handleOutsideClick = (e) => {
-      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target)) {
-        setShowFilterMenu(false);
-      }
-      if (messagesFilterMenuRef.current && !messagesFilterMenuRef.current.contains(e.target)) {
-        setShowMessagesFilterMenu(false);
-      }
       if (openCombineMenuId !== null) {
         if (!e.target?.closest?.('.casbox-combine-dropdown-menu') && !e.target?.closest?.('.casbox-combine-dropdown-trigger')) {
           setOpenCombineMenuId(null);
@@ -1197,8 +1150,6 @@ const Casbox = () => {
       if (e.key === "Escape") {
         setOpenMenuId(null);
         setOpenCombineMenuId(null);
-        setShowFilterMenu(false);
-        setShowMessagesFilterMenu(false);
         setActiveMessageMenuId(null);
         setMessageMenuPosition(null);
       }
@@ -5176,47 +5127,8 @@ const Casbox = () => {
 
   const filteredIndividualMessages = useMemo(() => {
     if (!individualMessagesList || individualMessagesList.length === 0) return [];
-
-    let list = individualMessagesList;
-
-    // Apply messagesFilter
-    if (messagesFilter && messagesFilter !== 'all') {
-      const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      const oneWeekAgo = now - 7 * 24 * 60 * 60 * 1000;
-      const oneMonthAgo = (() => {
-        const d = new Date();
-        d.setMonth(d.getMonth() - 1);
-        return d.getTime();
-      })();
-
-      list = list.filter((item) => {
-        if (messagesFilter === 'received') return !item.isSent;
-        if (messagesFilter === 'sent') return item.isSent;
-        if (messagesFilter === '1day') return item.timestampMs >= oneDayAgo;
-        if (messagesFilter === '1week') return item.timestampMs >= oneWeekAgo;
-        if (messagesFilter === '1month') return item.timestampMs >= oneMonthAgo;
-        return true;
-      });
-    }
-
-    if (!messagesSearch.trim()) return list;
-    const q = messagesSearch.toLowerCase().trim();
-    return list.filter((item) => {
-      const msg = item.msg;
-      const personEmail = item.contact;
-      const personName = getDisplayName(personEmail, msg) || personEmail;
-      const subject = typeof msg?.subject === 'string' ? decodeDisplayContent(msg.subject) : '';
-      const body = typeof msg?.body === 'string' ? decodeDisplayContent(msg.body) : (typeof msg?.content === 'string' ? decodeDisplayContent(msg.content) : '');
-
-      return (
-        personName.toLowerCase().includes(q) ||
-        personEmail.toLowerCase().includes(q) ||
-        subject.toLowerCase().includes(q) ||
-        body.toLowerCase().includes(q)
-      );
-    });
-  }, [individualMessagesList, messagesFilter, messagesSearch, isCurrentUser, getDisplayName]);
+    return individualMessagesList;
+  }, [individualMessagesList]);
 
   // Individual archived messages list for the Archive tab (every archived message = one row)
   const archivedIndividualMessages = useMemo(() => {
@@ -5264,98 +5176,13 @@ const Casbox = () => {
 
   const filteredArchivedMessages = useMemo(() => {
     if (!archivedIndividualMessages || archivedIndividualMessages.length === 0) return [];
-
-    let list = archivedIndividualMessages;
-
-    // Apply messagesFilter
-    if (messagesFilter && messagesFilter !== 'all') {
-      const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      const oneWeekAgo = now - 7 * 24 * 60 * 60 * 1000;
-      const oneMonthAgo = (() => {
-        const d = new Date();
-        d.setMonth(d.getMonth() - 1);
-        return d.getTime();
-      })();
-
-      list = list.filter((item) => {
-        if (messagesFilter === 'received') return !item.isSent;
-        if (messagesFilter === 'sent') return item.isSent;
-        if (messagesFilter === '1day') return item.timestampMs >= oneDayAgo;
-        if (messagesFilter === '1week') return item.timestampMs >= oneWeekAgo;
-        if (messagesFilter === '1month') return item.timestampMs >= oneMonthAgo;
-        return true;
-      });
-    }
-
-    if (!messagesSearch.trim()) return list;
-    const q = messagesSearch.toLowerCase().trim();
-    return list.filter((item) => {
-      const msg = item.msg;
-      const personEmail = item.contact || '';
-      const personName = getDisplayName(personEmail, msg) || personEmail;
-      const rawSubject = typeof msg?.subject === 'string' ? decodeDisplayContent(msg.subject) : '';
-      const cleanSubject = rawSubject.replace(/^\[(Combine|Combined|Messages)\]\s*/i, '');
-      const body = typeof msg?.body === 'string' ? decodeDisplayContent(msg.body) : (typeof msg?.content === 'string' ? decodeDisplayContent(msg.content) : '');
-
-      return (
-        personName.toLowerCase().includes(q) ||
-        personEmail.toLowerCase().includes(q) ||
-        cleanSubject.toLowerCase().includes(q) ||
-        body.toLowerCase().includes(q)
-      );
-    });
-  }, [archivedIndividualMessages, messagesFilter, messagesSearch, getDisplayName]);
+    return archivedIndividualMessages;
+  }, [archivedIndividualMessages]);
 
   const filteredConversationList = useMemo(() => {
     if (!conversationList || conversationList.length === 0) return [];
-
-    let list = conversationList;
-
-    if (messagesFilter && messagesFilter !== 'all') {
-      const now = Date.now();
-      const oneDayAgo = now - 24 * 60 * 60 * 1000;
-      const oneWeekAgo = now - 7 * 24 * 60 * 60 * 1000;
-      const oneMonthAgo = (() => {
-        const d = new Date();
-        d.setMonth(d.getMonth() - 1);
-        return d.getTime();
-      })();
-
-      list = list.filter((chat) => {
-        const msg = chat.latestMessage;
-        const isSent = isCurrentUser(msg?.senderEmail || msg?.sender);
-        const timeMs = getTimestampMs(msg?.timestamp);
-
-        if (messagesFilter === 'received') return !isSent;
-        if (messagesFilter === 'sent') return isSent;
-        if (messagesFilter === '1day') return timeMs >= oneDayAgo;
-        if (messagesFilter === '1week') return timeMs >= oneWeekAgo;
-        if (messagesFilter === '1month') return timeMs >= oneMonthAgo;
-        return true;
-      });
-    }
-
-    if (!messagesSearch.trim()) return list;
-    const q = messagesSearch.toLowerCase().trim();
-    return list.filter((chat) => {
-      const msg = chat.latestMessage;
-      const isMe = isCurrentUser(msg?.senderEmail || msg?.sender);
-      const personEmail = isMe
-        ? (msg?.receiverEmail || msg?.receiver || chat.contact)
-        : (msg?.senderEmail || msg?.sender || chat.contact);
-      const personName = getDisplayName(personEmail, msg) || personEmail;
-      const subject = typeof msg?.subject === 'string' ? decodeDisplayContent(msg.subject) : '';
-      const body = typeof msg?.body === 'string' ? decodeDisplayContent(msg.body) : (typeof msg?.content === 'string' ? decodeDisplayContent(msg.content) : '');
-
-      return (
-        personName.toLowerCase().includes(q) ||
-        personEmail.toLowerCase().includes(q) ||
-        subject.toLowerCase().includes(q) ||
-        body.toLowerCase().includes(q)
-      );
-    });
-  }, [conversationList, messagesFilter, messagesSearch, isCurrentUser, getDisplayName]);
+    return conversationList;
+  }, [conversationList]);
 
   const handleSendChatMessage = async (e) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
@@ -5822,31 +5649,11 @@ const Casbox = () => {
   }, [messagesConversations, isCurrentUser, deletedMessageIds, isMsgArchived]);
 
   const filteredCombineMessages = useMemo(() => {
-    let result = unifiedCombineMessages;
-
-    if (combineFilter === 'sent') {
-      result = result.filter(item => item.isSent);
-    } else if (combineFilter === 'received') {
-      result = result.filter(item => !item.isSent);
-    }
-
-    if (combineSearch.trim()) {
-      const query = combineSearch.toLowerCase().trim();
-      result = result.filter(item => {
-        const contactName = (getDisplayName(item.contact, item.msg) || '').toLowerCase();
-        const originalName = (getOriginalName(item.contact, item.msg) || '').toLowerCase();
-        const email = (item.contact || '').toLowerCase();
-        const body = (extractCasboxPlainText(cleanMessageBody(item.msg.body)) || '').toLowerCase();
-        const subject = (item.msg.subject || '').toLowerCase();
-        return contactName.includes(query) || originalName.includes(query) || email.includes(query) || body.includes(query) || subject.includes(query);
-      });
-    }
-
-    return result;
-  }, [unifiedCombineMessages, combineFilter, combineSearch, contactAliases]);
+    return unifiedCombineMessages;
+  }, [unifiedCombineMessages]);
 
   const headerComponent = (
-    <div className="flex flex-col shrink-0 w-full max-w-full">
+    <div className="flex flex-col shrink-0 w-full max-w-full border-b border-gray-100 dark:border-gray-800/60">
       <div className="px-1.5 sm:px-6 py-2 sm:py-3.5 flex flex-nowrap items-center justify-between gap-1 sm:gap-2 shrink-0 bg-transparent w-full min-w-0">
         {/* Left Side – Navigation Tabs inside one light-grey rounded segmented container */}
         <div className="flex items-center bg-[#F3F4F6] dark:bg-gray-800/90 p-0.5 sm:p-1 rounded-lg sm:rounded-xl shrink min-w-0 gap-0.5 sm:gap-1">
@@ -6101,81 +5908,6 @@ const Casbox = () => {
     <div className="flex-1 flex flex-col overflow-hidden bg-transparent relative">
       {isCombineTab ? (
         <>
-      {/* Search Bar & Filter */}
-      <div className="px-2.5 sm:px-6 py-2 sm:py-3 border-b border-gray-100 dark:border-gray-800/60 flex items-center bg-transparent shrink-0">
-        <div className="relative flex-1 flex items-center bg-gray-100/70 dark:bg-gray-800/60 rounded-xl border border-transparent focus-within:border-blue-500/30 transition-all">
-          <MdSearch size={20} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none shrink-0" />
-          <input
-            type="text"
-            value={combineSearch}
-            onChange={(e) => setCombineSearch(e.target.value)}
-            placeholder="Search all messages..."
-            className={`bg-transparent border-none outline-none text-sm sm:text-sm text-gray-800 dark:text-gray-200 placeholder-gray-400 w-full py-3 sm:py-2.5 min-h-[44px] sm:min-h-0 pl-10 ${combineSearch ? 'pr-20' : 'pr-12'
-              }`}
-          />
-          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-            {combineSearch && (
-              <button
-                type="button"
-                onClick={() => setCombineSearch("")}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                title="Clear search"
-              >
-                <MdClose size={16} />
-              </button>
-            )}
-
-            {/* Filter Button */}
-            <div className="relative" ref={filterMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowFilterMenu(prev => !prev)}
-                className={`p-1.5 rounded-lg transition-colors shrink-0 flex items-center justify-center cursor-pointer ${combineFilter !== 'all' || showFilterMenu
-                  ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400'
-                  : 'text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10'
-                  }`}
-                title="Filter messages"
-                aria-label="Filter messages"
-              >
-                <MdFilterList size={18} />
-              </button>
-
-              {showFilterMenu && (
-                <div className="absolute right-0 top-full mt-2 w-40 bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-xl shadow-xl z-30 py-1 animate-in fade-in duration-150">
-                  <button
-                    type="button"
-                    onClick={() => { setCombineFilter('all'); setShowFilterMenu(false); }}
-                    className={`w-full text-left px-3.5 py-2 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${combineFilter === 'all' ? 'text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/20' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700/60'
-                      }`}
-                  >
-                    All Messages
-                    {combineFilter === 'all' && <MdCheck size={16} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setCombineFilter('received'); setShowFilterMenu(false); }}
-                    className={`w-full text-left px-3.5 py-2 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${combineFilter === 'received' ? 'text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/20' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700/60'
-                      }`}
-                  >
-                    Received Only
-                    {combineFilter === 'received' && <MdCheck size={16} />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setCombineFilter('sent'); setShowFilterMenu(false); }}
-                    className={`w-full text-left px-3.5 py-2 text-xs font-semibold flex items-center justify-between transition-colors cursor-pointer ${combineFilter === 'sent' ? 'text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/20' : 'text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700/60'
-                      }`}
-                  >
-                    Sent Only
-                    {combineFilter === 'sent' && <MdCheck size={16} />}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Messages List */}
       <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 lg:pb-0">
         {loading && filteredCombineMessages.length === 0 ? (
@@ -6186,9 +5918,7 @@ const Casbox = () => {
         ) : filteredCombineMessages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20">
             <MdSend className="text-4xl mb-3 opacity-30" />
-            <p className="text-sm font-medium">
-              {combineSearch ? 'No matching messages found' : 'No messages found'}
-            </p>
+            <p className="text-sm font-medium">No messages found</p>
           </div>
         ) : (
           filteredCombineMessages.map((item) => {
@@ -6353,94 +6083,6 @@ const Casbox = () => {
         </>
       ) : (
         <>
-      {/* Search Bar & Filter for Messages */}
-      <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-gray-100 dark:border-gray-800/60 flex items-center bg-transparent shrink-0">
-        <div className="relative flex-1 flex items-center bg-[#f0f4f9] dark:bg-gray-800/80 md:bg-gray-100/70 rounded-full md:rounded-xl border border-transparent focus-within:border-blue-500/30 transition-all">
-          <MdSearch size={20} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500 dark:text-gray-400 pointer-events-none shrink-0" />
-          <input
-            type="text"
-            value={messagesSearch}
-            onChange={(e) => setMessagesSearch(e.target.value)}
-            placeholder="Search messages..."
-            className={`bg-transparent border-none outline-none text-sm sm:text-sm text-gray-800 dark:text-gray-200 placeholder-gray-500 dark:placeholder-gray-400 w-full py-3 sm:py-2.5 min-h-[44px] sm:min-h-0 pl-10 ${messagesSearch ? 'pr-20' : 'pr-12'
-              }`}
-          />
-          <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1">
-            {messagesSearch && (
-              <button
-                type="button"
-                onClick={() => setMessagesSearch("")}
-                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                title="Clear search"
-              >
-                <MdClose size={16} />
-              </button>
-            )}
-
-            {/* Filter Button & Dropdown */}
-            <div className="relative" ref={messagesFilterMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowMessagesFilterMenu((prev) => !prev)}
-                className={`p-1 rounded-lg transition-colors shrink-0 flex items-center justify-center cursor-pointer ${messagesFilter !== 'all' || showMessagesFilterMenu
-                  ? 'bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400'
-                  : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 hover:bg-black/5 dark:hover:bg-white/10'
-                  }`}
-                title="Filter messages"
-                aria-label="Filter messages"
-              >
-                <MdFilterAlt size={19} />
-              </button>
-
-              {showMessagesFilterMenu && (
-                <div className="absolute right-0 top-full mt-2 w-52 sm:w-56 bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-2xl shadow-2xl z-30 py-2 animate-in fade-in duration-150">
-                  {CASBOX_MESSAGE_FILTERS.map((opt) => {
-                    if (opt.isDivider) {
-                      return <div key={opt.id} className="border-t border-gray-100 dark:border-gray-700/60 my-1.5" />;
-                    }
-
-                    const isSelected = messagesFilter === opt.id;
-                    const IconComponent = opt.icon;
-
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => {
-                          setMessagesFilter(opt.id);
-                          setShowMessagesFilterMenu(false);
-                        }}
-                        className={`w-full text-left px-4 py-2.5 text-xs sm:text-sm flex items-center gap-3 transition-colors cursor-pointer ${isSelected
-                          ? "bg-blue-50/70 dark:bg-blue-900/25 text-blue-600 dark:text-blue-400 font-semibold"
-                          : "text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-700/50 font-medium"
-                          }`}
-                      >
-                        {IconComponent ? (
-                          <IconComponent
-                            size={17}
-                            className={isSelected ? "text-blue-600 dark:text-blue-400 shrink-0" : "text-gray-700 dark:text-gray-300 shrink-0"}
-                          />
-                        ) : opt.number ? (
-                          <CalendarNumberIcon
-                            number={opt.number}
-                            size={17}
-                            className={isSelected ? "text-blue-600 dark:text-blue-400 shrink-0" : "text-gray-700 dark:text-gray-300 shrink-0"}
-                          />
-                        ) : null}
-                        <span className="flex-1 truncate">{opt.label}</span>
-                        {isSelected && (
-                          <MdCheck size={18} className="text-blue-600 dark:text-blue-400 shrink-0 ml-auto" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Messages List Area */}
       <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 lg:pb-0">
         {loading && (activeTab === 'messages' ? filteredIndividualMessages.length === 0 : activeTab === 'archive' ? filteredArchivedMessages.length === 0 : filteredConversationList.length === 0) ? (
@@ -6453,19 +6095,13 @@ const Casbox = () => {
             {activeTab === 'archive' ? (
               <>
                 <MdArchive className="text-4xl mb-3 opacity-30" />
-                <p className="text-sm font-medium">
-                  {messagesSearch || messagesFilter !== 'all'
-                    ? 'No matching archived messages found'
-                    : 'No archived messages'}
-                </p>
+                <p className="text-sm font-medium">No archived messages</p>
               </>
             ) : (
               <>
                 <MdSend className="text-4xl mb-3 opacity-30" />
                 <p className="text-sm font-medium">
-                  {messagesSearch || messagesFilter !== 'all'
-                    ? 'No matching messages found'
-                    : (activeTab === 'requests' ? 'No message requests' : t('casbox.no_chats', 'No chats yet'))}
+                  {activeTab === 'requests' ? 'No message requests' : t('casbox.no_chats', 'No chats yet')}
                 </p>
               </>
             )}
