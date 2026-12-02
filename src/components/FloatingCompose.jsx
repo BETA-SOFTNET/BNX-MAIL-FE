@@ -146,6 +146,11 @@ import ImageResize from 'quill-image-resize-module-react';
 import FontSizeDropdown from "./FontSizeDropdown";
 import { attachQuillAutoCorrect, handleStandardInputAutoCorrect } from "../utils/autoCorrect";
 import { extractPlainTextFromHtml, isHtmlContentString, inlineListStylesForEmail } from "../utils/htmlUtils";
+import {
+  sanitizeOutgoingCasboxHtml,
+  hasCasboxVisibleContent,
+  prepareCasboxForwardBodyForCompose
+} from "../utils/casboxHtmlUtils";
 import { attachLinkValidation } from "../utils/quillPatch";
 import { validateAndNormalizeUrl } from "../utils/urlValidator";
 
@@ -1495,7 +1500,7 @@ const ComposeWindow = ({
               cc: composeData.cc || "",
               bcc: composeData.bcc || "",
               subject: initialSubject,
-              body: composeData.body || "",
+              body: isCasboxMode ? prepareCasboxForwardBodyForCompose(composeData.body || "") : (composeData.body || ""),
             };
             setFormData(initialForm);
             initialFormDataRef.current = { ...initialForm };
@@ -1756,7 +1761,8 @@ const ComposeWindow = ({
         return;
       }
 
-      if (!formData.body && attachments.length === 0) {
+      const hasBodyContent = hasCasboxVisibleContent(formData.body);
+      if (!hasBodyContent && attachments.length === 0) {
         setError("Message text or attachment is required");
         sendingRef.current = false;
         setSending(false);
@@ -1794,18 +1800,11 @@ const ComposeWindow = ({
       }
 
       try {
-        // Strip HTML but preserve newlines for casbox/chat
-        let rawHtml = formData.body || "";
-        // Replace common block elements and breaks with newlines
-        rawHtml = rawHtml.replace(/<br\s*[\/]?>/gi, '\n')
-          .replace(/<\/p>/gi, '\n')
-          .replace(/<\/div>/gi, '\n')
-          .replace(/<[^>]+>/g, '');
-
-        // Decode HTML entities
-        const doc = new DOMParser().parseFromString(rawHtml, 'text/html');
-        const plainText = doc.documentElement.textContent.trim();
-        const bodyToSend = plainText || (formData.body ? formData.body.replace(/<[^>]+>/g, '').trim() : "");
+        // Sanitize and preserve rich HTML including hyperlinks (<a href>) and formatting for casbox/chat
+        const sanitizedHtml = sanitizeOutgoingCasboxHtml(formData.body || "");
+        const bodyToSend = hasCasboxVisibleContent(sanitizedHtml)
+          ? sanitizedHtml
+          : (extractPlainTextFromHtml(formData.body || "") || "");
 
         const res = await casboxAPI.sendMessage({
           receiverEmail: rawReceiver,

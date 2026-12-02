@@ -21,6 +21,11 @@ import {
   formatChatDateSeparator,
   getMsUntilNextLocalMidnight
 } from "../utils/casboxDateUtils";
+import {
+  hasCasboxRichHtml,
+  formatCasboxMessageHtml,
+  extractCasboxPlainText
+} from "../utils/casboxHtmlUtils";
 
 const normalizeEmail = (val) => {
   if (!val) return '';
@@ -2111,7 +2116,7 @@ const Casbox = () => {
 
     if (!targetMsg && cleanSnippet) {
       targetMsg = threadMessages.find(m => {
-        const mClean = cleanMessageBody(m.body || "").replace(/\n/g, ' ').trim();
+        const mClean = extractCasboxPlainText(cleanMessageBody(m.body || ""));
         return mClean === cleanSnippet || mClean.startsWith(cleanSnippet) || cleanSnippet.startsWith(mClean);
       });
     }
@@ -3079,7 +3084,7 @@ const Casbox = () => {
     }
     setReplyingToMessage(null);
     setEditingMessage(msg);
-    const text = cleanMessageBody(msg.body || "");
+    const text = extractCasboxPlainText(cleanMessageBody(msg.body || ""));
     setNewChatText(text);
     setTimeout(() => {
       if (chatInputRef.current) {
@@ -3118,7 +3123,7 @@ const Casbox = () => {
       return;
     }
 
-    const currentCleanBody = cleanMessageBody(editingMessage.body || "");
+    const currentCleanBody = extractCasboxPlainText(cleanMessageBody(editingMessage.body || ""));
     if (trimmedText === currentCleanBody) {
       setEditingMessage(null);
       setNewChatText("");
@@ -5398,7 +5403,7 @@ const Casbox = () => {
 
     let messageBody = textToSend;
     if (replySnapshot) {
-      const quoteSnippet = (cleanMessageBody(replySnapshot.body) || "").replace(/\n/g, ' ').slice(0, 100);
+      const quoteSnippet = (extractCasboxPlainText(cleanMessageBody(replySnapshot.body)) || "").slice(0, 100);
       const originalMsgId = getMessageKey(replySnapshot) || (replySnapshot.id !== undefined && replySnapshot.id !== null ? String(replySnapshot.id) : (replySnapshot.uid || `${replySnapshot.timestamp}-${replySnapshot.senderEmail || replySnapshot.sender}-${replySnapshot.body}`));
       const sLabel = replySnapshot.senderLabel || (isCurrentUser(replySnapshot.senderEmail || replySnapshot.sender) ? (user?.username || 'You') : getDisplayName(replySnapshot.senderEmail || replySnapshot.sender, replySnapshot));
       messageBody = `[Replying to ${sLabel} id=${originalMsgId}: "${quoteSnippet}"]\n${messageBody}`;
@@ -5831,7 +5836,7 @@ const Casbox = () => {
         const contactName = (getDisplayName(item.contact, item.msg) || '').toLowerCase();
         const originalName = (getOriginalName(item.contact, item.msg) || '').toLowerCase();
         const email = (item.contact || '').toLowerCase();
-        const body = (cleanMessageBody(item.msg.body) || '').toLowerCase();
+        const body = (extractCasboxPlainText(cleanMessageBody(item.msg.body)) || '').toLowerCase();
         const subject = (item.msg.subject || '').toLowerCase();
         return contactName.includes(query) || originalName.includes(query) || email.includes(query) || body.includes(query) || subject.includes(query);
       });
@@ -6226,7 +6231,7 @@ const Casbox = () => {
 
                   {/* Message Body */}
                   <span className="text-xs sm:text-sm text-gray-600 dark:text-gray-300 truncate font-normal flex-1 min-w-0">
-                    {decodeDisplayContent(msg.body || msg.content) || (msg.attachments?.length ? 'Attachment' : '')}
+                    {extractCasboxPlainText(decodeDisplayContent(msg.body || msg.content)) || (msg.attachments?.length ? 'Attachment' : '')}
                   </span>
                 </div>
 
@@ -6488,8 +6493,7 @@ const Casbox = () => {
             // Body preview
             let bodyPreview = "";
             if (msg?.body || msg?.content) {
-              const rawBodyText = String(msg.body || msg.content).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-              bodyPreview = decodeDisplayContent(rawBodyText);
+              bodyPreview = extractCasboxPlainText(decodeDisplayContent(String(msg.body || msg.content)));
             } else if (msg?.attachmentsJson || (msg?.attachments && msg.attachments.length)) {
               bodyPreview = "Attachment";
             }
@@ -6846,9 +6850,9 @@ const Casbox = () => {
             let bodyPreview = "";
             const rawBody = msg?.body || msg?.content || '';
             if (typeof rawBody === 'string' && rawBody.trim() && rawBody.trim().toLowerCase() !== 'null' && rawBody.trim().toLowerCase() !== 'undefined') {
-              const stripped = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-              if (stripped.toLowerCase() !== 'null' && stripped.toLowerCase() !== 'undefined') {
-                bodyPreview = decodeDisplayContent(stripped);
+              const stripped = extractCasboxPlainText(decodeDisplayContent(rawBody));
+              if (stripped && stripped.toLowerCase() !== 'null' && stripped.toLowerCase() !== 'undefined') {
+                bodyPreview = stripped;
               }
             } else if (msg?.attachmentsJson || (msg?.attachments && msg.attachments.length)) {
               bodyPreview = "Attachment";
@@ -7083,8 +7087,7 @@ const Casbox = () => {
             // Body preview
             let bodyPreview = "";
             if (msg?.body || msg?.content) {
-              const rawBodyText = String(msg.body || msg.content).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-              bodyPreview = decodeDisplayContent(rawBodyText);
+              bodyPreview = extractCasboxPlainText(decodeDisplayContent(String(msg.body || msg.content)));
             } else if (msg?.attachmentsJson || (msg?.attachments && msg.attachments.length)) {
               bodyPreview = "Attachment";
             }
@@ -7660,14 +7663,14 @@ const Casbox = () => {
 
               {/* Message Body Content */}
               <div className="text-[15px] sm:text-base leading-relaxed text-gray-900 dark:text-gray-100 min-h-[60px] py-1">
-                {bodyContent.trim().startsWith('<') && bodyContent.includes('</') ? (
+                {bodyContent ? (
                   <div
-                    className="prose dark:prose-invert max-w-none break-words email-body-content"
-                    dangerouslySetInnerHTML={{ __html: bodyContent }}
+                    className={`casbox-message-html max-w-none break-words leading-relaxed font-normal ${hasCasboxRichHtml(bodyContent) ? 'email-body-content' : 'whitespace-pre-wrap'}`}
+                    dangerouslySetInnerHTML={{ __html: formatCasboxMessageHtml(bodyContent) }}
                   />
                 ) : (
                   <div className="whitespace-pre-wrap break-words leading-relaxed font-normal">
-                    {bodyContent || <span className="italic text-gray-400">No message content</span>}
+                    <span className="italic text-gray-400">No message content</span>
                   </div>
                 )}
               </div>
@@ -8234,7 +8237,7 @@ const Casbox = () => {
                     <span className="font-medium text-gray-600 dark:text-gray-300">
                       {getPinnedSenderLabel(pinnedMsg)}:
                     </span>{" "}
-                    {cleanMessageBody(pinnedMsg.body) || "(Attachment)"}
+                    {extractCasboxPlainText(cleanMessageBody(pinnedMsg.body)) || "(Attachment)"}
                   </span>
                 </div>
               </div>
@@ -8347,7 +8350,17 @@ const Casbox = () => {
                             >
                               {renderForwardPreviewInBubble(msg, isMe)}
                               {renderReplyPreviewInBubble(msg, isMe)}
-                              <p className="whitespace-pre-wrap leading-relaxed break-words">{cleanMessageBody(msg.body)}</p>
+                              <div
+                                onClick={(e) => {
+                                  if (e.target?.closest?.('a')) {
+                                    e.stopPropagation();
+                                  }
+                                }}
+                                className={`casbox-message-html leading-relaxed break-words ${isMe ? 'casbox-bubble-me' : ''} ${!hasCasboxRichHtml(cleanMessageBody(msg.body)) ? 'whitespace-pre-wrap' : ''}`}
+                                dangerouslySetInnerHTML={{
+                                  __html: formatCasboxMessageHtml(decodeDisplayContent(cleanMessageBody(msg.body)))
+                                }}
+                              />
                               {renderBubbleAttachments(msg)}
                             </div>
 
@@ -8644,7 +8657,12 @@ const Casbox = () => {
                             >
                               {renderForwardPreviewInBubble(msg, isMe)}
                               {renderReplyPreviewInBubble(msg, isMe)}
-                              <p className="whitespace-pre-wrap leading-relaxed break-words">{cleanMessageBody(msg.body)}</p>
+                              <div
+                                className={`casbox-message-html leading-relaxed break-words ${isMe ? 'casbox-bubble-me' : ''} ${!hasCasboxRichHtml(cleanMessageBody(msg.body)) ? 'whitespace-pre-wrap' : ''}`}
+                                dangerouslySetInnerHTML={{
+                                  __html: formatCasboxMessageHtml(decodeDisplayContent(cleanMessageBody(msg.body)))
+                                }}
+                              />
                               {renderBubbleAttachments(msg)}
                             </div>
 
@@ -9022,7 +9040,7 @@ const Casbox = () => {
                         {replyingToMessage.senderLabel}
                       </span>
                       <span className="text-[11px] text-gray-500 dark:text-gray-400 truncate leading-tight mt-0.5">
-                        {cleanMessageBody(replyingToMessage.body) || "(Attachment)"}
+                        {extractCasboxPlainText(cleanMessageBody(replyingToMessage.body)) || "(Attachment)"}
                       </span>
                     </div>
                   </div>
@@ -9053,7 +9071,7 @@ const Casbox = () => {
                         Edit Message
                       </span>
                       <span className="text-[11px] text-gray-500 dark:text-gray-400 truncate leading-tight mt-0.5">
-                        {cleanMessageBody(editingMessage.body)}
+                        {extractCasboxPlainText(cleanMessageBody(editingMessage.body))}
                       </span>
                     </div>
                   </div>
@@ -9695,7 +9713,7 @@ const Casbox = () => {
                     )}
                   </div>
                   <p className="text-xs text-gray-700 dark:text-gray-200 line-clamp-3 leading-relaxed whitespace-pre-wrap break-words">
-                    {cleanMessageBody(forwardingMessage.body) || (
+                    {extractCasboxPlainText(cleanMessageBody(forwardingMessage.body)) || (
                       <span className="italic text-gray-400">No text content</span>
                     )}
                   </p>

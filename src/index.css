@@ -14,44 +14,59 @@
     --base-font-size: 16px;
     font-size: var(--base-font-size);
   }
+
   @media (min-width: 768px) {
     :root {
-      --base-font-size: 17.6px; /* 110% root font scaling for desktop/laptop displays */
+      --base-font-size: 17.6px;
+      /* 110% root font scaling for desktop/laptop displays */
       font-size: var(--base-font-size);
     }
   }
-  html, body, #root {
+
+  html,
+  body,
+  #root {
     height: 100%;
     width: 100%;
     margin: 0;
     padding: 0;
     overflow: hidden;
   }
+
   body {
     @apply antialiased text-slate-900 bg-background-light transition-colors duration-300;
   }
+
   body::selection {
     @apply bg-primary text-white;
   }
+
   .dark body {
     @apply text-slate-100 bg-background-dark;
   }
+
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
+
   ::-webkit-scrollbar-track {
     background: transparent;
   }
+
   ::-webkit-scrollbar-thumb {
     background: #cbd5e1;
     border-radius: 3px;
   }
+
   .dark ::-webkit-scrollbar-thumb {
     background: #475569;
   }
+
   @keyframes bnx-spin {
-    to { transform: rotate(360deg); }
+    to {
+      transform: rotate(360deg);
+    }
   }
 }
 
@@ -59,20 +74,23 @@
   .glass {
     @apply bg-white/70 backdrop-blur-lg border border-white/20 shadow-glass;
   }
+
   .dark .glass {
     @apply bg-surface-dark/80 backdrop-blur-lg border border-white/10 shadow-glass-dark;
   }
-  
+
   .glass-panel {
     @apply bg-white/60 backdrop-blur-md border border-white/30 shadow-soft;
   }
+
   .dark .glass-panel {
     @apply bg-surface-dark/60 backdrop-blur-md border border-gray-800/50 shadow-soft-dark;
   }
-  
+
   .glass-input {
     @apply bg-white/50 backdrop-blur-sm border border-gray-200/50 focus:bg-white/90 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 shadow-inner transition-all duration-300;
   }
+
   .dark .glass-input {
     @apply bg-gray-900/50 backdrop-blur-sm border border-gray-700/50 focus:bg-gray-800/90 focus:border-primary/50 focus:ring-2 focus:ring-primary/20 shadow-inner transition-all duration-300;
   }
@@ -106,6 +124,7 @@
   from {
     transform: translateX(100%);
   }
+
   to {
     transform: translateX(0);
   }
@@ -119,6 +138,7 @@
   from {
     opacity: 0;
   }
+
   to {
     opacity: 1;
   }
@@ -132,25 +152,33 @@
 .hidden-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 .hidden-scrollbar {
-  -ms-overflow-style: none;  /* IE and Edge */
-  scrollbar-width: none;  /* Firefox */
+  -ms-overflow-style: none;
+  /* IE and Edge */
+  scrollbar-width: none;
+  /* Firefox */
 }
 
 .hover-scrollbar::-webkit-scrollbar {
   width: 6px;
   background-color: transparent;
 }
+
 .hover-scrollbar::-webkit-scrollbar-thumb {
   background-color: transparent;
   border-radius: 10px;
 }
+
 .hover-scrollbar:hover::-webkit-scrollbar-thumb {
-  background-color: rgba(156, 163, 175, 0.5); /* gray-400 */
+  background-color: rgba(156, 163, 175, 0.5);
+  /* gray-400 */
 }
+
 .hover-scrollbar {
   scrollbar-width: none;
 }
+
 .hover-scrollbar:hover {
   scrollbar-width: thin;
 }
@@ -164,7 +192,8 @@
   color: #1f2937 !important;
   font-size: 13px !important;
   font-weight: 500 !important;
-  border-radius: 9999px !important; /* Perfect Pill Shape */
+  border-radius: 9999px !important;
+  /* Perfect Pill Shape */
   box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.06), 0 5px 15px -5px rgba(0, 0, 0, 0.04) !important;
   padding: 10px 20px !important;
   max-width: 380px !important;
@@ -179,8 +208,10 @@
 }
 
 /* Ensure links in emails and compose editor are always blue and underlined */
-.prose a, .ql-editor a {
-  color: #2563eb !important; /* Tailwind blue-600 */
+.prose a,
+.ql-editor a {
+  color: #2563eb !important;
+  /* Tailwind blue-600 */
   text-decoration: underline !important;
   font-weight: 500;
   display: inline !important;
@@ -189,8 +220,11 @@
   max-width: none !important;
   overflow: visible !important;
 }
-.dark .prose a, .dark .ql-editor a {
-  color: #60a5fa !important; /* Tailwind blue-400 */
+
+.dark .prose a,
+.dark .ql-editor a {
+  color: #60a5fa !important;
+  /* Tailwind blue-400 */
 }
 
 /* Sidebar Collapsed Mode (Desktop Toggle) */
@@ -200,9 +234,11 @@
     overflow-x: hidden !important;
     align-items: center !important;
   }
+
   aside.sidebar-collapsed .hide-on-collapse {
     display: none !important;
   }
+
   aside.sidebar-collapsed button.btn-collapse,
   aside.sidebar-collapsed .btn-collapse {
     width: 48px !important;
@@ -213,13 +249,15 @@
     margin-right: auto !important;
     border-radius: 9999px !important;
   }
-  aside.sidebar-collapsed button.btn-collapse > div,
-  aside.sidebar-collapsed .btn-collapse > div {
+
+  aside.sidebar-collapsed button.btn-collapse>div,
+  aside.sidebar-collapsed .btn-collapse>div {
     justify-content: center !important;
     width: 100% !important;
     margin: 0 !important;
     gap: 0 !important;
   }
+
   aside.sidebar-collapsed hr {
     width: 36px !important;
     margin-left: auto !important;
@@ -281,8 +319,8 @@
     border-radius: 14px !important;
   }
 
-  aside.sidebar-wrapper.sidebar-mobile-open button.btn-collapse > div,
-  aside.sidebar-wrapper.sidebar-mobile-open .btn-collapse > div {
+  aside.sidebar-wrapper.sidebar-mobile-open button.btn-collapse>div,
+  aside.sidebar-wrapper.sidebar-mobile-open .btn-collapse>div {
     justify-content: flex-start !important;
     width: auto !important;
     gap: 12px !important;
@@ -299,6 +337,7 @@
   from {
     transform: translateX(-100%);
   }
+
   to {
     transform: translateX(0);
   }
@@ -308,27 +347,35 @@
 .ql-font-roboto {
   font-family: 'Roboto', sans-serif !important;
 }
+
 .ql-font-lato {
   font-family: 'Lato', sans-serif !important;
 }
+
 .ql-font-montserrat {
   font-family: 'Montserrat', sans-serif !important;
 }
+
 .ql-font-playfair-display {
   font-family: 'Playfair Display', serif !important;
 }
+
 .ql-font-inter {
   font-family: 'Inter', sans-serif !important;
 }
+
 .ql-font-arial {
   font-family: Arial, sans-serif !important;
 }
+
 .ql-font-courier-new {
   font-family: 'Courier New', monospace !important;
 }
+
 .ql-font-comic-sans {
   font-family: 'Comic Sans MS', cursive !important;
 }
+
 .ql-font-times-new-roman {
   font-family: 'Times New Roman', serif !important;
 }
@@ -337,6 +384,7 @@
 .ql-snow .ql-picker.ql-font {
   width: 130px !important;
 }
+
 .ql-snow .ql-picker.ql-size {
   width: 75px !important;
 }
@@ -490,23 +538,28 @@
   background-color: #fff !important;
   border: 1px solid #e2e8f0 !important;
 }
+
 .ql-snow .ql-container {
   overflow: visible !important;
   position: relative !important;
 }
+
 .ql-snow .ql-tooltip input[type="text"] {
   border-radius: 6px !important;
   border: 1px solid #cbd5e1 !important;
   outline: none !important;
   padding: 3px 8px !important;
 }
+
 .ql-snow .ql-tooltip input[type="text"]:focus {
   border-color: #3b82f6 !important;
 }
+
 .ql-snow .ql-tooltip input[type="text"].ql-input-error {
   border-color: #ef4444 !important;
   box-shadow: 0 0 0 1px #ef4444 !important;
 }
+
 .ql-snow .ql-tooltip .ql-tooltip-error {
   display: none;
   color: #ef4444;
@@ -519,6 +572,7 @@
   white-space: normal;
   word-break: break-word;
 }
+
 .ql-snow .ql-tooltip a.ql-action::after {
   font-weight: 600 !important;
   color: #2563eb !important;
@@ -656,23 +710,57 @@
 }
 
 /* Explicit font-size rules for Quill editor content */
-.ql-editor [style*="font-size: 10px"], .ql-size-10px { font-size: 10px !important; }
-.ql-editor [style*="font-size: 12px"], .ql-size-12px { font-size: 12px !important; }
-.ql-editor [style*="font-size: 14px"], .ql-size-14px { font-size: 14px !important; }
-.ql-editor [style*="font-size: 16px"], .ql-size-16px { font-size: 16px !important; }
-.ql-editor [style*="font-size: 18px"], .ql-size-18px { font-size: 18px !important; }
-.ql-editor [style*="font-size: 20px"], .ql-size-20px { font-size: 20px !important; }
-.ql-editor [style*="font-size: 24px"], .ql-size-24px { font-size: 24px !important; }
-.ql-editor [style*="font-size: 32px"], .ql-size-32px { font-size: 32px !important; }
+.ql-editor [style*="font-size: 10px"],
+.ql-size-10px {
+  font-size: 10px !important;
+}
+
+.ql-editor [style*="font-size: 12px"],
+.ql-size-12px {
+  font-size: 12px !important;
+}
+
+.ql-editor [style*="font-size: 14px"],
+.ql-size-14px {
+  font-size: 14px !important;
+}
+
+.ql-editor [style*="font-size: 16px"],
+.ql-size-16px {
+  font-size: 16px !important;
+}
+
+.ql-editor [style*="font-size: 18px"],
+.ql-size-18px {
+  font-size: 18px !important;
+}
+
+.ql-editor [style*="font-size: 20px"],
+.ql-size-20px {
+  font-size: 20px !important;
+}
+
+.ql-editor [style*="font-size: 24px"],
+.ql-size-24px {
+  font-size: 24px !important;
+}
+
+.ql-editor [style*="font-size: 32px"],
+.ql-size-32px {
+  font-size: 32px !important;
+}
 
 /* Custom styling for contenteditable placeholder in Colab Broadcast modal */
 .custom-broadcast-editable:empty::before {
   content: attr(placeholder);
-  color: #9ca3af; /* gray-400 */
+  color: #9ca3af;
+  /* gray-400 */
   pointer-events: none;
 }
+
 .dark .custom-broadcast-editable:empty::before {
-  color: #6b7280; /* gray-500 */
+  color: #6b7280;
+  /* gray-500 */
 }
 
 /* ==========================================================================
@@ -696,11 +784,11 @@
 
   /* 2. Reset all ancestor layout containers to in-flow blocks with natural height */
   #root,
-  #root > div,
-  #root > div > div,
-  #root > div > div > div,
+  #root>div,
+  #root>div>div,
+  #root>div>div>div,
   .main-content,
-  .main-content > div,
+  .main-content>div,
   .chat-room-root {
     height: auto !important;
     min-height: 0 !important;
@@ -723,9 +811,9 @@
   header,
   .sidebar-wrapper,
   .right-tools-sidebar,
-  .main-content ~ *,
+  .main-content~*,
   .printable-conversation-no-print,
-  #root > div > .pointer-events-none,
+  #root>div>.pointer-events-none,
   .fixed.inset-0 {
     display: none !important;
     height: 0 !important;
@@ -851,7 +939,7 @@
 }
 
 /* Tooltip arrow pointing up towards the icon */
-.tool-tooltip > span:last-child {
+.tool-tooltip>span:last-child {
   position: absolute !important;
   top: auto !important;
   bottom: 100% !important;
@@ -868,7 +956,7 @@
   border-bottom: 4px solid rgba(17, 24, 39, 0.95) !important;
 }
 
-.dark .tool-tooltip > span:last-child {
+.dark .tool-tooltip>span:last-child {
   border-bottom-color: rgb(31, 41, 55) !important;
 }
 
@@ -878,14 +966,14 @@
   bottom: calc(100% + 8px);
 }
 
-.right-tools-sidebar .mt-auto .tool-item:last-child .tool-tooltip > span:last-child {
+.right-tools-sidebar .mt-auto .tool-item:last-child .tool-tooltip>span:last-child {
   top: 100% !important;
   bottom: auto !important;
   border-top: 4px solid rgba(17, 24, 39, 0.95) !important;
   border-bottom: none !important;
 }
 
-.dark .right-tools-sidebar .mt-auto .tool-item:last-child .tool-tooltip > span:last-child {
+.dark .right-tools-sidebar .mt-auto .tool-item:last-child .tool-tooltip>span:last-child {
   border-top-color: rgb(31, 41, 55) !important;
 }
 
@@ -904,6 +992,7 @@
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
+
 .scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -936,7 +1025,8 @@
 }
 
 
-
+
+
 /* ==========================================================================
    Email Reading View Typography & Content Styling (Clean & Modern)
    ========================================================================== */
@@ -994,6 +1084,78 @@
 
 .dark .email-body-content a {
   color: #60a5fa;
+}
+
+/* ==========================================================================
+   Casbox Message Hyperlinks & Rich Text Formatting
+   ========================================================================== */
+.casbox-message-html p {
+  margin-top: 0;
+  margin-bottom: 0.45em;
+}
+
+.casbox-message-html p:last-child {
+  margin-bottom: 0;
+}
+
+.casbox-message-html ul {
+  list-style-type: disc;
+  padding-left: 1.25em;
+  margin: 0.25em 0;
+}
+
+.casbox-message-html ol {
+  list-style-type: decimal;
+  padding-left: 1.25em;
+  margin: 0.25em 0;
+}
+
+.casbox-message-html blockquote {
+  border-left: 3px solid currentColor;
+  padding-left: 0.75em;
+  margin: 0.35em 0;
+  opacity: 0.85;
+}
+
+.casbox-message-html a,
+.casbox-message-html a.casbox-link {
+  color: #135bec;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  word-break: break-word;
+  cursor: pointer;
+}
+
+.casbox-message-html a:hover,
+.casbox-message-html a.casbox-link:hover {
+  color: #1d4ed8;
+}
+
+.dark .casbox-message-html a,
+.dark .casbox-message-html a.casbox-link {
+  color: #60a5fa;
+}
+
+.dark .casbox-message-html a:hover,
+.dark .casbox-message-html a.casbox-link:hover {
+  color: #93c5fd;
+}
+
+.casbox-message-html.casbox-bubble-me a,
+.casbox-message-html.casbox-bubble-me a.casbox-link {
+  color: #1d4ed8;
+  background-color: rgba(255, 255, 255, 0.92);
+  padding: 0 4px;
+  border-radius: 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+
+.casbox-message-html.casbox-bubble-me a:hover,
+.casbox-message-html.casbox-bubble-me a.casbox-link:hover {
+  background-color: #ffffff;
+  color: #1e40af;
 }
 
 /* ==========================================================================
@@ -1103,21 +1265,61 @@
   list-style-type: decimal !important;
 }
 
-.email-body-content .ql-indent-1:not(.ql-direction-rtl) { padding-left: 2.5em !important; }
-.email-body-content li.ql-indent-1:not(.ql-direction-rtl) { margin-left: 1.5em !important; }
-.email-body-content .ql-indent-2:not(.ql-direction-rtl) { padding-left: 4.5em !important; }
-.email-body-content li.ql-indent-2:not(.ql-direction-rtl) { margin-left: 3em !important; }
-.email-body-content .ql-indent-3:not(.ql-direction-rtl) { padding-left: 6.5em !important; }
-.email-body-content li.ql-indent-3:not(.ql-direction-rtl) { margin-left: 4.5em !important; }
-.email-body-content .ql-indent-4:not(.ql-direction-rtl) { padding-left: 8.5em !important; }
-.email-body-content li.ql-indent-4:not(.ql-direction-rtl) { margin-left: 6em !important; }
-.email-body-content .ql-indent-5:not(.ql-direction-rtl) { padding-left: 10.5em !important; }
-.email-body-content li.ql-indent-5:not(.ql-direction-rtl) { margin-left: 7.5em !important; }
+.email-body-content .ql-indent-1:not(.ql-direction-rtl) {
+  padding-left: 2.5em !important;
+}
 
-.email-body-content ul li.ql-indent-1 { list-style-type: circle !important; }
-.email-body-content ul li.ql-indent-2 { list-style-type: square !important; }
-.email-body-content ol li.ql-indent-1 { list-style-type: lower-alpha !important; }
-.email-body-content ol li.ql-indent-2 { list-style-type: lower-roman !important; }
+.email-body-content li.ql-indent-1:not(.ql-direction-rtl) {
+  margin-left: 1.5em !important;
+}
+
+.email-body-content .ql-indent-2:not(.ql-direction-rtl) {
+  padding-left: 4.5em !important;
+}
+
+.email-body-content li.ql-indent-2:not(.ql-direction-rtl) {
+  margin-left: 3em !important;
+}
+
+.email-body-content .ql-indent-3:not(.ql-direction-rtl) {
+  padding-left: 6.5em !important;
+}
+
+.email-body-content li.ql-indent-3:not(.ql-direction-rtl) {
+  margin-left: 4.5em !important;
+}
+
+.email-body-content .ql-indent-4:not(.ql-direction-rtl) {
+  padding-left: 8.5em !important;
+}
+
+.email-body-content li.ql-indent-4:not(.ql-direction-rtl) {
+  margin-left: 6em !important;
+}
+
+.email-body-content .ql-indent-5:not(.ql-direction-rtl) {
+  padding-left: 10.5em !important;
+}
+
+.email-body-content li.ql-indent-5:not(.ql-direction-rtl) {
+  margin-left: 7.5em !important;
+}
+
+.email-body-content ul li.ql-indent-1 {
+  list-style-type: circle !important;
+}
+
+.email-body-content ul li.ql-indent-2 {
+  list-style-type: square !important;
+}
+
+.email-body-content ol li.ql-indent-1 {
+  list-style-type: lower-alpha !important;
+}
+
+.email-body-content ol li.ql-indent-2 {
+  list-style-type: lower-roman !important;
+}
 
 /* ==========================================================================
    Chat Content Area Typography Scaling (~1-2px reduction)
@@ -1225,18 +1427,22 @@
 
 /* Responsive variants */
 @media (min-width: 640px) {
+
   .chat-room-root .sm\:text-xs,
   .colab-page-root .sm\:text-xs {
     font-size: 11px !important;
   }
+
   .chat-room-root .sm\:text-sm,
   .colab-page-root .sm\:text-sm {
     font-size: 13px !important;
   }
+
   .chat-room-root .sm\:text-base,
   .colab-page-root .sm\:text-base {
     font-size: 14.5px !important;
   }
+
   .chat-room-root .sm\:text-2xl,
   .colab-page-root .sm\:text-2xl {
     font-size: 22px !important;
@@ -1332,12 +1538,15 @@
   .casbox-content-root .sm\:text-xs {
     font-size: 12.5px !important;
   }
+
   .casbox-content-root .sm\:text-sm {
     font-size: 14.5px !important;
   }
+
   .casbox-content-root .sm\:text-base {
     font-size: 16px !important;
   }
+
   .casbox-content-root .sm\:text-2xl {
     font-size: 25px !important;
   }
@@ -1418,8 +1627,8 @@
   }
 
   /* Embedded Label Management layout adjustments on mobile Settings view */
-  .settings-labels-container > div > div:first-child,
-  .settings-labels-container > div > div:nth-child(2) {
+  .settings-labels-container>div>div:first-child,
+  .settings-labels-container>div>div:nth-child(2) {
     padding-left: 0 !important;
     padding-right: 0 !important;
   }
