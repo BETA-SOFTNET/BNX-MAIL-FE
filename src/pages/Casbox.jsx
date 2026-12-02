@@ -15,6 +15,12 @@ import ResponsiveComposeButton from "../components/ResponsiveComposeButton";
 import MessageUndoToast from "../components/MessageUndoToast";
 import logo from "../assets/bnx-remove.png";
 import { decodeDisplayContent } from "../utils/encodingUtils";
+import {
+  parseTimestamp,
+  getMessageDateKey,
+  formatChatDateSeparator,
+  getMsUntilNextLocalMidnight
+} from "../utils/casboxDateUtils";
 
 const normalizeEmail = (val) => {
   if (!val) return '';
@@ -553,48 +559,6 @@ const ConnectionRow = React.memo(({
   );
 });
 
-const parseTimestamp = (timestamp) => {
-  if (!timestamp) return new Date(0);
-  try {
-    if (timestamp instanceof Date) {
-      return isNaN(timestamp.getTime()) ? new Date(0) : timestamp;
-    }
-    if (typeof timestamp === 'number') {
-      const d = new Date(timestamp);
-      return isNaN(d.getTime()) ? new Date(0) : d;
-    }
-    if (Array.isArray(timestamp)) {
-      // Jackson array format from UTC server: [year, month, day, hour, minute, second, nano]
-      const [year, month = 1, day = 1, hour = 0, minute = 0, second = 0] = timestamp;
-      const d = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-      return isNaN(d.getTime()) ? new Date(0) : d;
-    }
-    if (typeof timestamp === 'string') {
-      let str = timestamp.trim();
-      if (!str) return new Date(0);
-
-      if (str.includes(' ') && !str.includes('T')) {
-        str = str.replace(' ', 'T');
-      }
-
-      // Backend stores and sends UTC timestamps formatted with ISO_LOCAL_DATE_TIME (without 'Z').
-      // In JavaScript ECMAScript, ISO strings without timezone are treated as local time.
-      // If no timezone offset (Z or +/-HH:mm) is present, treat as UTC by appending 'Z'.
-      const hasTimezone = /Z$|[+-]\d{2}(:?\d{2})?$/i.test(str);
-      if (!hasTimezone) {
-        str = `${str}Z`;
-      }
-
-      const d = new Date(str);
-      return isNaN(d.getTime()) ? new Date(0) : d;
-    }
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? new Date(0) : d;
-  } catch (e) {
-    return new Date(0);
-  }
-};
-
 const getTimestampMs = (timestamp) => {
   return parseTimestamp(timestamp).getTime() || 0;
 };
@@ -622,42 +586,6 @@ const formatSentDetailDateTime = (timestamp) => {
     minute: '2-digit',
     hour12: true
   }).replace(/[\u202f\u00a0]/g, ' ');
-};
-
-const getMessageDateKey = (timestamp) => {
-  if (!timestamp) return '';
-  const d = parseTimestamp(timestamp);
-  if (!d || isNaN(d.getTime()) || d.getTime() === 0) return '';
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
-
-const formatChatDateSeparator = (timestamp) => {
-  if (!timestamp) return '';
-  const d = parseTimestamp(timestamp);
-  if (!d || isNaN(d.getTime()) || d.getTime() === 0) return '';
-
-  const now = new Date();
-  const isCurrentDay = (
-    d.getFullYear() === now.getFullYear() &&
-    d.getMonth() === now.getMonth() &&
-    d.getDate() === now.getDate()
-  );
-
-  const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
-
-  // For the current day, display the weekday name, such as "Monday"
-  if (isCurrentDay) {
-    return weekday;
-  }
-
-  // For older messages, display the weekday name with date (e.g. "Monday, 10 Oct 2026")
-  const day = d.getDate();
-  const month = d.toLocaleDateString('en-US', { month: 'short' });
-  const year = d.getFullYear();
-  return `${weekday}, ${day} ${month} ${year}`;
 };
 
 const formatFileSize = (bytes) => {
@@ -797,9 +725,57 @@ const Casbox = () => {
   }, [messages]);
 
   const [loading, setLoading] = useState(true);
+  const [calendarDateKey, setCalendarDateKey] = useState(() => getMessageDateKey(new Date()));
+
+  useEffect(() => {
+    let timerId = null;
+
+    const syncCalendarDate = () => {
+      const nextKey = getMessageDateKey(new Date());
+      setCalendarDateKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+
+    const scheduleMidnightUpdate = () => {
+      if (timerId) clearTimeout(timerId);
+      const delay = getMsUntilNextLocalMidnight(new Date());
+      timerId = setTimeout(() => {
+        syncCalendarDate();
+        scheduleMidnightUpdate();
+      }, delay);
+    };
+
+    scheduleMidnightUpdate();
+
+    const handleWakeUp = () => {
+      syncCalendarDate();
+      scheduleMidnightUpdate();
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleWakeUp();
+      }
+    };
+
+    window.addEventListener('focus', handleWakeUp);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (timerId) clearTimeout(timerId);
+      window.removeEventListener('focus', handleWakeUp);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
 
   const [selectedMessage, setSelectedMessage] = useState(null);
   const [selectedSentDetail, setSelectedSentDetail] = useState(null);
+
+  useEffect(() => {
+    const nextKey = getMessageDateKey(new Date());
+    setCalendarDateKey((prev) => (prev === nextKey ? prev : nextKey));
+  }, [selectedMessage]);
+
+  const separatorReferenceDate = useMemo(() => new Date(), [calendarDateKey]);
 
   const [activeTab, setActiveTab] = useState('messages');
   const activeTabRef = React.useRef(activeTab);
@@ -8454,7 +8430,7 @@ const Casbox = () => {
                     {showDateSeparator && (
                       <div className="flex justify-center w-full select-none py-1.5">
                         <div className="px-4 py-1 rounded-full text-xs font-medium text-gray-500 dark:text-gray-400 bg-gray-100/80 dark:bg-gray-800/80 shadow-2xs border border-gray-200/40 dark:border-gray-700/40">
-                          {formatChatDateSeparator(msg.timestamp)}
+                          {formatChatDateSeparator(msg.timestamp, separatorReferenceDate)}
                         </div>
                       </div>
                     )}
