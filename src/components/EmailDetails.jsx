@@ -514,6 +514,7 @@ const EmailDetails = ({
   const [isRespondingReceipt, setIsRespondingReceipt] = useState(false);
   const [receiptDismissed, setReceiptDismissed] = useState(false);
   const [localReceiptStatus, setLocalReceiptStatus] = useState(null);
+  const [liveReceiptData, setLiveReceiptData] = useState(null);
   const [showDeclineModal, setShowDeclineModal] = useState(false);
   const dismissedReceiptUidsRef = useRef(new Set());
 
@@ -521,10 +522,47 @@ const EmailDetails = ({
   const isReceiptDismissed = receiptDismissed || (Boolean(currentEmailKey) && dismissedReceiptUidsRef.current.has(currentEmailKey));
 
   useEffect(() => {
+    dismissedReceiptUidsRef.current.clear();
+  }, [user?.email]);
+
+  useEffect(() => {
     setReceiptDismissed(false);
     setLocalReceiptStatus(null);
+    setLiveReceiptData(null);
     setShowDeclineModal(false);
-  }, [email?.uid, email?.messageId]);
+  }, [email?.uid, email?.messageId, user?.email]);
+
+  // Fetch latest live Read Receipt record from backend when sender opens a Sent email
+  useEffect(() => {
+    if (!isBusinessUser || !isSentMail || !email?.readReceiptRequested) {
+      return;
+    }
+    const rId = email?.readReceiptId;
+    const msgId = email?.messageId;
+    if (!rId && !msgId) {
+      return;
+    }
+
+    let cancelled = false;
+    readReceiptAPI.queryStatus({
+      ...(rId ? { receiptId: rId } : {}),
+      ...(msgId ? { messageId: msgId } : {}),
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const record = res?.data?.data;
+        if (record && typeof record === 'object') {
+          setLiveReceiptData(record);
+        }
+      })
+      .catch(() => {
+        // Keep existing DTO metadata on transient error
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isBusinessUser, isSentMail, email?.readReceiptRequested, email?.readReceiptId, email?.messageId, user?.email]);
 
   const handleAcceptReadReceipt = async (e) => {
     if (e) {
@@ -2383,17 +2421,49 @@ const EmailDetails = ({
               )}
 
               {/* Read Receipt Status Indicator for Business Senders */}
-              {isBusinessUser && isSentMail && email?.readReceiptRequested && (
-                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-gray-50/90 dark:bg-neutral-800/50 border border-gray-200/90 dark:border-neutral-700/60 flex items-center justify-between gap-3 text-xs shadow-xs">
-                  <div className="flex items-center gap-2 flex-wrap">
+              {isBusinessUser && isSentMail && email?.readReceiptRequested && (() => {
+                const status = (localReceiptStatus || liveReceiptData?.status || email?.readReceiptStatus || 'PENDING').toUpperCase();
+                const acceptedList =
+                  (Array.isArray(liveReceiptData?.acceptedRecipients) && liveReceiptData.acceptedRecipients.length > 0)
+                    ? liveReceiptData.acceptedRecipients
+                    : (Array.isArray(email?.readReceiptAcceptedRecipients) ? email.readReceiptAcceptedRecipients : []);
+
+                const formatRecipientLabel = (r) => {
+                  const rEmail = r?.email ? String(r.email).trim() : '';
+                  const rName = r?.name ? String(r.name).trim() : '';
+                  if (rName && rEmail && rName.toLowerCase() !== rEmail.toLowerCase()) {
+                    return `${rName} (${rEmail})`;
+                  }
+                  return rName || rEmail;
+                };
+
+                const readByLabel = status === 'READ'
+                  ? (acceptedList.length > 0
+                      ? acceptedList.map(formatRecipientLabel).filter(Boolean).join(', ')
+                      : (liveReceiptData?.recipientEmail || email?.readReceiptRecipient || ''))
+                  : '';
+
+                const acceptedTooltip = acceptedList.length > 1
+                  ? acceptedList.map((r) => `${formatRecipientLabel(r)}${r?.respondedAt ? ` — ${formatDate(r.respondedAt)}` : ''}`).join('\n')
+                  : undefined;
+
+                const respondedAtVal = status !== 'PENDING'
+                  ? (liveReceiptData?.respondedAt || email?.readReceiptRespondedAt)
+                  : null;
+
+                return (
+                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-gray-50/90 dark:bg-neutral-800/50 border border-gray-200/90 dark:border-neutral-700/60 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs">
+                  <div className="flex items-center gap-2 flex-wrap min-w-0">
                     <span className="font-semibold text-gray-600 dark:text-gray-400">Read Receipt:</span>
                     {(() => {
-                      const status = (localReceiptStatus || email?.readReceiptStatus || 'PENDING').toUpperCase();
                       if (status === 'READ') {
                         return (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300 border border-green-200 dark:border-green-800">
-                            <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse" />
-                            <span>Read{email?.readReceiptRecipient ? ` by ${email.readReceiptRecipient}` : ''}</span>
+                          <span
+                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300 border border-green-200 dark:border-green-800 max-w-full"
+                            title={acceptedTooltip}
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse shrink-0" />
+                            <span className="break-words">Read{readByLabel ? ` by ${readByLabel}` : ''}</span>
                           </span>
                         );
                       } else if (status === 'DECLINED') {
@@ -2424,13 +2494,14 @@ const EmailDetails = ({
                       }
                     })()}
                   </div>
-                  {email?.readReceiptRespondedAt && (
+                  {respondedAtVal && (
                     <span className="text-gray-400 dark:text-gray-500 text-[11px] font-medium shrink-0">
-                      {formatDate(email.readReceiptRespondedAt)}
+                      {formatDate(respondedAtVal)}
                     </span>
                   )}
                 </div>
-              )}
+                );
+              })()}
 
               {/* SENDER INFO (EMAIL HEADER - GMAIL/PEPSICO STYLE) */}
               <div className="email-detail-sender-container pb-3 mb-5 border-b border-gray-100 dark:border-neutral-800">
