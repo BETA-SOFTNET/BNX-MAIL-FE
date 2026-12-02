@@ -9,9 +9,9 @@ import { useMail } from "../context/MailContext";
 import { casboxAPI, api, userAPI, mailAPI, contactAliasAPI, connectionAPI, blockedContactsAPI } from "../services/api";
 import { MdCheck, MdDoneAll, MdStarBorder, MdStar, MdDeleteOutline, MdRefresh, MdSend, MdClose, MdRemoveRedEye, MdFileDownload, MdReply, MdForward, MdAttachFile, MdBlock, MdArrowBack, MdArchive, MdUnarchive, MdAccessTime, MdLabel, MdDelete, MdMoreVert, MdInsertEmoticon, MdChevronRight, MdChevronLeft, MdEdit, MdPersonAdd, MdSearch, MdFilterList, MdContentCopy, MdFilterAlt, MdMail, MdArrowDownward, MdArrowUpward, MdPushPin, MdRestore, MdOutlineEmojiEmotions, MdAdd, MdCheckBox } from "react-icons/md";
 import { SiAdobeacrobatreader } from "react-icons/si";
-import { Pencil } from "lucide-react";
 import toast from "react-hot-toast";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
+import ResponsiveComposeButton from "../components/ResponsiveComposeButton";
 import MessageUndoToast from "../components/MessageUndoToast";
 import logo from "../assets/bnx-remove.png";
 import { decodeDisplayContent } from "../utils/encodingUtils";
@@ -6116,8 +6116,10 @@ const Casbox = () => {
     </div>
   );
 
-  const listComponent = isCombineTab ? (
+  const listComponent = (
     <div className="flex-1 flex flex-col overflow-hidden bg-transparent relative">
+      {isCombineTab ? (
+        <>
       {/* Search Bar & Filter */}
       <div className="px-2.5 sm:px-6 py-2 sm:py-3 border-b border-gray-100 dark:border-gray-800/60 flex items-center bg-transparent shrink-0">
         <div className="relative flex-1 flex items-center bg-gray-100/70 dark:bg-gray-800/60 rounded-xl border border-transparent focus-within:border-blue-500/30 transition-all">
@@ -6194,7 +6196,7 @@ const Casbox = () => {
       </div>
 
       {/* Messages List */}
-      <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 md:pb-0">
+      <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 lg:pb-0">
         {loading && filteredCombineMessages.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20">
             <div className="w-7 h-7 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-3" />
@@ -6367,24 +6369,9 @@ const Casbox = () => {
           })
         )}
       </div>
-
-      {/* Floating Compose Button */}
-      <div className="fixed right-4 bottom-4 z-30 pointer-events-auto md:hidden">
-        <button
-          type="button"
-          onClick={() => openCompose({ mode: 'chat' })}
-          className="flex items-center justify-center gap-2 h-9 sm:h-10 px-3.5 sm:px-4.5 bg-white dark:bg-gray-800 text-[#0b1b54] dark:text-white rounded-full font-bold shadow-[0_2px_8px_rgba(0,0,0,0.08)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.12)] hover:bg-gray-50 dark:hover:bg-gray-700/60 hover:scale-[1.02] active:scale-[0.98] border border-gray-200/80 dark:border-gray-700/60 transition-all cursor-pointer select-none"
-          title="Compose"
-        >
-          <Pencil size={16} className="text-[#195bac] dark:text-blue-400 shrink-0 stroke-[2.2]" />
-          <span className="text-xs sm:text-sm font-bold text-[#0b1b54] dark:text-white leading-none whitespace-nowrap">
-            Compose
-          </span>
-        </button>
-      </div>
-    </div>
-  ) : (
-    <div className="flex-1 flex flex-col overflow-hidden bg-transparent relative">
+        </>
+      ) : (
+        <>
       {/* Search Bar & Filter for Messages */}
       <div className="px-3 sm:px-6 py-2.5 sm:py-3 border-b border-gray-100 dark:border-gray-800/60 flex items-center bg-transparent shrink-0">
         <div className="relative flex-1 flex items-center bg-[#f0f4f9] dark:bg-gray-800/80 md:bg-gray-100/70 rounded-full md:rounded-xl border border-transparent focus-within:border-blue-500/30 transition-all">
@@ -6474,7 +6461,7 @@ const Casbox = () => {
       </div>
 
       {/* Messages List Area */}
-      <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 md:pb-0">
+      <div className="flex-1 overflow-y-auto hidden-scrollbar relative bg-transparent pb-20 lg:pb-0">
         {loading && (activeTab === 'messages' ? filteredIndividualMessages.length === 0 : activeTab === 'archive' ? filteredArchivedMessages.length === 0 : filteredConversationList.length === 0) ? (
           <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20">
             <div className="w-7 h-7 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mb-3" />
@@ -7309,21 +7296,11 @@ const Casbox = () => {
           })
         )}
       </div>
+        </>
+      )}
 
-      {/* Floating Compose Button */}
-      <div className="fixed right-4 bottom-4 z-30 pointer-events-auto md:hidden">
-        <button
-          type="button"
-          onClick={() => openCompose({ mode: 'chat' })}
-          className="flex items-center justify-center gap-2 h-9 sm:h-10 px-3.5 sm:px-4.5 bg-white dark:bg-gray-800 text-[#0b1b54] dark:text-white rounded-full font-bold shadow-[0_2px_8px_rgba(0,0,0,0.08)] hover:shadow-[0_4px_12px_rgba(0,0,0,0.12)] hover:bg-gray-50 dark:hover:bg-gray-700/60 hover:scale-[1.02] active:scale-[0.98] border border-gray-200/80 dark:border-gray-700/60 transition-all cursor-pointer select-none"
-          title="Compose"
-        >
-          <Pencil size={16} className="text-[#195bac] dark:text-blue-400 shrink-0 stroke-[2.2]" />
-          <span className="text-xs sm:text-sm font-bold text-[#0b1b54] dark:text-white leading-none whitespace-nowrap">
-            Compose
-          </span>
-        </button>
-      </div>
+      {/* Floating Compose Button - Tablet & Mobile (< 1024px) */}
+      <ResponsiveComposeButton onClick={() => openCompose({ mode: 'mail' })} />
     </div>
   );
 

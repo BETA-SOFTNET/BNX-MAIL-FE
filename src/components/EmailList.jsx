@@ -2,8 +2,8 @@ import { useTranslation } from "../context/LanguageContext";
 import React, { useState, useEffect } from "react";
 import { useLocation } from "react-router-dom";
 import { MdArchive, MdUnarchive, MdDelete, MdStar, MdStarBorder, MdAccessTime, MdWbSunny, MdNightsStay, MdToday, MdEvent, MdUpdate, MdDateRange, MdKeyboardArrowLeft, MdKeyboardArrowRight, MdAttachFile, MdRestore, MdAlarmOff, MdPushPin } from "react-icons/md";
-import { Pencil } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import ResponsiveComposeButton from "./ResponsiveComposeButton";
 import { useTheme } from "../context/ThemeContext";
 import { useMail } from "../context/MailContext";
 import { getEmailPreviewSnippet } from "../utils/htmlUtils";
@@ -702,19 +702,10 @@ const EmailList = ({
       </div>
 
       {/* Floating Compose Button - Tablet & Mobile (< 1024px) */}
-      <div className={`absolute right-4 sm:right-6 ${effectiveTotal > 0 ? 'bottom-[68px]' : 'bottom-4'} lg:hidden z-30 pointer-events-auto`}>
-        <button
-          type="button"
-          onClick={() => openCompose({ mode: 'mail' })}
-          className="flex items-center justify-center gap-2 h-10 px-4 sm:px-5 bg-white text-gray-900 rounded-full font-semibold shadow-lg hover:shadow-xl hover:scale-[1.02] active:scale-[0.98] border border-gray-100/90 dark:border-gray-700/60 transition-all cursor-pointer select-none"
-          title={t('navbar.compose', t('common.compose', 'Compose'))}
-        >
-          <Pencil size={16} className="text-[#195bac] shrink-0" />
-          <span className="text-xs sm:text-sm font-semibold text-gray-900 leading-none whitespace-nowrap">
-            {t('navbar.compose', t('common.compose', 'Compose'))}
-          </span>
-        </button>
-      </div>
+      <ResponsiveComposeButton
+        onClick={() => openCompose({ mode: 'mail' })}
+        bottomClass={effectiveTotal > 0 ? 'bottom-[68px]' : 'bottom-4'}
+      />
 
       {/* Pagination Controls */}
       {paginationControls}
