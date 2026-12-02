@@ -426,6 +426,43 @@ const ComposeWindow = ({
   const signatureInjectedRef = useRef(false);
   const quillRef = useRef(null);
   const focusedFieldRef = useRef(null);
+  const scrollContainerRef = useRef(null);
+  const subjectInputRef = useRef(null);
+
+  const ensureElementVisible = useCallback((targetEl) => {
+    const container = scrollContainerRef.current;
+    if (!container || !targetEl || typeof targetEl.getBoundingClientRect !== "function") return;
+    const cRect = container.getBoundingClientRect();
+    const eRect = targetEl.getBoundingClientRect();
+    const margin = 10;
+    if (eRect.bottom > cRect.bottom - margin) {
+      container.scrollTop += eRect.bottom - (cRect.bottom - margin);
+    } else if (eRect.top < cRect.top + margin) {
+      container.scrollTop -= (cRect.top + margin) - eRect.top;
+    }
+  }, []);
+
+  const keepEditorCaretVisible = useCallback(() => {
+    const container = scrollContainerRef.current;
+    const editor = quillRef.current?.getEditor?.();
+    if (!container || !editor || !editor.root) return;
+    try {
+      const range = editor.getSelection();
+      if (!range) return;
+      const bounds = editor.getBounds(range.index);
+      if (!bounds) return;
+      const editorRect = editor.root.getBoundingClientRect();
+      const cRect = container.getBoundingClientRect();
+      const caretTop = editorRect.top + bounds.top;
+      const caretBottom = editorRect.top + bounds.bottom;
+      const margin = 12;
+      if (caretBottom > cRect.bottom - margin) {
+        container.scrollTop += caretBottom - (cRect.bottom - margin);
+      } else if (caretTop < cRect.top + margin) {
+        container.scrollTop -= (cRect.top + margin) - caretTop;
+      }
+    } catch (e) { }
+  }, []);
 
   // Recipient autocomplete & chips state for To, Cc, Bcc
   const [contacts, setContacts] = useState(() => getStoredContacts(user?.email));
@@ -524,6 +561,7 @@ const ComposeWindow = ({
     const ref = getRefForField(field);
     if (ref.current) {
       ref.current.focus();
+      requestAnimationFrame(() => ensureElementVisible(ref.current));
     }
   };
 
@@ -559,17 +597,26 @@ const ComposeWindow = ({
       setToInputValue("");
       setShowToSuggestions(false);
       setToSuggestions([]);
-      if (toInputRef.current) toInputRef.current.focus();
+      if (toInputRef.current) {
+        toInputRef.current.focus();
+        requestAnimationFrame(() => ensureElementVisible(toInputRef.current));
+      }
     } else if (field === 'cc') {
       setCcInputValue("");
       setShowCcSuggestions(false);
       setCcSuggestions([]);
-      if (ccInputRef.current) ccInputRef.current.focus();
+      if (ccInputRef.current) {
+        ccInputRef.current.focus();
+        requestAnimationFrame(() => ensureElementVisible(ccInputRef.current));
+      }
     } else if (field === 'bcc') {
       setBccInputValue("");
       setShowBccSuggestions(false);
       setBccSuggestions([]);
-      if (bccInputRef.current) bccInputRef.current.focus();
+      if (bccInputRef.current) {
+        bccInputRef.current.focus();
+        requestAnimationFrame(() => ensureElementVisible(bccInputRef.current));
+      }
     }
   };
 
@@ -688,6 +735,7 @@ const ComposeWindow = ({
 
     setInputVal(val);
     triggerSuggestionsSearch(field, val);
+    requestAnimationFrame(() => ensureElementVisible(getRefForField(field).current));
   };
 
   const handleToInputChange = (e) => {
@@ -700,6 +748,7 @@ const ComposeWindow = ({
     if (inputVal.trim().length > 0) {
       triggerSuggestionsSearch(field, inputVal);
     }
+    requestAnimationFrame(() => ensureElementVisible(getRefForField(field).current));
   };
 
   const handleToInputFocus = () => {
@@ -1498,6 +1547,9 @@ const ComposeWindow = ({
       [name]: value,
     }));
     setError("");
+    if (e?.target) {
+      requestAnimationFrame(() => ensureElementVisible(e.target));
+    }
   };
 
   const handleBodyChange = useCallback((content) => {
@@ -1505,7 +1557,8 @@ const ComposeWindow = ({
       if (prev.body === content) return prev;
       return { ...prev, body: content };
     });
-  }, []);
+    requestAnimationFrame(() => keepEditorCaretVisible());
+  }, [keepEditorCaretVisible]);
 
   /* ---------------- ATTACHMENT UPLOAD HANDLER ---------------- */
   const handleFileChange = async (e) => {
@@ -2771,6 +2824,54 @@ const ComposeWindow = ({
           .compose-quill .ql-editor span:not([style*="color"]) {
             color: inherit;
           }
+          /* Unified scrollable Compose body: To/Cc/Bcc/Subject + body scroll cleanly in one area */
+          .floating-compose-scroll-area {
+            overflow-y: auto;
+            overflow-x: hidden;
+            overscroll-behavior-y: contain;
+          }
+          .floating-compose-scroll-area .compose-quill {
+            display: flex !important;
+            flex-direction: column !important;
+            flex: 1 0 auto !important;
+            min-height: 140px !important;
+            height: auto !important;
+            overflow: visible !important;
+          }
+          .floating-compose-scroll-area .compose-quill .quill {
+            display: flex !important;
+            flex-direction: column !important;
+            flex: 1 0 auto !important;
+            min-height: 140px !important;
+            height: auto !important;
+            overflow: visible !important;
+          }
+          .floating-compose-scroll-area .compose-quill .ql-container.ql-snow,
+          .floating-compose-scroll-area .compose-quill .ql-container {
+            display: flex !important;
+            flex-direction: column !important;
+            flex: 1 0 auto !important;
+            min-height: 140px !important;
+            height: auto !important;
+            overflow: visible !important;
+            position: relative !important;
+            border: none !important;
+          }
+          .floating-compose-scroll-area .compose-quill .ql-editor,
+          .floating-compose-scroll-area .reply-composer-style .ql-editor {
+            flex: 1 0 auto !important;
+            min-height: 140px !important;
+            height: auto !important;
+            overflow-y: visible !important;
+            overflow-x: hidden !important;
+            word-break: break-word;
+            overflow-wrap: anywhere;
+            max-width: 100%;
+          }
+          .floating-compose-scroll-area .compose-quill .ql-editor img {
+            max-width: 100% !important;
+            height: auto !important;
+          }
         `}</style>
 
         {/* HEADER / DRAG HANDLE */}
@@ -2906,9 +3007,14 @@ const ComposeWindow = ({
         {/* BODY CONTENT (HIDDEN WHEN MINIMIZED, PRESERVES ALL INPUT STATE & REFS) */}
         <form
           onSubmit={handleSend}
-          className={`flex-1 flex flex-col ${isReply ? 'p-0 pt-0.5' : 'p-4'} overflow-hidden min-h-0 bg-transparent ${isComposeMinimized ? '!hidden' : ''}`}
+          className={`flex-1 flex flex-col overflow-hidden min-h-0 bg-transparent ${isComposeMinimized ? '!hidden' : ''}`}
           style={{ display: isComposeMinimized ? 'none' : 'flex' }}
         >
+          {/* SCROLLABLE COMPOSE CONTENT AREA: To, Cc, Bcc, Subject, Quoted Message, and Body */}
+          <div
+            ref={scrollContainerRef}
+            className={`floating-compose-scroll-area flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden ${isReply ? 'px-0 pt-0.5' : 'px-4 pt-4 pb-2'}`}
+          >
           {/* ALERTS */}
           {error && (
             <div className={`p-2 rounded bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 border border-red-100 dark:border-red-900/30 text-xs font-medium shrink-0 ${isReply ? 'mx-5 mb-2' : 'mb-3'}`}>
@@ -3101,7 +3207,7 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[120px]">
+                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
                       <input
                         ref={toInputRef}
                         type="text"
@@ -3165,7 +3271,7 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[120px]">
+                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
                       <input
                         ref={toInputRef}
                         type="text"
@@ -3226,7 +3332,7 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[120px]">
+                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
                       <input
                         ref={ccInputRef}
                         type="text"
@@ -3285,7 +3391,7 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[120px]">
+                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
                       <input
                         ref={bccInputRef}
                         type="text"
@@ -3318,21 +3424,25 @@ const ComposeWindow = ({
               )}
 
               {/* SUBJECT */}
-              <div className="flex items-center gap-2 border-b py-1.5 shrink-0" style={{ borderColor: theme.border }}>
-                <span className="text-xs font-semibold w-10 text-gray-500">{t('compose.subject', 'Subject')}:</span>
+              <div className="flex items-center gap-2 border-b py-1.5 shrink-0 min-w-0" style={{ borderColor: theme.border }}>
+                <span className="text-xs font-semibold w-10 text-gray-500 shrink-0">{t('compose.subject', 'Subject')}:</span>
                 <input
+                  ref={subjectInputRef}
                   type="text"
                   name="subject"
                   value={formData.subject || ""}
                   onChange={handleChange}
-                  onFocus={() => { focusedFieldRef.current = 'subject'; }}
+                  onFocus={(e) => {
+                    focusedFieldRef.current = 'subject';
+                    requestAnimationFrame(() => ensureElementVisible(e.target));
+                  }}
                   onBlur={() => { if (focusedFieldRef.current === 'subject') focusedFieldRef.current = null; }}
                   onKeyDown={(e) => {
                     e.stopPropagation();
                     handleStandardInputAutoCorrect(e, autoCorrect);
                     if (e.key === 'Enter') e.preventDefault();
                   }}
-                  className="flex-1 bg-transparent text-sm outline-none border-none"
+                  className="flex-1 min-w-0 bg-transparent text-sm outline-none border-none"
                   style={{ color: theme.text }}
                   placeholder={t('compose.subject_placeholder', 'Enter subject...')}
                   spellCheck={spellingCheck ? "true" : "false"}
@@ -3357,27 +3467,8 @@ const ComposeWindow = ({
             <div className="border-b border-gray-100 dark:border-neutral-800 mx-5 my-1 shrink-0"></div>
           )}
 
-          {/* BODY - TOOLBAR REMAINS STATIONARY AT TOP, ONLY EDITOR SCROLLS */}
-          <div className={`flex-1 min-h-0 flex flex-col w-full compose-quill overflow-visible ${isReply ? 'reply-composer-style px-5' : 'mt-2 rounded-md'}`}>
-            {!isReply && (
-              <div
-                id={`compose-quill-toolbar-${windowId}`}
-                onMouseDown={(e) => e.preventDefault()}
-                className="compose-quill-toolbar flex items-center flex-nowrap gap-2 px-3 py-1.5 border-b border-gray-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 shrink-0 relative z-30 max-w-full overflow-x-auto scrollbar-none select-none"
-              >
-                <FontSizeDropdown quillRef={quillRef} direction="down" />
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-bold font-bold hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Bold">B</button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-italic italic hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Italic">I</button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-underline underline hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Underline">U</button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-strike line-through hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Strikethrough">S</button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-blockquote hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Quote">”</button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-list hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="bullet" title="Bulleted List"></button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-list hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="ordered" title="Numbered List"></button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-indent hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="-1" title="Decrease Indent"></button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-indent hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="+1" title="Increase Indent"></button>
-                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-link hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Insert Link"></button>
-              </div>
-            )}
+          {/* BODY - SCROLLS WITH HEADER FIELDS IN UNIFIED AREA; TOOLBAR REMAINS FIXED AT BOTTOM */}
+          <div className={`flex flex-col w-full min-w-0 compose-quill ${isReply ? 'reply-composer-style px-5' : 'mt-2 rounded-md'}`}>
             <ReactQuill
               ref={quillRef}
               theme="snow"
@@ -3394,6 +3485,7 @@ const ComposeWindow = ({
                   }
                 }
                 focusedFieldRef.current = 'body';
+                requestAnimationFrame(() => keepEditorCaretVisible());
               }}
               onBlur={() => {
                 if (focusedFieldRef.current === 'body') {
@@ -3401,8 +3493,9 @@ const ComposeWindow = ({
                 }
               }}
               placeholder={isReply ? "Write your reply..." : (composeData?.forward ? "Type your forwarded message here..." : "Type your message here...")}
-              className="flex-1 min-h-0 flex flex-col h-full bg-white text-black"
+              className="flex flex-col w-full bg-white text-black"
             />
+          </div>
           </div>
 
           {/* ATTACHMENT CHIPS RENDERING - ROUNDED PILL DESIGN */}
@@ -3712,7 +3805,26 @@ const ComposeWindow = ({
               </div>
             </div>
           ) : (
-            <div className="flex items-center justify-between border-t pt-2.5 mt-2 shrink-0 relative flex-nowrap min-w-0" style={{ borderColor: theme.border }}>
+            <div className="shrink-0 flex flex-col bg-transparent px-4 pb-3 pt-0.5">
+              {/* FORMATTING TOOLBAR - FIXED AT BOTTOM ABOVE ACTIONS */}
+              <div
+                id={`compose-quill-toolbar-${windowId}`}
+                onMouseDown={(e) => e.preventDefault()}
+                className="compose-quill-toolbar flex items-center flex-nowrap gap-2 px-3 py-1.5 border-t border-gray-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-gray-700 dark:text-gray-300 shrink-0 relative z-30 max-w-full overflow-x-auto scrollbar-none select-none"
+              >
+                <FontSizeDropdown quillRef={quillRef} direction="up" />
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-bold font-bold hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Bold">B</button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-italic italic hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Italic">I</button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-underline underline hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Underline">U</button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-strike line-through hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Strikethrough">S</button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-blockquote hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Quote">”</button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-list hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="bullet" title="Bulleted List"></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-list hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="ordered" title="Numbered List"></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-indent hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="-1" title="Decrease Indent"></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-indent hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" value="+1" title="Increase Indent"></button>
+                <button type="button" onMouseDown={(e) => e.preventDefault()} className="ql-link hover:bg-black/5 dark:hover:bg-white/10 rounded flex items-center justify-center" title="Insert Link"></button>
+              </div>
+            <div className="flex items-center justify-between border-t pt-2.5 shrink-0 relative flex-nowrap min-w-0" style={{ borderColor: theme.border }}>
               <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 flex-nowrap shrink-0">
                 <div className="inline-flex rounded-full shadow-md hover:shadow-lg transition-all shrink-0">
                   <button
@@ -3991,6 +4103,7 @@ const ComposeWindow = ({
                 <MdDeleteOutline size={18} />
                 {isComposeMaximized && <span>{t('compose.discard', 'Discard')}</span>}
               </button>
+            </div>
             </div>
           )}
         </form>
