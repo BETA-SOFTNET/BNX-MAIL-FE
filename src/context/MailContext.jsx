@@ -662,6 +662,70 @@ export const MailProvider = ({ children }) => {
         setCurrentPage(page);
     }, []);
 
+    const upsertIntoAllMailState = useCallback((incomingItems) => {
+        const items = (Array.isArray(incomingItems) ? incomingItems : [incomingItems]).filter(Boolean);
+        if (items.length === 0) return;
+
+        ['all-mail', 'allmail'].forEach(amKey => {
+            const folderCache = pagesCache.current[amKey];
+            if (folderCache && Array.isArray(folderCache[1])) {
+                const next = deduplicateAllMailEmails([...items, ...folderCache[1]]);
+                sortEmailsByDateDesc(next);
+                folderCache[1] = next;
+                pagesCache.current[`${amKey}_total`] = next.length;
+            }
+        });
+
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        if (curLower === 'all-mail' || curLower === 'allmail') {
+            const base = Array.isArray(emailsRef.current) ? emailsRef.current : [];
+            const nextActive = deduplicateAllMailEmails([...items, ...base]);
+            sortEmailsByDateDesc(nextActive);
+            emailsRef.current = nextActive;
+            setEmails(nextActive);
+            setTotalEmails(nextActive.length);
+        }
+
+        bumpFolderMutationVersion(['all-mail', 'allmail']);
+    }, [bumpFolderMutationVersion]);
+
+    const patchAllMailState = useCallback((matcherFn, updaterOrNull) => {
+        if (typeof matcherFn !== 'function') return;
+
+        const transformList = (list) => {
+            if (!Array.isArray(list)) return list;
+            if (updaterOrNull === null) {
+                return list.filter(m => !matcherFn(m));
+            }
+            return list.map(m => (matcherFn(m) ? updaterOrNull(m) : m)).filter(Boolean);
+        };
+
+        ['all-mail', 'allmail'].forEach(amKey => {
+            const folderCache = pagesCache.current[amKey];
+            if (folderCache && typeof folderCache === 'object') {
+                Object.keys(folderCache).forEach(pKey => {
+                    if (Array.isArray(folderCache[pKey])) {
+                        folderCache[pKey] = transformList(folderCache[pKey]);
+                        if (String(pKey) === '1') {
+                            pagesCache.current[`${amKey}_total`] = folderCache[pKey].length;
+                        }
+                    }
+                });
+            }
+        });
+
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        if (curLower === 'all-mail' || curLower === 'allmail') {
+            const base = Array.isArray(emailsRef.current) ? emailsRef.current : [];
+            const nextActive = transformList(base);
+            emailsRef.current = nextActive;
+            setEmails(nextActive);
+            setTotalEmails(nextActive.length);
+        }
+
+        bumpFolderMutationVersion(['all-mail', 'allmail']);
+    }, [bumpFolderMutationVersion]);
+
     const [starredIds, setStarredIds] = useState(() => getStoredStarredIds(user?.email));
     const starredIdsRef = useRef(starredIds);
 
@@ -1298,35 +1362,90 @@ export const MailProvider = ({ children }) => {
     }, [user, limit, fetchAllPages]);
 
     const fetchAllMailEmails = useCallback(async (targetPage = 1, pageLimit = limit) => {
+        const startedGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
         let mergedEmails = [];
 
-        // Prefer dedicated backend /api/mail/all-mail endpoint paginated across all retained mail,
-        // falling back to fetching all pages per folder if /all-mail is unavailable.
-        let usedBackendAllMail = false;
-        try {
-            const backendAll = await fetchAllPages((p, l) => mailAPI.getAllMail(p, l), 200);
-            if (backendAll.success) {
-                usedBackendAllMail = true;
-                mergedEmails.push(...backendAll.emails.map(e => {
-                    const folderLower = (e.folderName || 'INBOX').toLowerCase();
-                    const isDraft = folderLower.includes('draft') || e.isDraft === true || e.draft === true;
-                    const isSent = folderLower.includes('sent');
-                    const isSnoozed = folderLower.includes('snooz');
-                    return {
-                        ...e,
-                        folderName: e.folderName || 'INBOX',
-                        isDraft: isDraft,
-                        draft: isDraft,
-                        isSent: isSent,
-                        isSnoozed: isSnoozed
-                    };
-                }));
-            }
-        } catch (err) {
-            console.warn('[AllMail] /api/mail/all-mail unavailable, falling back to per-folder full pagination:', err?.message || err);
+        // Fetch retained core folders (/all-mail covers Inbox, Sent, Drafts, Archive, Snoozed)
+        // AND always fetch Spam, Starred, Important, Scheduled, and Custom Labels across all pages in parallel
+        const allMailPromise = fetchAllPages((p, l) => mailAPI.getAllMail(p, l), 200)
+            .catch(err => {
+                console.warn('[AllMail] /api/mail/all-mail unavailable, falling back to per-folder full pagination:', err?.message || err);
+                return { success: false, emails: [] };
+            });
+
+        const spamPromise = fetchAllPages((p, l) => mailAPI.getSpam(p, l), 200)
+            .catch(err => {
+                console.warn('[AllMail] Failed to fetch Spam emails:', err?.message || err);
+                return { success: false, emails: [] };
+            });
+
+        const starredPromise = fetchAllPages((p, l) => mailAPI.getStarred(p, l), 200)
+            .catch(err => {
+                console.warn('[AllMail] Failed to fetch Starred emails:', err?.message || err);
+                return { success: false, emails: [] };
+            });
+
+        const importantPromise = fetchAllPages((p, l) => mailAPI.getImportant(p, l), 200)
+            .catch(err => {
+                console.warn('[AllMail] Failed to fetch Important emails:', err?.message || err);
+                return { success: false, emails: [] };
+            });
+
+        const scheduledPromise = mailAPI.getScheduled()
+            .catch(err => {
+                console.warn('[AllMail] Failed to fetch Scheduled emails:', err?.message || err);
+                return null;
+            });
+
+        const labelsListPromise = (Array.isArray(labels) && labels.length > 0)
+            ? Promise.resolve(labels)
+            : mailAPI.getLabels()
+                .then(r => (r?.data?.success ? (r.data.data || []) : []))
+                .catch(err => {
+                    console.warn('[AllMail] Failed to fetch custom labels list:', err?.message || err);
+                    return [];
+                });
+
+        const [
+            backendAll,
+            spamRes,
+            starredRes,
+            importantRes,
+            scheduledRes,
+            resolvedLabels
+        ] = await Promise.all([
+            allMailPromise,
+            spamPromise,
+            starredPromise,
+            importantPromise,
+            scheduledPromise,
+            labelsListPromise
+        ]);
+
+        if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+            return { data: { success: false, data: { emails: [], totalCount: 0, unreadCount: 0 } } };
         }
 
-        if (!usedBackendAllMail) {
+        if (backendAll.success) {
+            mergedEmails.push(...backendAll.emails.map(e => {
+                const folderLower = (e.folderName || 'INBOX').toLowerCase();
+                const isDraft = folderLower.includes('draft') || e.isDraft === true || e.draft === true;
+                const isSent = folderLower.includes('sent');
+                const isSnoozed = folderLower.includes('snooz');
+                const isSpamItem = folderLower === 'spam' || e.isSpam === true || e.spam === true;
+                return {
+                    ...e,
+                    folderName: isDraft ? 'Drafts' : (e.folderName || 'INBOX'),
+                    isDraft,
+                    draft: isDraft,
+                    isSent,
+                    isSnoozed,
+                    isSpam: isSpamItem,
+                    spam: isSpamItem
+                };
+            }));
+        } else {
             const [inboxRes, sentRes, draftRes, archiveRes, snoozedRes] = await Promise.all([
                 fetchAllPages((p, l) => mailAPI.getInbox(p, l), 200).catch(() => ({ success: false, emails: [] })),
                 fetchAllPages((p, l) => mailAPI.getSent(p, l), 200).catch(() => ({ success: false, emails: [] })),
@@ -1335,15 +1454,12 @@ export const MailProvider = ({ children }) => {
                 fetchAllPages((p, l) => mailAPI.getSnoozed(p, l), 200).catch(() => ({ success: false, emails: [] }))
             ]);
 
-            // 1. Inbox
             if (inboxRes.success) {
                 mergedEmails.push(...inboxRes.emails.map(e => ({
                     ...e,
                     folderName: e.folderName || 'INBOX'
                 })));
             }
-
-            // 2. Sent
             if (sentRes.success) {
                 mergedEmails.push(...sentRes.emails.map(e => ({
                     ...e,
@@ -1351,59 +1467,165 @@ export const MailProvider = ({ children }) => {
                     isSent: true
                 })));
             }
-
-            // 3. Drafts
-            let starOverrides = {};
-            try {
-                const key = getUserKey('bnx_draft_star_overrides', user?.email);
-                const stored = localStorage.getItem(key);
-                if (stored) starOverrides = JSON.parse(stored);
-            } catch (e) { }
-
-            const allDraftsMap = new Map();
-            const registerDraft = (d) => {
-                if (!d) return;
-                const uidStr = String(d.uid ?? d.id ?? '');
-                if (!uidStr || (sentDraftUidsRef.current && sentDraftUidsRef.current.has(uidStr))) return;
-                allDraftsMap.set(uidStr, {
+            if (draftRes.success) {
+                mergedEmails.push(...draftRes.emails.map(d => ({
                     ...d,
                     folderName: d.folderName || 'Drafts',
                     isDraft: true,
-                    draft: true,
-                    starred: starOverrides[uidStr] !== undefined ? starOverrides[uidStr] : (d.starred ?? d.isStarred ?? false)
-                });
-            };
-            if (draftRes.success) {
-                draftRes.emails.forEach(registerDraft);
+                    draft: true
+                })));
             }
-            ['draft', 'drafts'].forEach(f => {
-                if (pagesCache.current[f]) {
-                    Object.values(pagesCache.current[f]).forEach(pageList => {
-                        if (Array.isArray(pageList)) pageList.forEach(registerDraft);
-                    });
-                }
-            });
-            allDraftsMap.forEach(d => mergedEmails.push(d));
-
-            // 4. Archive
             if (archiveRes.success) {
                 mergedEmails.push(...archiveRes.emails.map(e => ({
                     ...e,
                     folderName: e.folderName || 'Archive'
                 })));
             }
-
-            // 5. Snoozed
             if (snoozedRes.success) {
                 const syncedSnoozed = syncSnoozedList(snoozedRes.emails, user?.email, { includeLocalAdditions: true });
                 mergedEmails.push(...syncedSnoozed.map(e => ({
                     ...e,
-                    folderName: e.folderName || 'Snoozed'
+                    folderName: e.folderName || 'Snoozed',
+                    isSnoozed: true
                 })));
             }
         }
 
-        // Apply client draft overrides and active snoozed records cleanly
+        // Include locally tracked Snoozed & Draft entries when API omitted them
+        const localSnoozed = syncSnoozedList([], user?.email, { includeLocalAdditions: true });
+        if (localSnoozed.length > 0) {
+            mergedEmails.push(...localSnoozed.map(e => ({
+                ...e,
+                folderName: e.folderName || 'Snoozed',
+                isSnoozed: true
+            })));
+        }
+        ['draft', 'drafts'].forEach(f => {
+            if (pagesCache.current[f]) {
+                Object.values(pagesCache.current[f]).forEach(pageList => {
+                    if (Array.isArray(pageList)) {
+                        pageList.forEach(d => {
+                            if (d) {
+                                mergedEmails.push({
+                                    ...d,
+                                    folderName: d.folderName || 'Drafts',
+                                    isDraft: true,
+                                    draft: true
+                                });
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        // Spam emails MUST be included in All Mail
+        if (spamRes.success && Array.isArray(spamRes.emails)) {
+            mergedEmails.push(...spamRes.emails.map(e => ({
+                ...e,
+                folderName: e.folderName || 'Spam',
+                isSpam: true,
+                spam: true
+            })));
+        }
+
+        // Starred emails (server + local starred drafts)
+        if (starredRes.success && Array.isArray(starredRes.emails)) {
+            mergedEmails.push(...starredRes.emails.map(e => {
+                const isDraft = e.isDraft === true || e.draft === true || e.folderName?.toLowerCase()?.includes('draft');
+                return {
+                    ...e,
+                    folderName: isDraft ? 'Drafts' : (e.folderName || 'INBOX'),
+                    isDraft,
+                    draft: isDraft,
+                    starred: true,
+                    isStarred: true
+                };
+            }));
+        }
+        const storedStarredMap = getStoredStarredEmailsMap(user?.email);
+        storedStarredMap.forEach((email) => {
+            if (!email) return;
+            const fLower = (email.folderName || '').toLowerCase();
+            if (fLower === 'trash' || fLower === 'deleted' || email.isTrash || email.deleted) return;
+            const uidStr = String(email.uid ?? email.id ?? '');
+            const isDraft = email.isDraft === true || email.draft === true || fLower.includes('draft');
+            const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
+            if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
+                mergedEmails.push({
+                    ...email,
+                    folderName: isDraft ? 'Drafts' : (email.folderName || 'INBOX'),
+                    isDraft,
+                    draft: isDraft,
+                    starred: true,
+                    isStarred: true
+                });
+            }
+        });
+
+        // Important emails
+        if (importantRes.success && Array.isArray(importantRes.emails)) {
+            mergedEmails.push(...importantRes.emails.map(e => ({
+                ...e,
+                folderName: e.folderName || 'INBOX',
+                important: true,
+                isImportant: true
+            })));
+        }
+
+        // Scheduled emails
+        if (scheduledRes?.data?.success) {
+            const schedData = scheduledRes.data.data || {};
+            const schedList = Array.isArray(schedData) ? schedData : (schedData.emails || []);
+            const validScheduled = schedList.filter(isEmailValidScheduled);
+            mergedEmails.push(...validScheduled.map(e => ({
+                ...e,
+                folderName: e.folderName || 'scheduled',
+                date: e.date || e.receivedDate || e.scheduledAt
+            })));
+        }
+
+        // Custom Labels across all pages (batched to avoid request flooding)
+        if (Array.isArray(resolvedLabels) && resolvedLabels.length > 0) {
+            const LABEL_BATCH_SIZE = 4;
+            for (let i = 0; i < resolvedLabels.length; i += LABEL_BATCH_SIZE) {
+                const slice = resolvedLabels.slice(i, i + LABEL_BATCH_SIZE);
+                const labelResults = await Promise.all(
+                    slice.map(async (lbl) => {
+                        if (!lbl?.id) return [];
+                        try {
+                            const lblRes = await fetchAllPages(
+                                (p, l) => api.get(`${API_ENDPOINTS.MAIL.LABELS}/${lbl.id}?page=${p}&limit=${l}`),
+                                200
+                            );
+                            if (!lblRes.success) return [];
+                            return lblRes.emails.map(m => {
+                                const existingLbls = Array.isArray(m.labels) ? [...m.labels] : [];
+                                const hasTarget = existingLbls.some(
+                                    x => matchesLabelIdentity(x, lbl) || String(x?.id ?? x) === String(lbl.id)
+                                );
+                                if (!hasTarget) existingLbls.push(lbl);
+                                return {
+                                    ...m,
+                                    folderName: m.folderName || 'INBOX',
+                                    labels: existingLbls
+                                };
+                            });
+                        } catch (err) {
+                            console.warn(`[AllMail] Failed to fetch custom label ${lbl.id}:`, err?.message || err);
+                            return [];
+                        }
+                    })
+                );
+                mergedEmails.push(...labelResults.flat());
+            }
+        }
+
+        if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+            return { data: { success: false, data: { emails: [], totalCount: 0, unreadCount: 0 } } };
+        }
+
+        // Apply client draft overrides and exclude already-sent drafts cleanly
         let starOverrides = {};
         try {
             const key = getUserKey('bnx_draft_star_overrides', user?.email);
@@ -1422,29 +1644,32 @@ export const MailProvider = ({ children }) => {
             return item;
         }).filter(Boolean);
 
-        // 6. Filter out trash and spam from All Mail
+        // Exclude ONLY Trash / Deleted emails; Spam emails MUST remain included
         mergedEmails = mergedEmails.filter(e => {
-            const isTrash = e.folderName?.toLowerCase() === 'trash' || e.folderName?.toLowerCase() === 'deleted' || e.isTrash === true || e.isDeleted === true || e.deleted === true;
-            const isSpam = e.folderName?.toLowerCase() === 'spam' || e.isSpam === true || e.spam === true;
-            return !isTrash && !isSpam;
+            const fLower = (e.folderName || '').toLowerCase();
+            const isTrash = fLower === 'trash' || fLower === 'deleted' || e.isTrash === true || e.isDeleted === true || e.deleted === true;
+            return !isTrash;
         });
 
-        // 7. Deduplicate All Mail:
-        const uniqueEmails = deduplicateAllMailEmails(mergedEmails).map(email => {
+        // Deduplicate All Mail while preserving metadata, flags, labels, and timestamps
+        const uniqueEmails = attachStoredSystemLabels(deduplicateAllMailEmails(mergedEmails)).map(email => {
             const uidStr = String(email.uid ?? email.id ?? '');
             const folder = (email.folderName || '').toLowerCase();
             const isStarred = isEmailStarred(uidStr, folder, email);
+            const isImportant = isEmailImportant(uidStr, email, folder);
             return {
                 ...email,
                 starred: isStarred,
-                isStarred: isStarred
+                isStarred,
+                important: isImportant,
+                isImportant
             };
         });
 
-        // 8. Sort descending by date
+        // Sort descending by date (newest first)
         uniqueEmails.sort((a, b) => {
-            const dateA = new Date(a.date || a.sentDate || a.receivedDate || a.createdAt || a.updatedAt || 0);
-            const dateB = new Date(b.date || b.sentDate || b.receivedDate || b.createdAt || b.updatedAt || 0);
+            const dateA = new Date(a.date || a.sentDate || a.receivedDate || a.scheduledAt || a.createdAt || a.updatedAt || 0);
+            const dateB = new Date(b.date || b.sentDate || b.receivedDate || b.scheduledAt || b.createdAt || b.updatedAt || 0);
             return dateB - dateA;
         });
 
@@ -1456,11 +1681,11 @@ export const MailProvider = ({ children }) => {
                 data: {
                     emails: uniqueEmails,
                     totalCount: uniqueEmails.length,
-                    unreadCount: unreadCount
+                    unreadCount
                 }
             }
         };
-    }, [limit, user?.email, fetchAllPages, isEmailStarred]);
+    }, [user?.email, labels, fetchAllPages, isEmailStarred, isEmailImportant, attachStoredSystemLabels]);
 
     const normalizeAndFilterFolderEmails = useCallback((folder, data, targetPage) => {
         const folderKey = (folder || '').toLowerCase();
@@ -1472,6 +1697,7 @@ export const MailProvider = ({ children }) => {
             const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
             const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
             const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
+            const isImportant = folderKey === 'important' ? true : isEmailImportant(uidStr, m, f);
             const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
             const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
             const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
@@ -1483,7 +1709,9 @@ export const MailProvider = ({ children }) => {
                 isRead,
                 read: isRead,
                 starred: isStarred,
-                isStarred: isStarred
+                isStarred: isStarred,
+                important: isImportant,
+                isImportant
             };
         });
 
@@ -1753,7 +1981,7 @@ export const MailProvider = ({ children }) => {
         pagesCache.current[`${folderKey}_total`] = calculatedTotal;
 
         return { normalizedEmails, calculatedTotal };
-    }, [user, labels, isEmailStarred, attachStoredSystemLabels, updateSentEmailLabels]);
+    }, [user, labels, isEmailStarred, isEmailImportant, attachStoredSystemLabels, updateSentEmailLabels]);
 
     const fetchEmailsSilently = useCallback(async (folder, page = null) => {
         if (!user || isAuthRoute() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
@@ -2234,6 +2462,11 @@ useEffect(() => {
                     await fetchEmailsSilently('inbox');
                 }
 
+                // Keep cached All Mail synchronized with newly received/moved emails
+                if (cur !== 'all-mail' && cur !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+                    await fetchEmailsSilently('all-mail');
+                }
+
                 // If there are starred scheduled emails that have reached delivery time, fetch sent emails to migrate stars
                 const map = getStoredStarredEmailsMap(user?.email);
                 let hasPastDueScheduled = false;
@@ -2254,6 +2487,8 @@ useEffect(() => {
                 // Check if any snoozed emails have reached wake-up time
                 const dueSnoozed = getDueSnoozedEmails(user?.email);
                 if (dueSnoozed.length > 0) {
+                    const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
+                    const dueMsgIds = new Set(dueSnoozed.map(d => normalizeMessageId(d.messageId)).filter(Boolean));
                     dueSnoozed.forEach(item => {
                         markEmailReturned(user?.email, item.uid || item.messageId);
                         if (notifPrefsRef.current?.snoozedNotifications) {
@@ -2267,9 +2502,12 @@ useEffect(() => {
                     invalidateCache('inbox');
                     invalidateCache('all-inbox');
                     invalidateCache('allinbox');
-                    invalidateCache('all-mail');
-                    invalidateCache('allmail');
                     invalidateCache('unread');
+
+                    patchAllMailState(
+                        m => dueIds.has(String(m.uid ?? m.id)) || (m.messageId && dueMsgIds.has(normalizeMessageId(m.messageId))),
+                        m => ({ ...m, folderName: 'INBOX', isSnoozed: false, snoozedUntil: null, wakeUpAt: null })
+                    );
 
                     // Synchronize sidebar Snoozed count
                     setUnreadCounts(prev => ({
@@ -2278,7 +2516,6 @@ useEffect(() => {
                     }));
 
                     if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
-                        const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
                         setEmails(prev => prev.filter(m => !dueIds.has(String(m.uid))));
                         setTotalEmails(prev => Math.max(0, prev - dueSnoozed.length));
                     } else if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(currentFolderRef.current?.toLowerCase())) {
@@ -2295,7 +2532,20 @@ useEffect(() => {
         const interval = setInterval(syncAllMailStatus, 45000);
 
         return () => clearInterval(interval);
-    }, [user, fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache]);
+    }, [user, fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, patchAllMailState]);
+
+    useEffect(() => {
+        if (!user) return;
+        const handleScheduledChanged = () => {
+            invalidateCache('scheduled');
+            const curLower = currentFolderRef.current?.toLowerCase() || '';
+            if (curLower === 'all-mail' || curLower === 'allmail' || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
+                fetchEmailsSilently('all-mail');
+            }
+        };
+        window.addEventListener('bnx_scheduled_changed', handleScheduledChanged);
+        return () => window.removeEventListener('bnx_scheduled_changed', handleScheduledChanged);
+    }, [user, invalidateCache, fetchEmailsSilently]);
 
     useEffect(() => {
         if (!user) return;
@@ -2303,6 +2553,8 @@ useEffect(() => {
             if (isAuthRoute()) return;
             const dueSnoozed = getDueSnoozedEmails(user?.email);
             if (dueSnoozed.length > 0) {
+                const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
+                const dueMsgIds = new Set(dueSnoozed.map(d => normalizeMessageId(d.messageId)).filter(Boolean));
                 dueSnoozed.forEach(item => {
                     markEmailReturned(user?.email, item.uid || item.messageId);
                     if (notifPrefsRef.current?.snoozedNotifications) {
@@ -2316,9 +2568,12 @@ useEffect(() => {
                 invalidateCache('inbox');
                 invalidateCache('all-inbox');
                 invalidateCache('allinbox');
-                invalidateCache('all-mail');
-                invalidateCache('allmail');
                 invalidateCache('unread');
+
+                patchAllMailState(
+                    m => dueIds.has(String(m.uid ?? m.id)) || (m.messageId && dueMsgIds.has(normalizeMessageId(m.messageId))),
+                    m => ({ ...m, folderName: 'INBOX', isSnoozed: false, snoozedUntil: null, wakeUpAt: null })
+                );
 
                 // Synchronize sidebar Snoozed count
                 setUnreadCounts(prev => ({
@@ -2327,7 +2582,6 @@ useEffect(() => {
                 }));
 
                 if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
-                    const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
                     setEmails(prev => prev.filter(m => !dueIds.has(String(m.uid))));
                     setTotalEmails(prev => Math.max(0, prev - dueSnoozed.length));
                 } else if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(currentFolderRef.current?.toLowerCase())) {
@@ -2899,8 +3153,16 @@ useEffect(() => {
                     next.splice(insertAt, 0, item.email);
                 }
             });
+            emailsRef.current = next;
             return next;
         });
+
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        if (curLower !== 'all-mail' && curLower !== 'allmail') {
+            upsertIntoAllMailState(sortedItems.map(it => it.email));
+        } else {
+            bumpFolderMutationVersion(['all-mail', 'allmail']);
+        }
 
         // Restore unread counts and total count
         let unreadRestored = 0;
@@ -2930,7 +3192,7 @@ useEffect(() => {
         }
 
         setTotalEmails(prev => prev + sortedItems.length);
-    }, []);
+    }, [upsertIntoAllMailState, bumpFolderMutationVersion]);
 
     const handleDismissUndo = useCallback(() => {
         commitPendingDelete();
@@ -2961,42 +3223,48 @@ useEffect(() => {
         }
 
         const targetFolder = folder || currentFolderRef.current || 'inbox';
-        const fKey = targetFolder.toLowerCase();
 
         // Extract and remove emails optimistically, recording original index
         const itemsToTrash = [];
+        const currentList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
 
-        setEmails(prev => {
-            const next = [...prev];
-            targetList.forEach(tItem => {
-                const sUid = String(tItem.uid);
-                const idx = next.findIndex(m => String(m.uid) === sUid || String(m.id) === sUid);
-                if (idx !== -1) {
-                    const removed = next[idx];
-                    itemsToTrash.push({
-                        email: removed,
-                        uid: tItem.uid,
-                        folder: tItem.folder || targetFolder,
-                        fKey: (tItem.folder || targetFolder).toLowerCase(),
-                        index: idx,
-                        wasUnread: removed && !removed.isRead
-                    });
-                    next.splice(idx, 1);
-                } else {
-                    itemsToTrash.push({
-                        email: { uid: tItem.uid },
-                        uid: tItem.uid,
-                        folder: tItem.folder || targetFolder,
-                        fKey: (tItem.folder || targetFolder).toLowerCase(),
-                        index: prev.length,
-                        wasUnread: false
-                    });
-                }
-            });
-            return next;
+        targetList.forEach(tItem => {
+            const sUid = String(tItem.uid);
+            const idx = currentList.findIndex(m => String(m.uid) === sUid || String(m.id) === sUid);
+            if (idx !== -1) {
+                const removed = currentList[idx];
+                itemsToTrash.push({
+                    email: removed,
+                    uid: tItem.uid,
+                    folder: tItem.folder || targetFolder,
+                    fKey: (tItem.folder || targetFolder).toLowerCase(),
+                    index: idx,
+                    wasUnread: removed && !removed.isRead
+                });
+                currentList.splice(idx, 1);
+            } else {
+                itemsToTrash.push({
+                    email: { uid: tItem.uid },
+                    uid: tItem.uid,
+                    folder: tItem.folder || targetFolder,
+                    fKey: (tItem.folder || targetFolder).toLowerCase(),
+                    index: currentList.length,
+                    wasUnread: false
+                });
+            }
         });
 
         if (!itemsToTrash.length) return;
+
+        emailsRef.current = currentList;
+        setEmails(currentList);
+
+        const trashUids = new Set(itemsToTrash.map(it => String(it.uid)));
+        const trashMsgIds = new Set(itemsToTrash.map(it => normalizeMessageId(it.email?.messageId)).filter(Boolean));
+        patchAllMailState(
+            m => trashUids.has(String(m.uid ?? m.id)) || (m.messageId && trashMsgIds.has(normalizeMessageId(m.messageId))),
+            null
+        );
 
         // Decrement unread counts and total count
         let unreadRemoved = 0;
@@ -3070,7 +3338,7 @@ useEffect(() => {
                 });
             }
         }, 1000);
-    }, [commitPendingDelete]);
+    }, [commitPendingDelete, user?.email, patchAllMailState]);
 
     useEffect(() => {
         const handleBeforeUnload = () => {
@@ -3163,8 +3431,8 @@ useEffect(() => {
             }
         }
 
-        // 1. Optimistically remove from active list immediately
-        setEmails(prev => prev.filter(m => String(m.uid ?? m.id) !== strUid));
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
 
         // 2. Persist in snoozeStorage
         const snoozeRecord = saveSnoozedEmail(user?.email, {
@@ -3172,6 +3440,16 @@ useEffect(() => {
             wakeUpAt: wakeDate.toISOString(),
             originalFolderName: targetFolder
         });
+
+        // 1. Optimistically remove from active list unless viewing All Mail (keep visible as Snoozed)
+        if (!isAllMailActive) {
+            setEmails(prev => {
+                const next = prev.filter(m => String(m.uid ?? m.id) !== strUid);
+                emailsRef.current = next;
+                return next;
+            });
+            setTotalEmails(prev => Math.max(0, prev - 1));
+        }
 
         // 3. Update unread & snoozed counts
         const updatedSnoozedCount = getActiveSnoozedCount(user?.email);
@@ -3188,11 +3466,10 @@ useEffect(() => {
                 snoozed: updatedSnoozedCount
             }));
         }
-        setTotalEmails(prev => Math.max(0, prev - 1));
 
-        // 4. Purge from in-memory pages cache (except snoozed)
+        // 4. Purge from in-memory pages cache (except snoozed and All Mail)
         Object.keys(pagesCache.current).forEach(fKey => {
-            if (fKey !== 'snoozed' && pagesCache.current[fKey]) {
+            if (fKey !== 'snoozed' && fKey !== 'all-mail' && fKey !== 'allmail' && pagesCache.current[fKey]) {
                 Object.keys(pagesCache.current[fKey]).forEach(pKey => {
                     if (Array.isArray(pagesCache.current[fKey][pKey])) {
                         pagesCache.current[fKey][pKey] = pagesCache.current[fKey][pKey].filter(
@@ -3202,6 +3479,18 @@ useEffect(() => {
                 });
             }
         });
+
+        const snoozeMsgId = normalizeMessageId(snoozedItem?.messageId);
+        patchAllMailState(
+            m => String(m.uid ?? m.id) === strUid || (snoozeMsgId && normalizeMessageId(m.messageId) === snoozeMsgId),
+            m => ({
+                ...m,
+                folderName: 'Snoozed',
+                isSnoozed: true,
+                snoozedUntil: wakeDate.toISOString(),
+                wakeUpAt: wakeDate.toISOString()
+            })
+        );
 
         // 5. Optimistically update pagesCache['snoozed']
         if (snoozeRecord) {
@@ -3215,15 +3504,13 @@ useEffect(() => {
             pagesCache.current['snoozed_total'] = updatedSnoozed.length;
         }
 
-        // 6. Invalidate affected folder caches
+        // 6. Invalidate affected folder caches (preserve All Mail real-time view)
         invalidateCache('inbox');
         invalidateCache('all-inbox');
         invalidateCache('allinbox');
-        invalidateCache('all-mail');
-        invalidateCache('allmail');
         invalidateCache('unread');
         invalidateCache('starred');
-        if (currentFolderRef.current && currentFolderRef.current !== 'snoozed') {
+        if (currentFolderRef.current && currentFolderRef.current !== 'snoozed' && !isAllMailActive) {
             invalidateCache(currentFolderRef.current);
         }
 
@@ -3285,14 +3572,25 @@ useEffect(() => {
             snoozed: getActiveSnoozedCount(user?.email)
         }));
 
-        // 3. Invalidate affected caches
+        // 3. Invalidate affected caches and update All Mail in-place
         invalidateCache('snoozed');
         invalidateCache('inbox');
         invalidateCache('all-inbox');
         invalidateCache('allinbox');
-        invalidateCache('all-mail');
-        invalidateCache('allmail');
         invalidateCache('unread');
+
+        const unsnoozeMsgId = normalizeMessageId((targetEmail || unsnoozeRecord?.emailData)?.messageId);
+        patchAllMailState(
+            m => String(m.uid ?? m.id) === strUid || (unsnoozeMsgId && normalizeMessageId(m.messageId) === unsnoozeMsgId),
+            m => ({
+                ...m,
+                folderName: 'INBOX',
+                isSnoozed: false,
+                snoozedUntil: null,
+                wakeUpAt: null,
+                snoozeUntil: null
+            })
+        );
 
         // 4. If viewing inbox, immediately add to emails list
         const itemData = targetEmail || unsnoozeRecord?.emailData;
@@ -4700,12 +4998,39 @@ useEffect(() => {
 
     const handleMarkSpam = async (uid, folder = currentFolder, silent = false) => {
         const strUid = String(uid);
-        let spamItem = null;
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
+        const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
+        let spamItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        if (!spamItem && pagesCache.current) {
+            for (const fKey of Object.keys(pagesCache.current)) {
+                if (fKey.endsWith('_total')) continue;
+                const fCache = pagesCache.current[fKey];
+                if (!fCache || typeof fCache !== 'object') continue;
+                for (const pList of Object.values(fCache)) {
+                    if (!Array.isArray(pList)) continue;
+                    const match = pList.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                    if (match) {
+                        spamItem = match;
+                        break;
+                    }
+                }
+                if (spamItem) break;
+            }
+        }
+        const spamMsgId = normalizeMessageId(spamItem?.messageId);
+
         try {
-            setEmails(prev => {
-                spamItem = prev.find(m => String(m.uid) === strUid || String(m.id) === strUid);
-                return prev.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
-            });
+            if (!isAllMailActive) {
+                const nextActive = activeList.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+                emailsRef.current = nextActive;
+                setEmails(nextActive);
+            }
+            patchAllMailState(
+                m => String(m.uid ?? m.id) === strUid || (spamMsgId && normalizeMessageId(m.messageId) === spamMsgId),
+                m => ({ ...m, folderName: 'Spam', isSpam: true, spam: true })
+            );
+
             if (spamItem && !spamItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -4723,11 +5048,19 @@ useEffect(() => {
                 ...c,
                 snoozed: getActiveSnoozedCount(user?.email)
             }));
-            if (folder) invalidateCache(folder);
+            if (folder && folder.toLowerCase() !== 'all-mail' && folder.toLowerCase() !== 'allmail') {
+                invalidateCache(folder);
+            }
             await mailAPI.markSpam(uid, folder);
             if (!silent) toast.success('Reported as spam');
         } catch (error) {
             console.error('Failed to report spam:', error);
+            if (spamItem) {
+                patchAllMailState(
+                    m => String(m.uid ?? m.id) === strUid || (spamMsgId && normalizeMessageId(m.messageId) === spamMsgId),
+                    () => spamItem
+                );
+            }
             if (spamItem && !spamItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -4743,12 +5076,23 @@ useEffect(() => {
 
     const handleRestoreSpam = async (uid, silent = false) => {
         const strUid = String(uid);
-        let restoredItem = null;
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
+        const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
+        let restoredItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        const restoredMsgId = normalizeMessageId(restoredItem?.messageId);
+
         try {
-            setEmails(prev => {
-                restoredItem = prev.find(m => String(m.uid) === strUid || String(m.id) === strUid);
-                return prev.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
-            });
+            if (!isAllMailActive) {
+                const nextActive = activeList.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+                emailsRef.current = nextActive;
+                setEmails(nextActive);
+            }
+            patchAllMailState(
+                m => String(m.uid ?? m.id) === strUid || (restoredMsgId && normalizeMessageId(m.messageId) === restoredMsgId),
+                m => ({ ...m, folderName: 'INBOX', isSpam: false, spam: false })
+            );
+
             if (restoredItem && !restoredItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -4761,9 +5105,18 @@ useEffect(() => {
             invalidateCache('inbox');
             invalidateCache('unread');
             await mailAPI.restoreSpam(uid);
+            if (isAllMailActive || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
+                fetchEmailsSilently('all-mail');
+            }
             if (!silent) toast.success('Restored from spam');
         } catch (error) {
             console.error('Failed to restore from spam:', error);
+            if (restoredItem) {
+                patchAllMailState(
+                    m => String(m.uid ?? m.id) === strUid || (restoredMsgId && normalizeMessageId(m.messageId) === restoredMsgId),
+                    () => restoredItem
+                );
+            }
             if (restoredItem && !restoredItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -4779,12 +5132,22 @@ useEffect(() => {
 
     const handleRestore = async (uid, silent = false) => {
         const strUid = String(uid);
-        let restoredItem = null;
+        const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
+        let restoredItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        if (!restoredItem && pagesCache.current['trash']) {
+            for (const pList of Object.values(pagesCache.current['trash'])) {
+                if (!Array.isArray(pList)) continue;
+                const match = pList.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                if (match) {
+                    restoredItem = match;
+                    break;
+                }
+            }
+        }
         try {
-            setEmails(prev => {
-                restoredItem = prev.find(m => String(m.uid) === strUid || String(m.id) === strUid);
-                return prev.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
-            });
+            const nextActive = activeList.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+            emailsRef.current = nextActive;
+            setEmails(nextActive);
             if (restoredItem && !restoredItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -4798,13 +5161,29 @@ useEffect(() => {
             invalidateCache('all-inbox');
             invalidateCache('allinbox');
             invalidateCache('unread');
-            invalidateCache('all-mail');
-            invalidateCache('allmail');
+            if (restoredItem) {
+                upsertIntoAllMailState({
+                    ...restoredItem,
+                    folderName: restoredItem.isDraft ? 'Drafts' : 'INBOX',
+                    isTrash: false,
+                    isDeleted: false,
+                    deleted: false
+                });
+            }
             await mailAPI.restore(uid);
             if (!silent) toast.success('Email restored');
             fetchEmailsSilently('inbox');
+            if (pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
+                fetchEmailsSilently('all-mail');
+            }
         } catch (error) {
             console.error('Failed to restore from trash:', error);
+            if (restoredItem) {
+                patchAllMailState(
+                    m => String(m.uid ?? m.id) === strUid,
+                    null
+                );
+            }
             if (restoredItem && !restoredItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
@@ -5072,7 +5451,7 @@ useEffect(() => {
             } catch (e) { }
         }
 
-        // 3. Invalidate caches for all affected folders
+        // 3. Invalidate caches for all affected folders (keep All Mail updated in-place before silent sync)
         invalidateCache('draft');
         invalidateCache('drafts');
         invalidateCache('starred');
@@ -5080,10 +5459,8 @@ useEffect(() => {
         invalidateCache('inbox');
         invalidateCache('all-inbox');
         invalidateCache('allinbox');
-        invalidateCache('all-mail');
-        invalidateCache('allmail');
 
-        // Also purge any matching draft from all cached pages, and update starred/sent caches
+        // Also purge any matching draft from all cached pages, and update starred/sent/All Mail caches
         if (targetDraftUids.length > 0 || sentEmailObj) {
             Object.keys(pagesCache.current).forEach(folderKey => {
                 const folderCache = pagesCache.current[folderKey];
@@ -5140,6 +5517,17 @@ useEffect(() => {
                     allinbox: (prev.allinbox || 0) + 1
                 }));
             }
+
+            if (targetDraftUids.length > 0) {
+                patchAllMailState(
+                    m => targetDraftUids.includes(String(m.uid ?? m.id ?? '')),
+                    null
+                );
+            }
+            const sentOrInboxCopy = sentEmailObj || inboxEmailObj;
+            if (sentOrInboxCopy) {
+                upsertIntoAllMailState(sentOrInboxCopy);
+            }
         }
 
         // 4. Clean up backend draft using existing APIs
@@ -5166,48 +5554,60 @@ useEffect(() => {
             fetchEmails(currentFolderRef.current, true, currentPageRef.current);
         } else if (curFolder === 'sent') {
             fetchEmailsSilently('sent');
+        } else if (curFolder === 'all-mail' || curFolder === 'allmail') {
+            fetchEmailsSilently('all-mail');
         } else {
             fetchEmails(currentFolderRef.current, true, currentPageRef.current);
         }
 
-        // 6. Silently update drafts and sent caches in the background
+        // 6. Silently update drafts, sent, and cached All Mail in the background
         fetchEmailsSilently('drafts');
         fetchEmailsSilently('sent');
         if (inboxEmailObj) fetchEmailsSilently('inbox');
-    }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels]);
+        if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+            fetchEmailsSilently('all-mail');
+        }
+    }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
 
     const updateDraftInState = useCallback((targetId, updatedFields) => {
         if (!targetId) return;
         const strTargetId = String(targetId);
 
-        // 1. Immutably update the active emails array for matching draft ID only
+        const applyDraftFields = (email) => {
+            const isStarred = Boolean(email.starred || email.isStarred);
+            return {
+                ...email,
+                ...updatedFields,
+                uid: email.uid,
+                id: email.id,
+                folderName: 'Drafts',
+                isDraft: true,
+                draft: true,
+                starred: isStarred,
+                isStarred,
+                labels: email.labels,
+            };
+        };
+
+        // 1. Immutably update the active emails array for matching draft ID
+        let foundInActive = false;
         setEmails(prevEmails => {
             if (!Array.isArray(prevEmails)) return prevEmails;
-            return prevEmails.map(email => {
+            const mapped = prevEmails.map(email => {
                 const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
                 const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
                 if (emailUid === strTargetId || emailId === strTargetId) {
-                    const isStarred = Boolean(email.starred || email.isStarred);
-                    const updatedEmail = {
-                        ...email,
-                        ...updatedFields,
-                        uid: email.uid,
-                        id: email.id,
-                        folderName: 'Drafts',
-                        isDraft: true,
-                        draft: true,
-                        starred: isStarred,
-                        isStarred: isStarred,
-                        labels: email.labels,
-                    };
-                    return updatedEmail;
+                    foundInActive = true;
+                    return applyDraftFields(email);
                 }
                 return email;
             });
+            emailsRef.current = mapped;
+            return mapped;
         });
 
-        // 2. Immutably update cached pages across draft folders
-        ['draft', 'drafts'].forEach(folderKey => {
+        // 2. Immutably update cached pages across draft and All Mail folders
+        ['draft', 'drafts', 'all-mail', 'allmail'].forEach(folderKey => {
             const folderCache = pagesCache.current[folderKey];
             if (folderCache) {
                 Object.keys(folderCache).forEach(pageKey => {
@@ -5216,19 +5616,7 @@ useEffect(() => {
                             const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
                             const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
                             if (emailUid === strTargetId || emailId === strTargetId) {
-                                const isStarred = Boolean(email.starred || email.isStarred);
-                                return {
-                                    ...email,
-                                    ...updatedFields,
-                                    uid: email.uid,
-                                    id: email.id,
-                                    folderName: 'Drafts',
-                                    isDraft: true,
-                                    draft: true,
-                                    starred: isStarred,
-                                    isStarred: isStarred,
-                                    labels: email.labels,
-                                };
+                                return applyDraftFields(email);
                             }
                             return email;
                         });
@@ -5236,7 +5624,30 @@ useEffect(() => {
                 });
             }
         });
-    }, [user?.email]);
+
+        // If newly saved draft wasn't in All Mail yet, upsert it cleanly
+        const draftCopy = {
+            uid: targetId,
+            id: targetId,
+            from: user?.email || '',
+            senderEmail: user?.email || '',
+            ...updatedFields,
+            folderName: 'Drafts',
+            isDraft: true,
+            draft: true,
+            isRead: true,
+            read: true,
+            date: updatedFields?.date || new Date().toISOString()
+        };
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        const allMailExists = Boolean(
+            pagesCache.current['all-mail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId) ||
+            pagesCache.current['allmail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId)
+        );
+        if (!allMailExists || ((curLower === 'all-mail' || curLower === 'allmail') && !foundInActive)) {
+            upsertIntoAllMailState(draftCopy);
+        }
+    }, [user?.email, upsertIntoAllMailState]);
 
     const updateDraftUidInState = useCallback((oldTargetId, newUid) => {
         if (!oldTargetId || !newUid) return;

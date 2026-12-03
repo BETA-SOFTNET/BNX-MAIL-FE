@@ -108,8 +108,9 @@ const AllMail = ({ searchQuery }) => {
     }
 
     // 4. Date filter
-    if (filterDate && e.receivedDate) {
-      const emailDate = new Date(e.receivedDate);
+    const rawEmailDate = e.receivedDate || e.sentDate || e.date || e.scheduledAt;
+    if (filterDate && rawEmailDate) {
+      const emailDate = new Date(rawEmailDate);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
 
