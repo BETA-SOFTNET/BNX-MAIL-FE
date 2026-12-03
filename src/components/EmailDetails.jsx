@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from "react";
 import { createPortal } from "react-dom";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -81,6 +81,7 @@ import {
   getRecipientFullTooltip,
   getParsedRecipientGroups
 } from "../utils/recipientSuggestions";
+import { computeRecipientDetailsPosition } from "../utils/recipientDetailsPosition";
 import {
   getSnoozeOptions as getStorageSnoozeOptions,
   formatSnoozeSchedule,
@@ -500,6 +501,14 @@ const EmailDetails = ({
   };
 
   const [showRecipientDetails, setShowRecipientDetails] = useState(false);
+  const [recipientDetailsCoords, setRecipientDetailsCoords] = useState({
+    placement: "bottom",
+    left: 0,
+    top: 0,
+    bottom: null,
+    width: 420,
+    maxHeight: 360,
+  });
 
   // Read Receipt state and handlers
   const isBusinessUser = isBusinessAccount(user);
@@ -629,7 +638,7 @@ const EmailDetails = ({
 
   useEffect(() => {
     setShowRecipientDetails(false);
-  }, [email?.uid]);
+  }, [email?.uid, email?.id]);
 
   const { senderDisplayName, senderEmailAddress } = useMemo(() => {
     const rawFrom = email?.from || "";
@@ -857,6 +866,42 @@ const EmailDetails = ({
   const senderMoreMenuRef = useRef(null);
   const reactionMenuRef = useRef(null);
   const recipientDetailsRef = useRef(null);
+  const recipientDetailsButtonRef = useRef(null);
+  const recipientDetailsArrowRef = useRef(null);
+  const recipientDetailsDropdownRef = useRef(null);
+
+  const updateRecipientDetailsPosition = useCallback(() => {
+    if (!recipientDetailsButtonRef.current || typeof window === "undefined") return;
+    const triggerRect = recipientDetailsButtonRef.current.getBoundingClientRect();
+    const arrowRect = recipientDetailsArrowRef.current
+      ? recipientDetailsArrowRef.current.getBoundingClientRect()
+      : null;
+    const measuredHeight = recipientDetailsDropdownRef.current
+      ? recipientDetailsDropdownRef.current.scrollHeight
+      : 260;
+    const nextCoords = computeRecipientDetailsPosition({
+      triggerRect,
+      arrowRect,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      },
+      preferredWidth: 420,
+      estimatedHeight: Math.min(Math.max(measuredHeight, 180), 480),
+      margin: 12,
+      gap: 6,
+    });
+    setRecipientDetailsCoords(nextCoords);
+  }, []);
+
+  const handleToggleRecipientDetails = () => {
+    if (!showRecipientDetails) {
+      updateRecipientDetailsPosition();
+      setShowRecipientDetails(true);
+    } else {
+      setShowRecipientDetails(false);
+    }
+  };
 
   const handleToggleReaction = (emoji) => {
     setEmailReactions((prev) => {
@@ -880,17 +925,41 @@ const EmailDetails = ({
       if (reactionMenuRef.current && !reactionMenuRef.current.contains(e.target)) {
         setShowReactionPicker(false);
       }
-      if (recipientDetailsRef.current && !recipientDetailsRef.current.contains(e.target)) {
+      if (
+        recipientDetailsRef.current &&
+        !recipientDetailsRef.current.contains(e.target) &&
+        (!recipientDetailsDropdownRef.current || !recipientDetailsDropdownRef.current.contains(e.target))
+      ) {
+        setShowRecipientDetails(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setShowSenderMoreMenu(false);
+        setShowReactionPicker(false);
         setShowRecipientDetails(false);
       }
     };
     if (showSenderMoreMenu || showReactionPicker || showRecipientDetails) {
       document.addEventListener("mousedown", handleOutsideSenderMenuClick);
+      window.addEventListener("keydown", handleKeyDown);
     }
     return () => {
       document.removeEventListener("mousedown", handleOutsideSenderMenuClick);
+      window.removeEventListener("keydown", handleKeyDown);
     };
   }, [showSenderMoreMenu, showReactionPicker, showRecipientDetails]);
+
+  useLayoutEffect(() => {
+    if (!showRecipientDetails) return;
+    updateRecipientDetailsPosition();
+    window.addEventListener("scroll", updateRecipientDetailsPosition, true);
+    window.addEventListener("resize", updateRecipientDetailsPosition);
+    return () => {
+      window.removeEventListener("scroll", updateRecipientDetailsPosition, true);
+      window.removeEventListener("resize", updateRecipientDetailsPosition);
+    };
+  }, [showRecipientDetails, updateRecipientDetailsPosition]);
 
   // File Upload states and ref
   const fileInputRef = React.useRef(null);
@@ -2569,8 +2638,11 @@ const EmailDetails = ({
                         return (
                           <>
                             <button
+                              ref={recipientDetailsButtonRef}
                               type="button"
-                              onClick={() => setShowRecipientDetails((prev) => !prev)}
+                              onClick={handleToggleRecipientDetails}
+                              aria-expanded={showRecipientDetails}
+                              aria-haspopup="true"
                               className="inline-flex items-center gap-0.5 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 cursor-pointer rounded transition-colors group max-w-full min-w-0 text-left"
                               title={tooltip}
                             >
@@ -2580,51 +2652,78 @@ const EmailDetails = ({
                                   {toDisplay}
                                 </span>
                               </span>
-                              <MdArrowDropDown
-                                size={16}
-                                className={`text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 transition-transform duration-200 shrink-0 ${
-                                  showRecipientDetails ? "rotate-180" : ""
-                                }`}
-                              />
+                              <span ref={recipientDetailsArrowRef} className="inline-flex shrink-0">
+                                <MdArrowDropDown
+                                  size={16}
+                                  className={`text-gray-400 group-hover:text-gray-600 dark:group-hover:text-gray-200 transition-transform duration-200 shrink-0 ${
+                                    showRecipientDetails ? "rotate-180" : ""
+                                  }`}
+                                />
+                              </span>
                             </button>
 
-                            {showRecipientDetails && (
-                              <div className="absolute left-0 top-full mt-1.5 w-[min(calc(100vw-3rem),24rem)] sm:w-96 max-w-full p-3.5 bg-white dark:bg-neutral-800 rounded-xl shadow-xl border border-gray-100 dark:border-neutral-700 z-50 text-xs text-gray-600 dark:text-gray-300 space-y-1.5">
-                                <div className="flex justify-between items-start py-0.5 border-b border-gray-50 dark:border-neutral-700/50 pb-1">
-                                  <span className="text-gray-400 font-medium shrink-0">from:</span>
-                                  <span className="font-semibold text-gray-800 dark:text-gray-100 break-words text-right ml-2" title={email.from}>
+                            {showRecipientDetails && typeof document !== "undefined" && createPortal(
+                              <div
+                                ref={recipientDetailsDropdownRef}
+                                role="region"
+                                aria-label="Recipient details"
+                                onClick={(e) => e.stopPropagation()}
+                                style={{
+                                  position: "fixed",
+                                  left: `${recipientDetailsCoords.left}px`,
+                                  width: `${recipientDetailsCoords.width}px`,
+                                  maxHeight: `${recipientDetailsCoords.maxHeight}px`,
+                                  ...(recipientDetailsCoords.placement === "top"
+                                    ? { bottom: `${recipientDetailsCoords.bottom}px` }
+                                    : { top: `${recipientDetailsCoords.top}px` }),
+                                }}
+                                className="z-[99999] overflow-y-auto overflow-x-hidden p-3.5 bg-white dark:bg-neutral-800 rounded-xl shadow-2xl border border-gray-200/80 dark:border-neutral-700 text-xs text-gray-600 dark:text-gray-300 space-y-1.5"
+                              >
+                                <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1 border-b border-gray-100 dark:border-neutral-700/60">
+                                  <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">from:</span>
+                                  <span className="min-w-0 font-semibold text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere] select-text" title={email.from}>
                                     {email.from}
                                   </span>
                                 </div>
-                                <div className="flex justify-between items-start py-0.5 border-b border-gray-50 dark:border-neutral-700/50 pb-1">
-                                  <span className="text-gray-400 font-medium shrink-0">to:</span>
-                                  <span className="font-medium text-gray-800 dark:text-gray-100 break-words text-right ml-2" title={toRecipients}>
+                                <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1 border-b border-gray-100 dark:border-neutral-700/60">
+                                  <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">to:</span>
+                                  <span className="min-w-0 font-medium text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere] select-text" title={toRecipients}>
                                     {toRecipients}
                                   </span>
                                 </div>
                                 {ccRecipients && (
-                                  <div className="flex justify-between items-start py-0.5 border-b border-gray-50 dark:border-neutral-700/50 pb-1">
-                                    <span className="text-gray-400 font-medium shrink-0">cc:</span>
-                                    <span className="font-medium text-gray-800 dark:text-gray-100 break-words text-right ml-2" title={ccRecipients}>
+                                  <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1 border-b border-gray-100 dark:border-neutral-700/60">
+                                    <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">cc:</span>
+                                    <span className="min-w-0 font-medium text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere] select-text" title={ccRecipients}>
                                       {ccRecipients}
                                     </span>
                                   </div>
                                 )}
                                 {bccRecipients && (
-                                  <div className="flex justify-between items-start py-0.5 border-b border-gray-50 dark:border-neutral-700/50 pb-1">
-                                    <span className="text-gray-400 font-medium shrink-0">bcc:</span>
-                                    <span className="font-medium text-gray-800 dark:text-gray-100 break-words text-right ml-2" title={bccRecipients}>
+                                  <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1 border-b border-gray-100 dark:border-neutral-700/60">
+                                    <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">bcc:</span>
+                                    <span className="min-w-0 font-medium text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere] select-text" title={bccRecipients}>
                                       {bccRecipients}
                                     </span>
                                   </div>
                                 )}
-                                <div className="flex justify-between py-0.5">
-                                  <span className="text-gray-400 font-medium shrink-0">date:</span>
-                                  <span className="text-gray-600 dark:text-gray-300 ml-2 text-right">
+                                <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1 border-b border-gray-100 dark:border-neutral-700/60">
+                                  <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">date:</span>
+                                  <span className="min-w-0 text-gray-600 dark:text-gray-300 break-words select-text">
                                     {emailDateFormatted}
                                   </span>
                                 </div>
-                              </div>
+                                <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] gap-x-2.5 items-start py-1">
+                                  <span className="text-gray-400 dark:text-gray-500 font-medium text-right select-none">subject:</span>
+                                  <span
+                                    className="min-w-0 font-medium text-gray-800 dark:text-gray-100 break-words [overflow-wrap:anywhere] select-text"
+                                    title={email.subject || "(No Subject)"}
+                                  >
+                                    {email.subject || "(No Subject)"}
+                                  </span>
+                                </div>
+                              </div>,
+                              document.body
                             )}
                           </>
                         );
