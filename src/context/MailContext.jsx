@@ -532,7 +532,6 @@ export const MailProvider = ({ children }) => {
     const archiveOpQueuesRef = useRef(new Map());
     const confirmedServerUidRef = useRef(new Map());
     const reconcileInFlightRef = useRef(new Map());
-    const spamInFlightOpsRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
 
@@ -619,7 +618,6 @@ export const MailProvider = ({ children }) => {
         archiveOpQueuesRef.current.clear();
         confirmedServerUidRef.current.clear();
         reconcileInFlightRef.current.clear();
-        spamInFlightOpsRef.current.clear();
         silentFetchInFlight.current.clear();
         activeFetchInFlight.current.clear();
         if (typeof window !== 'undefined') {
@@ -1537,11 +1535,8 @@ export const MailProvider = ({ children }) => {
             });
         }
 
-        let spamDedupRemoved = 0;
         if (folderKey === 'spam') {
-            const preDedupCount = normalizedEmails.length;
             normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
-            spamDedupRemoved = Math.max(0, preDedupCount - normalizedEmails.length);
         }
 
         if (folderKey === 'starred') {
@@ -1750,12 +1745,7 @@ export const MailProvider = ({ children }) => {
         if (['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled'].includes(folderKey)) {
             calculatedTotal = normalizedEmails.length;
         } else if (data?.totalCount !== undefined && data?.totalCount !== null) {
-            const rawTotal = Number(data.totalCount) || 0;
-            if (folderKey === 'spam') {
-                calculatedTotal = rawTotal > 0 ? Math.max(normalizedEmails.length, rawTotal - spamDedupRemoved) : normalizedEmails.length;
-            } else {
-                calculatedTotal = Math.max(normalizedEmails.length, rawTotal);
-            }
+            calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
         }
 
         if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
@@ -1868,11 +1858,10 @@ export const MailProvider = ({ children }) => {
                         unread: unread
                     }));
                 } else if (countKey === 'spam') {
-                    const pendingSpamDeletes = (pendingUndoDeleteRef.current?.items || []).filter(it => (it.fKey === 'spam' || it.folder?.toLowerCase() === 'spam')).length;
-                    const totalSpamCount = Math.max(0, calculatedTotal - pendingSpamDeletes);
+                    const unread = normalizedEmails.filter(e => !e.isRead).length;
                     setUnreadCounts(prev => ({
                         ...prev,
-                        spam: totalSpamCount
+                        spam: unread
                     }));
                 } else if (countKey === 'allinbox') {
                     const unread = canAccessAllInbox(user) ? normalizedEmails.filter(e => !e.isRead).length : 0;
@@ -1896,12 +1885,8 @@ export const MailProvider = ({ children }) => {
 
                 // Only update active screen if it matches the current folder
                 if (currentFolderRef.current.toLowerCase() === folderKey) {
-                    const pendingItems = pendingUndoDeleteRef.current?.items || [];
-                    const pendingSpamDeletes = folderKey === 'spam'
-                        ? pendingItems.filter(it => (it.fKey === 'spam' || it.folder?.toLowerCase() === 'spam')).length
-                        : 0;
-                    setTotalEmails(Math.max(0, calculatedTotal - pendingSpamDeletes));
-                    const pendingUids = new Set(pendingItems.map(it => String(it.uid)));
+                    setTotalEmails(calculatedTotal);
+                    const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
                     const filteredScreen = pendingUids.size > 0
                         ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
                         : normalizedEmails;
@@ -1959,18 +1944,7 @@ export const MailProvider = ({ children }) => {
             } else if (folderKey !== 'all-mail' && folderKey !== 'allmail' && recentlyArchivedRef.current.size > 0) {
                 cachedList = cachedList.filter(m => !shouldSuppressEmailInFolder(m, folderKey, recentlyArchivedRef.current));
             }
-            const pendingItems = pendingUndoDeleteRef.current?.items || [];
-            if (pendingItems.length > 0) {
-                const pendingUids = new Set(pendingItems.map(it => String(it.uid)));
-                cachedList = cachedList.filter(m => !pendingUids.has(String(m.uid ?? m.id)));
-            }
-            const pendingSpamDeletes = folderKey === 'spam'
-                ? pendingItems.filter(it => (it.fKey === 'spam' || it.folder?.toLowerCase() === 'spam')).length
-                : 0;
-            const cachedTotal = Math.max(0, (pagesCache.current[`${folderKey}_total`] ?? cachedList.length) - pendingSpamDeletes);
-            if (folderKey === 'spam') {
-                setUnreadCounts(prev => ({ ...prev, spam: cachedTotal }));
-            }
+            const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? cachedList.length;
             emailsRef.current = cachedList;
             setEmails(cachedList);
             setTotalEmails(cachedTotal);
@@ -2083,30 +2057,26 @@ export const MailProvider = ({ children }) => {
 
                 // Sync unread counts in real-time across all tabs and folders
                 const countKey = folderKey.replace('-', '').replace(' ', '');
-                const pendingItems = pendingUndoDeleteRef.current?.items || [];
-                const pendingSpamDeletes = folderKey === 'spam'
-                    ? pendingItems.filter(it => (it.fKey === 'spam' || it.folder?.toLowerCase() === 'spam')).length
-                    : 0;
                 if (countKey === 'snoozed') {
                     setUnreadCounts(prev => ({
                         ...prev,
                         snoozed: normalizedEmails.length
                     }));
                 } else {
-                    const countValue = folderKey === 'spam'
-                        ? Math.max(0, calculatedTotal - pendingSpamDeletes)
+                    const unread = folderKey === 'spam'
+                        ? normalizedEmails.filter(e => !e.isRead).length
                         : (folderKey === 'scheduled' ? normalizedEmails.length : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length));
 
                     setUnreadCounts(prev => {
-                        const next = { ...prev, [countKey]: countValue };
+                        const next = { ...prev, [countKey]: unread };
                         if (countKey === 'inbox') {
-                            next.unread = countValue;
+                            next.unread = unread;
                         } else if (countKey === 'unread') {
-                            next.inbox = countValue;
+                            next.inbox = unread;
                         } else if (countKey === 'allinbox') {
-                            next.allinbox = canAccessAllInbox(user) ? countValue : 0;
+                            next.allinbox = canAccessAllInbox(user) ? unread : 0;
                         } else if (countKey === 'allmail') {
-                            next.allmail = countValue;
+                            next.allmail = unread;
                         }
                         return next;
                     });
@@ -2114,10 +2084,9 @@ export const MailProvider = ({ children }) => {
 
                 // Only update active screen if it matches the current folder
                 if (currentFolderRef.current.toLowerCase() === folderKey) {
-                    const effectiveTotal = Math.max(0, calculatedTotal - pendingSpamDeletes);
-                    setTotalEmails(effectiveTotal);
+                    setTotalEmails(calculatedTotal);
 
-                    const totalPages = Math.max(1, Math.ceil(effectiveTotal / limit));
+                    const totalPages = Math.max(1, Math.ceil(calculatedTotal / limit));
                     if (targetPage > totalPages) {
                         const validPage = totalPages;
                         updateCurrentPage(validPage);
@@ -2127,7 +2096,7 @@ export const MailProvider = ({ children }) => {
                         }
                     }
 
-                    const pendingUids = new Set(pendingItems.map(it => String(it.uid)));
+                    const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
                     const filteredScreen = pendingUids.size > 0
                         ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
                         : normalizedEmails;
@@ -2183,9 +2152,6 @@ useEffect(() => {
             } else {
                 await fetchEmails(targetFolder, false, targetPage, true);
             }
-            if (targetFolder.toLowerCase() !== 'spam') {
-                fetchEmailsSilently('spam', 1);
-            }
         } catch (err) {
             console.error(`Failed to refresh ${targetFolder}:`, err);
             toast.error(err?.response?.data?.message || `Failed to refresh ${targetFolder}`);
@@ -2194,7 +2160,7 @@ useEffect(() => {
             setLoading(false);
             isRefreshingRef.current = false;
         }
-    }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails]);
+    }, [fetchEmails, fetchLabelEmails]);
 
     const fetchLabels = useCallback(async () => {
         if (!user || isAuthRoute()) {
@@ -2228,7 +2194,6 @@ useEffect(() => {
     useEffect(() => {
         if (user?.email) {
             fetchEmailsSilently('sent');
-            fetchEmailsSilently('spam', 1);
         }
     }, [user?.email, fetchEmailsSilently]);
 
@@ -2267,11 +2232,6 @@ useEffect(() => {
                 // Keep inbox counts synced sequentially if not currently in inbox
                 if (cur !== 'inbox' && cur !== 'all-inbox' && cur !== 'allinbox') {
                     await fetchEmailsSilently('inbox');
-                }
-
-                // Keep total spam count synced in background if not currently viewing spam
-                if (cur !== 'spam') {
-                    await fetchEmailsSilently('spam', 1);
                 }
 
                 // If there are starred scheduled emails that have reached delivery time, fetch sent emails to migrate stars
@@ -2772,6 +2732,7 @@ useEffect(() => {
                 unread: !isSpamFolder ? Math.max(0, (counts.unread || 0) - 1) : counts.unread,
                 allinbox: !isSpamFolder ? Math.max(0, (counts.allinbox || 0) - 1) : counts.allinbox,
                 allmail: !isSpamFolder ? Math.max(0, (counts.allmail || 0) - 1) : counts.allmail,
+                spam: isSpamFolder ? Math.max(0, (counts.spam || 0) - 1) : counts.spam,
                 notification: Math.max(0, (counts.notification || 0) - 1)
             }));
         }
@@ -2867,6 +2828,7 @@ useEffect(() => {
                 unread: !isSpamFolder ? (counts.unread || 0) + 1 : counts.unread,
                 allinbox: !isSpamFolder ? (counts.allinbox || 0) + 1 : counts.allinbox,
                 allmail: !isSpamFolder ? (counts.allmail || 0) + 1 : counts.allmail,
+                spam: isSpamFolder ? (counts.spam || 0) + 1 : counts.spam,
                 notification: (counts.notification || 0) + 1
             }));
         }
@@ -2942,12 +2904,14 @@ useEffect(() => {
 
         // Restore unread counts and total count
         let unreadRestored = 0;
-        let spamTotalRestored = 0;
+        let spamUnreadRestored = 0;
         sortedItems.forEach(item => {
-            if (item.fKey === 'spam') {
-                spamTotalRestored++;
-            } else if (item.wasUnread) {
-                unreadRestored++;
+            if (item.wasUnread) {
+                if (item.fKey === 'spam') {
+                    spamUnreadRestored++;
+                } else {
+                    unreadRestored++;
+                }
             }
         });
 
@@ -2958,13 +2922,10 @@ useEffect(() => {
                 unread: (c.unread || 0) + unreadRestored
             }));
         }
-        if (spamTotalRestored > 0) {
-            if (typeof pagesCache.current['spam_total'] === 'number') {
-                pagesCache.current['spam_total'] += spamTotalRestored;
-            }
+        if (spamUnreadRestored > 0) {
             setUnreadCounts(c => ({
                 ...c,
-                spam: (c.spam || 0) + spamTotalRestored
+                spam: (c.spam || 0) + spamUnreadRestored
             }));
         }
 
@@ -3000,52 +2961,50 @@ useEffect(() => {
         }
 
         const targetFolder = folder || currentFolderRef.current || 'inbox';
+        const fKey = targetFolder.toLowerCase();
 
-        // Synchronously extract and remove emails from active list, recording original index
+        // Extract and remove emails optimistically, recording original index
         const itemsToTrash = [];
-        const currentList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
 
-        targetList.forEach(tItem => {
-            const sUid = String(tItem.uid);
-            const itemFolder = tItem.folder || targetFolder;
-            const itemFKey = itemFolder.toLowerCase();
-            const idx = currentList.findIndex(m => String(m.uid) === sUid || String(m.id) === sUid);
-            if (idx !== -1) {
-                const removed = currentList[idx];
-                itemsToTrash.push({
-                    email: removed,
-                    uid: tItem.uid,
-                    folder: itemFolder,
-                    fKey: (removed?.folderName && removed.folderName.toLowerCase() === 'spam') ? 'spam' : itemFKey,
-                    index: idx,
-                    wasUnread: Boolean(removed && !removed.isRead && !removed.read)
-                });
-                currentList.splice(idx, 1);
-            } else {
-                itemsToTrash.push({
-                    email: { uid: tItem.uid },
-                    uid: tItem.uid,
-                    folder: itemFolder,
-                    fKey: itemFKey,
-                    index: currentList.length,
-                    wasUnread: false
-                });
-            }
+        setEmails(prev => {
+            const next = [...prev];
+            targetList.forEach(tItem => {
+                const sUid = String(tItem.uid);
+                const idx = next.findIndex(m => String(m.uid) === sUid || String(m.id) === sUid);
+                if (idx !== -1) {
+                    const removed = next[idx];
+                    itemsToTrash.push({
+                        email: removed,
+                        uid: tItem.uid,
+                        folder: tItem.folder || targetFolder,
+                        fKey: (tItem.folder || targetFolder).toLowerCase(),
+                        index: idx,
+                        wasUnread: removed && !removed.isRead
+                    });
+                    next.splice(idx, 1);
+                } else {
+                    itemsToTrash.push({
+                        email: { uid: tItem.uid },
+                        uid: tItem.uid,
+                        folder: tItem.folder || targetFolder,
+                        fKey: (tItem.folder || targetFolder).toLowerCase(),
+                        index: prev.length,
+                        wasUnread: false
+                    });
+                }
+            });
+            return next;
         });
 
         if (!itemsToTrash.length) return;
 
-        emailsRef.current = currentList;
-        setEmails(currentList);
-
-        // Decrement unread counts and total Spam count (for ALL deleted Spam emails, read or unread)
+        // Decrement unread counts and total count
         let unreadRemoved = 0;
-        let spamTotalRemoved = 0;
+        let spamUnreadRemoved = 0;
         itemsToTrash.forEach(item => {
-            if (item.fKey === 'spam') {
-                spamTotalRemoved++;
-            } else if (item.wasUnread) {
-                unreadRemoved++;
+            if (item.wasUnread) {
+                if (item.fKey === 'spam') spamUnreadRemoved++;
+                else unreadRemoved++;
             }
         });
 
@@ -3056,23 +3015,10 @@ useEffect(() => {
                 unread: Math.max(0, (c.unread || 0) - unreadRemoved)
             }));
         }
-        if (spamTotalRemoved > 0) {
-            if (typeof pagesCache.current['spam_total'] === 'number') {
-                pagesCache.current['spam_total'] = Math.max(0, pagesCache.current['spam_total'] - spamTotalRemoved);
-            }
-            if (pagesCache.current['spam']) {
-                const trashUids = new Set(itemsToTrash.filter(it => it.fKey === 'spam').map(it => String(it.uid)));
-                Object.keys(pagesCache.current['spam']).forEach(pKey => {
-                    if (Array.isArray(pagesCache.current['spam'][pKey])) {
-                        pagesCache.current['spam'][pKey] = pagesCache.current['spam'][pKey].filter(
-                            m => !trashUids.has(String(m.uid ?? m.id))
-                        );
-                    }
-                });
-            }
+        if (spamUnreadRemoved > 0) {
             setUnreadCounts(c => ({
                 ...c,
-                spam: Math.max(0, (c.spam || 0) - spamTotalRemoved)
+                spam: Math.max(0, (c.spam || 0) - spamUnreadRemoved)
             }));
         }
 
@@ -3124,7 +3070,7 @@ useEffect(() => {
                 });
             }
         }, 1000);
-    }, [commitPendingDelete, user?.email]);
+    }, [commitPendingDelete]);
 
     useEffect(() => {
         const handleBeforeUnload = () => {
@@ -3142,45 +3088,18 @@ useEffect(() => {
     }, [commitPendingDelete]);
 
     const handleDeletePermanently = async (uid, silent = false) => {
-        const strUid = String(uid);
-        const curLower = currentFolderRef.current?.toLowerCase();
-        const isSpamItem = curLower === 'spam' || Boolean(
-            pagesCache.current['spam'] &&
-            Object.values(pagesCache.current['spam']).some(list =>
-                Array.isArray(list) && list.some(m => String(m.uid ?? m.id) === strUid)
-            )
-        );
         try {
             removeSnoozedEmail(user?.email, uid);
             setUnreadCounts(c => ({
                 ...c,
-                snoozed: getActiveSnoozedCount(user?.email),
-                spam: isSpamItem ? Math.max(0, (c.spam || 0) - 1) : c.spam
+                snoozed: getActiveSnoozedCount(user?.email)
             }));
-            if (isSpamItem && typeof pagesCache.current['spam_total'] === 'number') {
-                pagesCache.current['spam_total'] = Math.max(0, pagesCache.current['spam_total'] - 1);
-            }
-            setEmails(prev => {
-                const next = prev.filter(m => String(m.uid ?? m.id) !== strUid);
-                emailsRef.current = next;
-                return next;
-            });
-            if (curLower === 'spam' || curLower === 'trash') {
-                setTotalEmails(prev => Math.max(0, prev - 1));
-            }
             await mailAPI.permanentDelete(uid);
+            setEmails(prev => prev.filter(m => String(m.uid) !== String(uid)));
             invalidateCache('trash');
-            invalidateCache('spam');
             if (currentFolder) invalidateCache(currentFolder);
             if (!silent) toast.success('Permanently deleted');
         } catch (error) {
-            if (isSpamItem) {
-                setUnreadCounts(c => ({
-                    ...c,
-                    spam: (c.spam || 0) + 1
-                }));
-                fetchEmailsSilently('spam', 1);
-            }
             if (!silent) toast.error('Failed to delete permanently');
         }
     };
@@ -4060,14 +3979,13 @@ useEffect(() => {
         ]);
 
         let unreadInboxDelta = 0;
-        let totalSpamDelta = 0;
+        let unreadSpamDelta = 0;
         let unreadImportantDelta = 0;
         snapshots.forEach(s => {
             removeSnoozedEmail(user?.email, s.uid);
-            if (s.itemSourceKey === 'spam') {
-                totalSpamDelta += 1;
-            } else if (s.wasUnread) {
-                if (s.itemSourceKey === 'important') unreadImportantDelta += 1;
+            if (s.wasUnread) {
+                if (s.itemSourceKey === 'spam') unreadSpamDelta += 1;
+                else if (s.itemSourceKey === 'important') unreadImportantDelta += 1;
                 else unreadInboxDelta += 1;
             }
         });
@@ -4076,7 +3994,7 @@ useEffect(() => {
             ...c,
             inbox: Math.max(0, (c.inbox || 0) - unreadInboxDelta),
             unread: Math.max(0, (c.unread || 0) - unreadInboxDelta),
-            spam: Math.max(0, (c.spam || 0) - totalSpamDelta),
+            spam: Math.max(0, (c.spam || 0) - unreadSpamDelta),
             important: Math.max(0, (c.important || 0) - unreadImportantDelta),
             snoozed: nextSnoozedCount
         }));
@@ -4235,10 +4153,9 @@ useEffect(() => {
                 }
             });
 
-            if (snap.itemSourceKey === 'spam') {
-                restoreSpamUnread += 1;
-            } else if (snap.wasUnread) {
-                if (snap.itemSourceKey === 'important') restoreImportantUnread += 1;
+            if (snap.wasUnread) {
+                if (snap.itemSourceKey === 'spam') restoreSpamUnread += 1;
+                else if (snap.itemSourceKey === 'important') restoreImportantUnread += 1;
                 else restoreInboxUnread += 1;
             }
         });
@@ -4782,60 +4699,21 @@ useEffect(() => {
     };
 
     const handleMarkSpam = async (uid, folder = currentFolder, silent = false) => {
-        const strUid = String(parseArchiveTargetUid(uid) || uid);
-        if (!strUid) return;
-        const opKey = `mark:${strUid}`;
-        if (spamInFlightOpsRef.current.has(opKey)) return;
-        spamInFlightOpsRef.current.add(opKey);
-
-        const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
-        let spamItem = activeList.find(m => String(m.uid ?? m.id) === strUid) || null;
-        if (!spamItem && pagesCache.current) {
-            for (const fKey of Object.keys(pagesCache.current)) {
-                if (fKey.endsWith('_total') || fKey === 'spam') continue;
-                const fCache = pagesCache.current[fKey];
-                if (!fCache || typeof fCache !== 'object') continue;
-                for (const pList of Object.values(fCache)) {
-                    if (!Array.isArray(pList)) continue;
-                    const match = pList.find(m => String(m.uid ?? m.id) === strUid);
-                    if (match) {
-                        spamItem = match;
-                        break;
-                    }
-                }
-                if (spamItem) break;
-            }
-        }
-
-        const sourceFolderKey = normalizeFolderKey(folder || spamItem?.folderName || currentFolderRef.current || 'inbox');
-        const wasAlreadySpam = sourceFolderKey === 'spam';
-        const wasUnread = Boolean(spamItem && !spamItem.isRead && !spamItem.read);
-        let removedFromActive = false;
-
+        const strUid = String(uid);
+        let spamItem = null;
         try {
-            const curKey = normalizeFolderKey(currentFolderRef.current);
-            if (curKey !== 'spam') {
-                const filteredActive = activeList.filter(m => String(m.uid ?? m.id) !== strUid);
-                removedFromActive = filteredActive.length !== activeList.length;
-                if (removedFromActive) {
-                    emailsRef.current = filteredActive;
-                    setEmails(filteredActive);
-                    setTotalEmails(prev => Math.max(0, prev - 1));
-                }
-            }
-
-            if (!wasAlreadySpam) {
-                if (typeof pagesCache.current['spam_total'] === 'number') {
-                    pagesCache.current['spam_total'] += 1;
-                }
+            setEmails(prev => {
+                spamItem = prev.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                return prev.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+            });
+            if (spamItem && !spamItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
-                    inbox: wasUnread ? Math.max(0, (c.inbox || 0) - 1) : c.inbox,
-                    unread: wasUnread ? Math.max(0, (c.unread || 0) - 1) : c.unread,
+                    inbox: Math.max(0, (c.inbox || 0) - 1),
+                    unread: Math.max(0, (c.unread || 0) - 1),
                     spam: (c.spam || 0) + 1
                 }));
             }
-
             invalidateCache('spam');
             invalidateCache('inbox');
             invalidateCache('unread');
@@ -4846,169 +4724,56 @@ useEffect(() => {
                 snoozed: getActiveSnoozedCount(user?.email)
             }));
             if (folder) invalidateCache(folder);
-
-            await mailAPI.markSpam(strUid, folder);
-            bumpFolderMutationVersion(['spam', sourceFolderKey, 'inbox', 'unread', 'all-inbox', 'allinbox', 'all-mail', 'allmail']);
-            fetchEmailsSilently('spam', 1);
+            await mailAPI.markSpam(uid, folder);
             if (!silent) toast.success('Reported as spam');
         } catch (error) {
             console.error('Failed to report spam:', error);
-            if (!wasAlreadySpam) {
-                if (typeof pagesCache.current['spam_total'] === 'number') {
-                    pagesCache.current['spam_total'] = Math.max(0, pagesCache.current['spam_total'] - 1);
-                }
+            if (spamItem && !spamItem.isRead) {
                 setUnreadCounts(c => ({
                     ...c,
-                    inbox: wasUnread ? (c.inbox || 0) + 1 : c.inbox,
-                    unread: wasUnread ? (c.unread || 0) + 1 : c.unread,
+                    inbox: (c.inbox || 0) + 1,
+                    unread: (c.unread || 0) + 1,
                     spam: Math.max(0, (c.spam || 0) - 1)
                 }));
             }
             fetchEmails(currentFolderRef.current, true, currentPageRef.current);
             if (!silent) toast.error('Failed to report spam');
-        } finally {
-            spamInFlightOpsRef.current.delete(opKey);
         }
     };
 
     const handleRestoreSpam = async (uid, silent = false) => {
-        const strUid = String(parseArchiveTargetUid(uid) || uid);
-        if (!strUid) return;
-        const opKey = `restore:${strUid}`;
-        if (spamInFlightOpsRef.current.has(opKey)) return;
-        spamInFlightOpsRef.current.add(opKey);
-
-        const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
-        let restoredItem = activeList.find(m => String(m.uid ?? m.id) === strUid) || null;
-        if (!restoredItem && pagesCache.current['spam']) {
-            for (const pList of Object.values(pagesCache.current['spam'])) {
-                if (!Array.isArray(pList)) continue;
-                const match = pList.find(m => String(m.uid ?? m.id) === strUid);
-                if (match) {
-                    restoredItem = match;
-                    break;
-                }
-            }
-        }
-        const wasUnread = Boolean(restoredItem && !restoredItem.isRead && !restoredItem.read);
-
+        const strUid = String(uid);
+        let restoredItem = null;
         try {
-            const curKey = normalizeFolderKey(currentFolderRef.current);
-            const filteredActive = activeList.filter(m => String(m.uid ?? m.id) !== strUid);
-            const removedFromActive = filteredActive.length !== activeList.length;
-            if (removedFromActive) {
-                emailsRef.current = filteredActive;
-                setEmails(filteredActive);
-                if (curKey === 'spam') {
-                    setTotalEmails(prev => Math.max(0, prev - 1));
-                }
+            setEmails(prev => {
+                restoredItem = prev.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                return prev.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+            });
+            if (restoredItem && !restoredItem.isRead) {
+                setUnreadCounts(c => ({
+                    ...c,
+                    spam: Math.max(0, (c.spam || 0) - 1),
+                    inbox: (c.inbox || 0) + 1,
+                    unread: (c.unread || 0) + 1
+                }));
             }
-
-            if (pagesCache.current['spam']) {
-                Object.keys(pagesCache.current['spam']).forEach(pKey => {
-                    if (Array.isArray(pagesCache.current['spam'][pKey])) {
-                        pagesCache.current['spam'][pKey] = pagesCache.current['spam'][pKey].filter(
-                            m => String(m.uid ?? m.id) !== strUid
-                        );
-                    }
-                });
-                if (typeof pagesCache.current['spam_total'] === 'number') {
-                    pagesCache.current['spam_total'] = Math.max(0, pagesCache.current['spam_total'] - 1);
-                }
-            }
-
-            setUnreadCounts(c => ({
-                ...c,
-                spam: Math.max(0, (c.spam || 0) - 1),
-                inbox: wasUnread ? (c.inbox || 0) + 1 : c.inbox,
-                unread: wasUnread ? (c.unread || 0) + 1 : c.unread
-            }));
-
+            invalidateCache('spam');
             invalidateCache('inbox');
             invalidateCache('unread');
-            await mailAPI.restoreSpam(strUid);
-            bumpFolderMutationVersion(['spam', 'inbox', 'unread', 'all-inbox', 'allinbox', 'all-mail', 'allmail']);
-            fetchEmailsSilently('spam', 1);
+            await mailAPI.restoreSpam(uid);
             if (!silent) toast.success('Restored from spam');
         } catch (error) {
             console.error('Failed to restore from spam:', error);
-            if (typeof pagesCache.current['spam_total'] === 'number') {
-                pagesCache.current['spam_total'] += 1;
+            if (restoredItem && !restoredItem.isRead) {
+                setUnreadCounts(c => ({
+                    ...c,
+                    spam: (c.spam || 0) + 1,
+                    inbox: Math.max(0, (c.inbox || 0) - 1),
+                    unread: Math.max(0, (c.unread || 0) - 1)
+                }));
             }
-            setUnreadCounts(c => ({
-                ...c,
-                spam: (c.spam || 0) + 1,
-                inbox: wasUnread ? Math.max(0, (c.inbox || 0) - 1) : c.inbox,
-                unread: wasUnread ? Math.max(0, (c.unread || 0) - 1) : c.unread
-            }));
             fetchEmails(currentFolderRef.current, true, currentPageRef.current);
             if (!silent) toast.error('Failed to restore from spam');
-        } finally {
-            spamInFlightOpsRef.current.delete(opKey);
-        }
-    };
-
-    const handleClearSpam = async (silent = false) => {
-        const curKey = normalizeFolderKey(currentFolderRef.current);
-        const prevEmails = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
-        const prevSpamCache = pagesCache.current['spam'] ? { ...pagesCache.current['spam'] } : null;
-        const prevSpamTotal = typeof pagesCache.current['spam_total'] === 'number'
-            ? pagesCache.current['spam_total']
-            : prevEmails.length;
-
-        if (pendingUndoDeleteRef.current) {
-            const nonSpamPending = (pendingUndoDeleteRef.current.items || []).filter(
-                it => it.fKey !== 'spam' && it.folder?.toLowerCase() !== 'spam'
-            );
-            if (nonSpamPending.length === 0) {
-                if (pendingUndoDeleteRef.current.timerId) clearTimeout(pendingUndoDeleteRef.current.timerId);
-                if (undoCountdownTimerRef.current) clearInterval(undoCountdownTimerRef.current);
-                pendingUndoDeleteRef.current = null;
-                setPendingUndoDelete(null);
-            } else {
-                pendingUndoDeleteRef.current.items = nonSpamPending;
-            }
-        }
-
-        if (curKey === 'spam') {
-            emailsRef.current = [];
-            setEmails([]);
-            setTotalEmails(0);
-        }
-        pagesCache.current['spam'] = { 1: [] };
-        pagesCache.current['spam_total'] = 0;
-        setUnreadCounts(c => ({
-            ...c,
-            spam: 0
-        }));
-        bumpFolderMutationVersion(['spam', 'trash']);
-
-        try {
-            await mailAPI.clearSpam();
-            invalidateCache('trash');
-            if (curKey === 'spam') {
-                await fetchEmails('spam', true, 1, true);
-            } else {
-                fetchEmailsSilently('spam', 1);
-            }
-            if (!silent) toast.success('All spam messages moved to trash', { id: 'delete-all-spam' });
-            return true;
-        } catch (error) {
-            console.error('Failed to clear spam via API:', error);
-            if (prevSpamCache) {
-                pagesCache.current['spam'] = prevSpamCache;
-            }
-            pagesCache.current['spam_total'] = prevSpamTotal;
-            setUnreadCounts(c => ({
-                ...c,
-                spam: prevSpamTotal
-            }));
-            if (curKey === 'spam') {
-                emailsRef.current = prevEmails;
-                setEmails(prevEmails);
-                setTotalEmails(prevSpamTotal);
-            }
-            throw error;
         }
     };
 
@@ -5836,7 +5601,6 @@ useEffect(() => {
             handleUnarchive,
             handleMarkSpam,
             handleRestoreSpam,
-            handleClearSpam,
             handleRestore,
             handleUnsubscribe,
             handleDeleteLabel,
@@ -5931,7 +5695,6 @@ export const useMail = () => {
             isEmailRead: () => false,
             handleMarkSpam: async () => { },
             handleRestoreSpam: async () => { },
-            handleClearSpam: async () => { },
             handleRestore: async () => { },
             handleUnsubscribe: async () => { },
             composeWindows: [],

@@ -17,7 +17,7 @@ const Spam = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleClearSpam, handleArchive, handleSnooze, handleApplyLabel, handleMarkRead, openCompose, matchesDateFilter } = useMail();
+  const { emails, loading, isRefreshing, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleMarkRead, openCompose, matchesDateFilter } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
@@ -55,32 +55,28 @@ const Spam = ({ searchQuery }) => {
 
       let clearedViaApi = false;
       try {
-        if (handleClearSpam) {
-          await handleClearSpam(true);
-          clearedViaApi = true;
-        } else if (mailAPI && mailAPI.clearSpam) {
+        if (mailAPI && mailAPI.clearSpam) {
           await mailAPI.clearSpam();
           clearedViaApi = true;
         }
       } catch (clearErr) {
-        console.warn("Direct clearSpam failed, falling back to batch move-to-trash:", clearErr);
+        console.warn("Direct clearSpam failed, falling back to sequential delete:", clearErr);
       }
 
       if (!clearedViaApi) {
-        const trashTargets = uniqueEmails.map((e) => ({
-          uid: e.uid,
-          folder: e.folderName || 'spam'
-        }));
-        await handleMoveToTrash(trashTargets, 'spam', true);
+        for (const e of uniqueEmails) {
+          try {
+            await handleMoveToTrash(e.uid, e.folderName || 'spam', true);
+          } catch (itemErr) {
+            console.warn(`Failed to move spam message ${e.uid} to trash:`, itemErr);
+          }
+        }
       }
 
       setSelectedIds(new Set());
-      setSelectedEmailOverride(null);
       setSelectedEmailUid(null);
       toast.success("All spam messages moved to trash", { id: "delete-all-spam" });
-      if (!clearedViaApi) {
-        await fetchEmails('spam', true, 1);
-      }
+      await fetchEmails('spam', false, 1);
     } catch (err) {
       console.error("Failed to delete all spam:", err);
       toast.error("Failed to delete all spam messages", { id: "delete-all-spam" });
