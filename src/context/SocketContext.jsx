@@ -5,8 +5,8 @@ import { useAuth } from './AuthContext';
 import { useMail } from './MailContext';
 import toast from 'react-hot-toast';
 import { useNotificationPreferences } from './NotificationPreferenceContext';
-import { refreshAccessToken, parseJwt } from '../services/api';
-import { getAccessToken, getActiveEmail, isAuthRoute, normalizeEmailKey } from '../utils/tokenStorage';
+import { refreshAccessToken, parseJwt, isSessionInvalidated, isTerminalAuthError } from '../services/api';
+import { getAccessToken, getRefreshToken, getActiveEmail, getSessionGeneration, isAuthRoute, normalizeEmailKey, isJwtExpired } from '../utils/tokenStorage';
 
 const SocketContext = createContext();
 
@@ -72,9 +72,13 @@ export const SocketProvider = ({ children }) => {
     // Lifecycle, single-timer, and generation tracking refs
     const clientRef = useRef(null);
     const isConnectingRef = useRef(false);
+    const isConnectedRef = useRef(false);
+    isConnectedRef.current = isConnected;
     const generationRef = useRef(0);
     const reconnectTimerRef = useRef(null);
     const reconnectAttemptsRef = useRef(0);
+    const stompAuthFailuresRef = useRef(0);
+    const lastStompRefreshAttemptRef = useRef(0);
     const useSockJsFallbackRef = useRef(false);
     const messageQueueRef = useRef([]);
     const isAuthenticatedRef = useRef(isAuthenticated);
@@ -93,15 +97,15 @@ export const SocketProvider = ({ children }) => {
             if (ws && ws.readyState === 0) { // WebSocket.CONNECTING
                 // Defer deactivation until handshake completes so browser does not throw error
                 ws.onopen = () => {
-                    try { clientInstance.deactivate(); } catch (e) {}
+                    try { clientInstance.deactivate(); } catch (e) { }
                 };
                 ws.onerror = () => {
-                    try { clientInstance.deactivate(); } catch (e) {}
+                    try { clientInstance.deactivate(); } catch (e) { }
                 };
                 return;
             }
             clientInstance.deactivate();
-        } catch (e) {}
+        } catch (e) { }
     }, []);
 
     const handlePersonalNotification = (data) => {
@@ -180,7 +184,9 @@ export const SocketProvider = ({ children }) => {
     }, []);
 
     const scheduleReconnect = useCallback(() => {
-        if (!isAuthenticatedRef.current) return;
+        if (!isAuthenticatedRef.current || isAuthRoute() || isSessionInvalidated()) return;
+        if (!getAccessToken() && !getRefreshToken()) return;
+        if (stompAuthFailuresRef.current >= 3) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         if (reconnectTimerRef.current) return; // Only ONE reconnect timer at a time!
 
@@ -196,14 +202,14 @@ export const SocketProvider = ({ children }) => {
 
         reconnectTimerRef.current = setTimeout(() => {
             reconnectTimerRef.current = null;
-            if (isAuthenticatedRef.current) {
+            if (isAuthenticatedRef.current && !isAuthRoute() && !isSessionInvalidated()) {
                 connectSocket();
             }
         }, delay);
     }, []);
 
     const connectSocket = useCallback(async () => {
-        if (!isAuthenticatedRef.current) return;
+        if (!isAuthenticatedRef.current || isAuthRoute() || isSessionInvalidated()) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         if (isConnectingRef.current) return;
 
@@ -220,6 +226,8 @@ export const SocketProvider = ({ children }) => {
         }
 
         isConnectingRef.current = true;
+        const startedSessionGen = getSessionGeneration();
+        const startedEmail = normalizeEmailKey(getActiveEmail());
 
         let token = getAccessToken();
         if (!token) {
@@ -232,40 +240,60 @@ export const SocketProvider = ({ children }) => {
         const isExpiredOrNearExpiry = !payload || !payload.exp || Date.now() >= payload.exp * 1000 - 30000;
         if (isExpiredOrNearExpiry) {
             try {
-                token = await refreshAccessToken();
+                token = await refreshAccessToken(token);
             } catch (e) {
+                if (isSessionInvalidated() || isTerminalAuthError(e)) {
+                    isConnectingRef.current = false;
+                    clearReconnectTimer();
+                    return;
+                }
                 console.warn('Could not refresh token prior to STOMP connect:', e?.message);
                 token = null;
             }
         }
-        if (!token) {
+
+        if (
+            !token ||
+            !isAuthenticatedRef.current ||
+            isSessionInvalidated() ||
+            getSessionGeneration() !== startedSessionGen ||
+            normalizeEmailKey(getActiveEmail()) !== startedEmail
+        ) {
             isConnectingRef.current = false;
-            scheduleReconnect();
+            if (!isSessionInvalidated() && isAuthenticatedRef.current && getSessionGeneration() === startedSessionGen) {
+                scheduleReconnect();
+            }
             return;
         }
 
         const currentGen = ++generationRef.current;
         const { wsUrl, sockJsUrl } = getWsEndpoints();
-        const useSockJs = useSockJsFallbackRef.current;
 
         const client = new Client({
             connectHeaders: {
                 Authorization: `Bearer ${token}`
             },
             beforeConnect: async () => {
+                if (!isAuthenticatedRef.current || isSessionInvalidated() || currentGen !== generationRef.current) {
+                    safeDeactivate(client);
+                    return;
+                }
                 let currentToken = getAccessToken();
+                if (currentToken && isJwtExpired(currentToken, 30000)) {
+                    try {
+                        currentToken = await refreshAccessToken(currentToken);
+                    } catch (e) {
+                        if (isSessionInvalidated() || isTerminalAuthError(e)) {
+                            clearReconnectTimer();
+                            safeDeactivate(client);
+                            return;
+                        }
+                    }
+                }
                 if (currentToken) {
-                    const p = parseJwt(currentToken);
-                    if (!p || !p.exp || Date.now() >= p.exp * 1000 - 30000) {
-                        try {
-                            currentToken = await refreshAccessToken();
-                        } catch (e) {}
-                    }
-                    if (currentToken) {
-                        client.connectHeaders = {
-                            Authorization: `Bearer ${currentToken}`
-                        };
-                    }
+                    client.connectHeaders = {
+                        Authorization: `Bearer ${currentToken}`
+                    };
                 }
             },
             connectionTimeout: 10000,
@@ -289,6 +317,7 @@ export const SocketProvider = ({ children }) => {
             isConnectingRef.current = false;
             if (currentGen !== generationRef.current) return;
             reconnectAttemptsRef.current = 0;
+            stompAuthFailuresRef.current = 0;
             clearReconnectTimer();
             setIsConnected(true);
 
@@ -298,9 +327,9 @@ export const SocketProvider = ({ children }) => {
                     try {
                         const data = JSON.parse(message.body);
                         handlePersonalNotification(data);
-                    } catch (e) {}
+                    } catch (e) { }
                 });
-            } catch (err) {}
+            } catch (err) { }
 
             // Flush message queue once open
             while (messageQueueRef.current.length > 0) {
@@ -313,29 +342,73 @@ export const SocketProvider = ({ children }) => {
                         messageQueueRef.current.unshift(queued);
                         break;
                     }
-                } catch (e) {}
+                } catch (e) { }
             }
         };
 
         client.onStompError = async (frame) => {
             isConnectingRef.current = false;
             if (currentGen !== generationRef.current) return;
-            const errorMsg = frame?.headers?.message || '';
-            console.error('STOMP broker reported error:', errorMsg);
+            setIsConnected(false);
 
-            // If session was closed or authentication failed, refresh token before reconnecting
+            const errorMsg = frame?.headers?.message || '';
             const lowerError = errorMsg.toLowerCase();
-            const isAuthOrSessionClosed = lowerError.includes('session closed') ||
-                                          lowerError.includes('authentication') ||
-                                          lowerError.includes('expired') ||
-                                          lowerError.includes('invalid') ||
-                                          lowerError.includes('unauthorized');
-            if (isAuthOrSessionClosed && isAuthenticatedRef.current) {
-                try {
-                    await refreshAccessToken();
-                } catch (e) {
-                    console.warn('Token refresh on STOMP error skipped:', e?.message);
+            const isExplicitAuthError =
+                lowerError.includes('unauthorized') ||
+                lowerError.includes('authentication') ||
+                lowerError.includes('expired') ||
+                lowerError.includes('invalid');
+            const isSessionClosed = lowerError.includes('session closed');
+
+            if (isSessionInvalidated() || !isAuthenticatedRef.current) {
+                clearReconnectTimer();
+                safeDeactivate(client);
+                return;
+            }
+
+            if (isExplicitAuthError || isSessionClosed) {
+                stompAuthFailuresRef.current += 1;
+                if (stompAuthFailuresRef.current <= 2) {
+                    console.warn('STOMP broker reported error:', errorMsg);
                 }
+            } else {
+                console.error('STOMP broker reported error:', errorMsg);
+            }
+
+            // Coordinate STOMP auth failures with the centralized refresh mechanism without creating refresh storms.
+            const currentToken = getAccessToken();
+            const tokenNeedsRefresh = !currentToken || isJwtExpired(currentToken, 30000);
+            const now = Date.now();
+            const canAttemptRefresh =
+                !isSessionInvalidated() &&
+                isAuthenticatedRef.current &&
+                Boolean(getRefreshToken()) &&
+                (isExplicitAuthError || tokenNeedsRefresh) &&
+                (now - lastStompRefreshAttemptRef.current > 10000);
+
+            if (canAttemptRefresh) {
+                lastStompRefreshAttemptRef.current = now;
+                try {
+                    const freshToken = await refreshAccessToken(currentToken);
+                    if (freshToken && currentGen === generationRef.current) {
+                        stompAuthFailuresRef.current = 0;
+                        client.connectHeaders = {
+                            Authorization: `Bearer ${freshToken}`
+                        };
+                    }
+                } catch (e) {
+                    if (isSessionInvalidated() || isTerminalAuthError(e)) {
+                        clearReconnectTimer();
+                        safeDeactivate(client);
+                        return;
+                    }
+                }
+            }
+
+            if (stompAuthFailuresRef.current >= 3) {
+                clearReconnectTimer();
+                safeDeactivate(client);
+                return;
             }
         };
 
@@ -384,7 +457,7 @@ export const SocketProvider = ({ children }) => {
             if (!client.connected || !ws || (ws.readyState !== 1 && ws.readyState !== WebSocket?.OPEN)) {
                 return {
                     id: null,
-                    unsubscribe: () => {}
+                    unsubscribe: () => { }
                 };
             }
             const sub = originalSubscribe(destination, callback, headers);
@@ -394,7 +467,7 @@ export const SocketProvider = ({ children }) => {
                 if (client.connected && currentWs && (currentWs.readyState === 1 || currentWs.readyState === WebSocket?.OPEN)) {
                     try {
                         return originalUnsub(unsubHeaders);
-                    } catch (err) {}
+                    } catch (err) { }
                 }
             };
             return sub;
@@ -415,8 +488,9 @@ export const SocketProvider = ({ children }) => {
     useEffect(() => {
         const handleOnline = () => {
             reconnectAttemptsRef.current = 0;
+            stompAuthFailuresRef.current = 0;
             clearReconnectTimer();
-            if (isAuthenticatedRef.current && (!clientRef.current || !clientRef.current.connected)) {
+            if (isAuthenticatedRef.current && !isSessionInvalidated() && (!clientRef.current || !clientRef.current.connected)) {
                 connectSocket();
             }
         };
@@ -425,7 +499,7 @@ export const SocketProvider = ({ children }) => {
         return () => window.removeEventListener('online', handleOnline);
     }, [connectSocket, clearReconnectTimer]);
 
-    // Listen to token refresh events from api.js to keep STOMP connect headers fresh
+    // Listen to token refresh & session termination events from api.js
     useEffect(() => {
         const handleTokenRefreshed = (e) => {
             const refreshedEmail = normalizeEmailKey(e.detail?.email || '');
@@ -434,29 +508,52 @@ export const SocketProvider = ({ children }) => {
                 return;
             }
             const freshToken = e.detail?.accessToken;
-            if (freshToken && isAuthenticatedRef.current && !isAuthRoute()) {
+            if (freshToken && isAuthenticatedRef.current && !isAuthRoute() && !isSessionInvalidated()) {
+                stompAuthFailuresRef.current = 0;
+                reconnectAttemptsRef.current = 0;
                 if (clientRef.current) {
                     clientRef.current.connectHeaders = {
                         Authorization: `Bearer ${freshToken}`
                     };
                 }
-                // If the socket was disconnected due to expired token, immediately reconnect with the new token
-                if (!isConnected && (!clientRef.current || !clientRef.current.connected)) {
+                // If the socket was disconnected, cleanly reconnect once with the renewed token
+                if (!isConnectedRef.current && !isConnectingRef.current && (!clientRef.current || (!clientRef.current.connected && !clientRef.current.active))) {
                     clearReconnectTimer();
                     connectSocket();
                 }
             }
         };
 
-        window.addEventListener('bnx-token-refreshed', handleTokenRefreshed);
-        return () => window.removeEventListener('bnx-token-refreshed', handleTokenRefreshed);
-    }, [connectSocket, clearReconnectTimer, isConnected]);
-
-    useEffect(() => {
-        if (!isAuthenticated || isAuthRoute()) {
+        const handleSessionEnded = () => {
             generationRef.current += 1;
             clearReconnectTimer();
             isConnectingRef.current = false;
+            stompAuthFailuresRef.current = 0;
+            if (clientRef.current) {
+                safeDeactivate(clientRef.current);
+                clientRef.current = null;
+            }
+            setStompClient(null);
+            setIsConnected(false);
+            messageQueueRef.current = [];
+        };
+
+        window.addEventListener('bnx-token-refreshed', handleTokenRefreshed);
+        window.addEventListener('bnx-session-expired', handleSessionEnded);
+        window.addEventListener('bnx-external-logout', handleSessionEnded);
+        return () => {
+            window.removeEventListener('bnx-token-refreshed', handleTokenRefreshed);
+            window.removeEventListener('bnx-session-expired', handleSessionEnded);
+            window.removeEventListener('bnx-external-logout', handleSessionEnded);
+        };
+    }, [connectSocket, clearReconnectTimer, safeDeactivate]);
+
+    useEffect(() => {
+        if (!isAuthenticated || isAuthRoute() || isSessionInvalidated()) {
+            generationRef.current += 1;
+            clearReconnectTimer();
+            isConnectingRef.current = false;
+            stompAuthFailuresRef.current = 0;
             if (clientRef.current) {
                 safeDeactivate(clientRef.current);
                 clientRef.current = null;
@@ -469,6 +566,8 @@ export const SocketProvider = ({ children }) => {
 
         // Clear any pending outbound messages from previous account before establishing new socket
         messageQueueRef.current = [];
+        stompAuthFailuresRef.current = 0;
+        reconnectAttemptsRef.current = 0;
 
         // Only establish connection if not already connected or actively connecting
         if (!clientRef.current || (!clientRef.current.connected && !clientRef.current.active)) {
@@ -509,14 +608,14 @@ export const SocketProvider = ({ children }) => {
                     try {
                         const currentWs = clientRef.current?.webSocket;
                         if (
-                            clientRef.current && 
-                            clientRef.current.connected && 
-                            currentWs && 
+                            clientRef.current &&
+                            clientRef.current.connected &&
+                            currentWs &&
                             (currentWs.readyState === 1 || currentWs.readyState === WebSocket?.OPEN)
                         ) {
                             rawSub.unsubscribe();
                         }
-                    } catch (e) {}
+                    } catch (e) { }
                 }
             };
         } catch (e) {

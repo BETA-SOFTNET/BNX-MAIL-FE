@@ -1,5 +1,5 @@
 import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import { mailAPI, api } from '../services/api';
+import { mailAPI, api, isSessionInvalidated, isMailboxAuthError, isTerminalAuthError } from '../services/api';
 import { API_ENDPOINTS } from '../Data/constants';
 import { useAuth } from './AuthContext';
 import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
@@ -479,6 +479,9 @@ const MailContext = createContext();
 
 export const MailProvider = ({ children }) => {
     const { user } = useAuth();
+    const userRef = useRef(user);
+    userRef.current = user;
+    const activeUserKey = normalizeEmailKey(user?.email) || (user?.userId ? String(user.userId) : '');
     const { emailsPerPage: limit } = useTheme();
     const notifPrefs = useNotificationPreferences();
     const notifPrefsRef = useRef(notifPrefs);
@@ -609,7 +612,7 @@ export const MailProvider = ({ children }) => {
         }));
     }, [user?.email]);
 
-    // Reset folder page caches, emails, and All Inbox status when switching accounts or user profiles
+    // Reset folder page caches, emails, and loading/error states strictly when active account identity changes
     useEffect(() => {
         pagesCache.current = {};
         recentlyArchivedRef.current.clear();
@@ -635,15 +638,19 @@ export const MailProvider = ({ children }) => {
         setEmails([]);
         setTotalEmails(0);
         setLabels([]);
+        setFetchError(null);
+        setLoading(false);
+        setIsRefreshing(false);
+        isRefreshingRef.current = false;
         setUnreadCounts({
             inbox: 0,
             unread: 0,
             spam: 0,
             trash: 0,
             important: 0,
-            snoozed: getActiveSnoozedCount(user?.email)
+            snoozed: getActiveSnoozedCount(userRef.current?.email)
         });
-    }, [user?.email, user, invalidateCache]);
+    }, [activeUserKey, invalidateCache]);
 
     // Invalidate cached pages whenever items-per-page limit changes so page sizes remain consistent
     useEffect(() => {
@@ -1014,10 +1021,14 @@ export const MailProvider = ({ children }) => {
             : (page !== null && page !== undefined ? page : currentPageRef.current);
 
         updateCurrentPage(targetPage);
-        if (!user) return;
+        const activeUser = userRef.current;
+        if (!activeUser || isAuthRoute() || isSessionInvalidated()) return;
         const startedGen = getSessionGeneration();
-        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
-        if (!silent || force) setLoading(true);
+        const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
+        if (!silent || force) {
+            setLoading(true);
+            setFetchError(null);
+        }
         if (force) {
             setIsRefreshing(true);
             isRefreshingRef.current = true;
@@ -1034,6 +1045,7 @@ export const MailProvider = ({ children }) => {
                 return;
             }
             if (res.data?.success) {
+                setFetchError(null);
                 const data = res.data.data;
                 const totalCount = data.totalCount || 0;
                 setTotalEmails(totalCount);
@@ -1097,8 +1109,17 @@ export const MailProvider = ({ children }) => {
                 setEmails(finalEmails);
             }
         } catch (error) {
-            console.error('Failed to fetch label emails:', error);
-            toast.error(error?.response?.data?.message || 'Failed to load labeled emails');
+            if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED' || error?.message === 'canceled' || getSessionGeneration() !== startedGen) {
+                return;
+            }
+            const msg = error?.response?.data?.message || error?.message || 'Failed to load labeled emails';
+            setFetchError(msg);
+            if (isMailboxAuthError(error)) {
+                toast.error(msg, { id: 'bnx-mailbox-auth-error' });
+            } else if (!isSessionInvalidated() && !isTerminalAuthError(error) && error?.response?.status !== 401) {
+                console.error('Failed to fetch label emails:', error);
+                if (!silent) toast.error(msg);
+            }
         } finally {
             if (force) {
                 setIsRefreshing(false);
@@ -1106,7 +1127,7 @@ export const MailProvider = ({ children }) => {
             }
             setLoading(false);
         }
-    }, [user, limit, updateCurrentPage]);
+    }, [activeUserKey, limit, updateCurrentPage]);
 
     const getStarredWithDrafts = useCallback(async (targetPage = 1, pageLimit = limit, force = false) => {
         let apiEmails = [];
@@ -1245,8 +1266,9 @@ export const MailProvider = ({ children }) => {
     }, []);
 
     const fetchAllInboxEmails = useCallback(async (targetPage = 1, pageLimit = limit) => {
+        const activeUser = userRef.current;
         // Personal accounts or unauthorized users must never access or fetch All Inbox
-        if (!canAccessAllInbox(user)) {
+        if (!canAccessAllInbox(activeUser)) {
             return {
                 data: {
                     success: true,
@@ -1265,8 +1287,8 @@ export const MailProvider = ({ children }) => {
             sessions = sessionsStr ? JSON.parse(sessionsStr) : {};
         } catch (e) { }
 
-        const currentEmail = (user?.email || '').trim().toLowerCase();
-        const authorizedBusinessEmails = getAssociatedBusinessEmails(user, sessions);
+        const currentEmail = (activeUser?.email || '').trim().toLowerCase();
+        const authorizedBusinessEmails = getAssociatedBusinessEmails(activeUser, sessions);
         const authorizedEmailSet = new Set(authorizedBusinessEmails.map(e => e.trim().toLowerCase()));
 
         // Filter sessions so we ONLY query authorized accounts belonging to the current business
@@ -1359,7 +1381,7 @@ export const MailProvider = ({ children }) => {
                 }
             }
         };
-    }, [user, limit, fetchAllPages]);
+    }, [activeUserKey, limit, fetchAllPages]);
 
     const fetchAllMailEmails = useCallback(async (targetPage = 1, pageLimit = limit) => {
         const startedGen = getSessionGeneration();
@@ -1423,7 +1445,7 @@ export const MailProvider = ({ children }) => {
             labelsListPromise
         ]);
 
-        if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+        if (isSessionInvalidated() || getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
             return { data: { success: false, data: { emails: [], totalCount: 0, unreadCount: 0 } } };
         }
 
@@ -1621,7 +1643,7 @@ export const MailProvider = ({ children }) => {
             }
         }
 
-        if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+        if (isSessionInvalidated() || getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
             return { data: { success: false, data: { emails: [], totalCount: 0, unreadCount: 0 } } };
         }
 
@@ -1984,9 +2006,10 @@ export const MailProvider = ({ children }) => {
     }, [user, labels, isEmailStarred, isEmailImportant, attachStoredSystemLabels, updateSentEmailLabels]);
 
     const fetchEmailsSilently = useCallback(async (folder, page = null) => {
-        if (!user || isAuthRoute() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+        const activeUser = userRef.current;
+        if (!activeUser || isAuthRoute() || isSessionInvalidated() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
         const startedGen = getSessionGeneration();
-        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
+        const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
         const folderKey = folder.toLowerCase();
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
         const startMutVer = getFolderMutationVersion(folderKey);
@@ -2092,7 +2115,7 @@ export const MailProvider = ({ children }) => {
                         spam: unread
                     }));
                 } else if (countKey === 'allinbox') {
-                    const unread = canAccessAllInbox(user) ? normalizedEmails.filter(e => !e.isRead).length : 0;
+                    const unread = canAccessAllInbox(userRef.current) ? normalizedEmails.filter(e => !e.isRead).length : 0;
                     setUnreadCounts(prev => ({
                         ...prev,
                         allinbox: unread
@@ -2127,15 +2150,15 @@ export const MailProvider = ({ children }) => {
                 // Timeout on silent refresh, will retry on next cycle
             } else if (e?.message === 'Network Error' || e?.code === 'ERR_NETWORK') {
                 // Transient network glitch or connection reset; background sync will retry on next interval
-            } else if (e?.response?.status === 401) {
-                // Auth error handled by interceptor, suppress noisy repetitive background logs
+            } else if (isSessionInvalidated() || isTerminalAuthError(e) || e?.response?.status === 401) {
+                // Auth error handled by centralized interceptor, suppress noisy repetitive background logs
             } else if (e?.name !== 'CanceledError' && e?.code !== 'ERR_CANCELED') {
                 console.warn(`[Silent Refresh] Background sync skipped for ${folder}:`, e?.message || e);
             }
         } finally {
             silentFetchInFlight.current.delete(reqKey);
         }
-    }, [user, limit, getFolderMutationVersion, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
+    }, [activeUserKey, limit, getFolderMutationVersion, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
 
     const fetchEmails = useCallback(async (folder = currentFolderRef.current, silent = false, page = null, force = false) => {
         const folderKey = (folder || currentFolderRef.current).toLowerCase();
@@ -2152,9 +2175,17 @@ export const MailProvider = ({ children }) => {
 
         updateCurrentPage(targetPage);
 
-        if (!user || isAuthRoute()) return;
+        const activeUser = userRef.current;
+        if (!activeUser || isAuthRoute() || isSessionInvalidated()) {
+            setLoading(false);
+            if (force) {
+                setIsRefreshing(false);
+                isRefreshingRef.current = false;
+            }
+            return;
+        }
         const startedGen = getSessionGeneration();
-        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
+        const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
 
         if (force) {
             invalidateCache(folderKey);
@@ -2302,7 +2333,7 @@ export const MailProvider = ({ children }) => {
                         } else if (countKey === 'unread') {
                             next.inbox = unread;
                         } else if (countKey === 'allinbox') {
-                            next.allinbox = canAccessAllInbox(user) ? unread : 0;
+                            next.allinbox = canAccessAllInbox(userRef.current) ? unread : 0;
                         } else if (countKey === 'allmail') {
                             next.allmail = unread;
                         }
@@ -2319,8 +2350,7 @@ export const MailProvider = ({ children }) => {
                         const validPage = totalPages;
                         updateCurrentPage(validPage);
                         if (validPage !== targetPage) {
-                            fetchEmails(folder, silent, validPage, force);
-                            return;
+                            return await fetchEmails(folder, silent, validPage, force);
                         }
                     }
 
@@ -2333,10 +2363,30 @@ export const MailProvider = ({ children }) => {
                 }
             }
         } catch (error) {
-            setFetchError(error?.response?.data?.message || error?.message || 'Failed to load emails');
-            if (!silent) {
+            if (
+                error?.name === 'CanceledError' ||
+                error?.code === 'ERR_CANCELED' ||
+                error?.message === 'canceled' ||
+                getSessionGeneration() !== startedGen
+            ) {
+                return;
+            }
+
+            const errMsg = error?.response?.data?.message || error?.message || 'Failed to load emails';
+            setFetchError(errMsg);
+
+            if (isMailboxAuthError(error)) {
+                console.warn(`Mailbox auth failed for ${folder}:`, errMsg);
+                if (!silent) {
+                    toast.error(errMsg, { id: 'bnx-mailbox-auth-error' });
+                }
+            } else if (isSessionInvalidated() || isTerminalAuthError(error) || error?.response?.status === 401) {
+                // Centralized api.js interceptor handles single session-expired notification and redirect;
+                // never spam duplicate per-request "Session expired" toasts.
+                console.warn(`Auth rejection while fetching ${folder}:`, errMsg);
+            } else if (!silent) {
                 console.error(`Failed to fetch ${folder}:`, error);
-                toast.error(error?.response?.data?.message || (force ? `Failed to refresh ${folder}` : `Failed to load ${folder}`));
+                toast.error(force ? `Failed to refresh ${folder}: ${errMsg}` : errMsg);
             }
         } finally {
             activeFetchInFlight.current.delete(reqKey);
@@ -2351,11 +2401,12 @@ export const MailProvider = ({ children }) => {
     const fetchPromise = runFetch();
     activeFetchInFlight.current.set(reqKey, fetchPromise);
     return fetchPromise;
-}, [user, limit, getFolderMutationVersion, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
+}, [activeUserKey, limit, getFolderMutationVersion, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
 
 // Restore real-time folder emails automatically when network recovers
 useEffect(() => {
     const handleOnline = () => {
+        if (!userRef.current || isAuthRoute() || isSessionInvalidated()) return;
         if (currentFolderRef.current) {
             fetchEmails(currentFolderRef.current, true, currentPageRef.current, true);
         }
@@ -2365,6 +2416,7 @@ useEffect(() => {
 }, [fetchEmails]);
 
     const refreshEmails = useCallback(async (folder) => {
+        if (!userRef.current || isAuthRoute() || isSessionInvalidated()) return;
         if (isRefreshingRef.current) return;
         isRefreshingRef.current = true;
         setIsRefreshing(true);
@@ -2381,8 +2433,16 @@ useEffect(() => {
                 await fetchEmails(targetFolder, false, targetPage, true);
             }
         } catch (err) {
-            console.error(`Failed to refresh ${targetFolder}:`, err);
-            toast.error(err?.response?.data?.message || `Failed to refresh ${targetFolder}`);
+            if (
+                err?.name !== 'CanceledError' &&
+                err?.code !== 'ERR_CANCELED' &&
+                !isSessionInvalidated() &&
+                !isTerminalAuthError(err) &&
+                !isMailboxAuthError(err) &&
+                err?.response?.status !== 401
+            ) {
+                console.error(`Failed to refresh ${targetFolder}:`, err);
+            }
         } finally {
             setIsRefreshing(false);
             setLoading(false);
@@ -2391,12 +2451,13 @@ useEffect(() => {
     }, [fetchEmails, fetchLabelEmails]);
 
     const fetchLabels = useCallback(async () => {
-        if (!user || isAuthRoute()) {
+        const activeUser = userRef.current;
+        if (!activeUser || isAuthRoute() || isSessionInvalidated()) {
             setLabels([]);
             return;
         }
         const startedGen = getSessionGeneration();
-        const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
+        const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
         try {
             const res = await mailAPI.getLabels();
             if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
@@ -2406,24 +2467,32 @@ useEffect(() => {
                 setLabels(res.data.data || []);
             }
         } catch (error) {
-            console.error('Failed to fetch labels:', error);
+            if (
+                error?.name !== 'CanceledError' &&
+                error?.code !== 'ERR_CANCELED' &&
+                !isSessionInvalidated() &&
+                !isTerminalAuthError(error) &&
+                error?.response?.status !== 401
+            ) {
+                console.error('Failed to fetch labels:', error);
+            }
         }
-    }, [user]);
+    }, [activeUserKey]);
 
     useEffect(() => {
-        if (user) {
+        if (activeUserKey) {
             setLabels([]);
             fetchLabels();
         } else {
             setLabels([]);
         }
-    }, [user, fetchLabels]);
+    }, [activeUserKey, fetchLabels]);
 
     useEffect(() => {
-        if (user?.email) {
+        if (activeUserKey) {
             fetchEmailsSilently('sent');
         }
-    }, [user?.email, fetchEmailsSilently]);
+    }, [activeUserKey, fetchEmailsSilently]);
 
     const handlePageChange = useCallback((newPage) => {
         if (currentFolderRef.current.startsWith('label-')) {
@@ -2436,11 +2505,11 @@ useEffect(() => {
 
     // Background auto-polling for new emails and unread counts every 45 seconds (serialized to prevent connection flooding)
     useEffect(() => {
-        if (!user) return;
+        if (!activeUserKey) return;
 
         let isSyncing = false;
         const syncAllMailStatus = async () => {
-            if (isSyncing || isAuthRoute() || document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+            if (isSyncing || isAuthRoute() || isSessionInvalidated() || document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
             const isChatMode = typeof window !== 'undefined' &&
                 (window.location.pathname.startsWith('/colab') ||
                     window.location.pathname.startsWith('/chat') ||
@@ -2457,18 +2526,25 @@ useEffect(() => {
                     await fetchEmails(cur, true, currentPageRef.current);
                 }
 
+                if (isSessionInvalidated()) return;
+
                 // Keep inbox counts synced sequentially if not currently in inbox
                 if (cur !== 'inbox' && cur !== 'all-inbox' && cur !== 'allinbox') {
                     await fetchEmailsSilently('inbox');
                 }
+
+                if (isSessionInvalidated()) return;
 
                 // Keep cached All Mail synchronized with newly received/moved emails
                 if (cur !== 'all-mail' && cur !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
                     await fetchEmailsSilently('all-mail');
                 }
 
+                if (isSessionInvalidated()) return;
+
                 // If there are starred scheduled emails that have reached delivery time, fetch sent emails to migrate stars
-                const map = getStoredStarredEmailsMap(user?.email);
+                const currentUserEmail = userRef.current?.email;
+                const map = getStoredStarredEmailsMap(currentUserEmail);
                 let hasPastDueScheduled = false;
                 const now = Date.now();
                 for (const [k, item] of map.entries()) {
@@ -2484,13 +2560,15 @@ useEffect(() => {
                     await fetchEmailsSilently('sent');
                 }
 
+                if (isSessionInvalidated()) return;
+
                 // Check if any snoozed emails have reached wake-up time
-                const dueSnoozed = getDueSnoozedEmails(user?.email);
+                const dueSnoozed = getDueSnoozedEmails(currentUserEmail);
                 if (dueSnoozed.length > 0) {
                     const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
                     const dueMsgIds = new Set(dueSnoozed.map(d => normalizeMessageId(d.messageId)).filter(Boolean));
                     dueSnoozed.forEach(item => {
-                        markEmailReturned(user?.email, item.uid || item.messageId);
+                        markEmailReturned(currentUserEmail, item.uid || item.messageId);
                         if (notifPrefsRef.current?.snoozedNotifications) {
                             toast(`Snoozed email "${item.subject || 'Reminder'}" is now back in Inbox`, {
                                 icon: '⏰',
@@ -2512,7 +2590,7 @@ useEffect(() => {
                     // Synchronize sidebar Snoozed count
                     setUnreadCounts(prev => ({
                         ...prev,
-                        snoozed: getActiveSnoozedCount(user?.email)
+                        snoozed: getActiveSnoozedCount(currentUserEmail)
                     }));
 
                     if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
@@ -2532,11 +2610,12 @@ useEffect(() => {
         const interval = setInterval(syncAllMailStatus, 45000);
 
         return () => clearInterval(interval);
-    }, [user, fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, patchAllMailState]);
+    }, [activeUserKey, fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, patchAllMailState]);
 
     useEffect(() => {
-        if (!user) return;
+        if (!activeUserKey) return;
         const handleScheduledChanged = () => {
+            if (isSessionInvalidated()) return;
             invalidateCache('scheduled');
             const curLower = currentFolderRef.current?.toLowerCase() || '';
             if (curLower === 'all-mail' || curLower === 'allmail' || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
@@ -2545,18 +2624,19 @@ useEffect(() => {
         };
         window.addEventListener('bnx_scheduled_changed', handleScheduledChanged);
         return () => window.removeEventListener('bnx_scheduled_changed', handleScheduledChanged);
-    }, [user, invalidateCache, fetchEmailsSilently]);
+    }, [activeUserKey, invalidateCache, fetchEmailsSilently]);
 
     useEffect(() => {
-        if (!user) return;
+        if (!activeUserKey) return;
         const checkSnoozeReturns = () => {
-            if (isAuthRoute()) return;
-            const dueSnoozed = getDueSnoozedEmails(user?.email);
+            if (isAuthRoute() || isSessionInvalidated()) return;
+            const currentUserEmail = userRef.current?.email;
+            const dueSnoozed = getDueSnoozedEmails(currentUserEmail);
             if (dueSnoozed.length > 0) {
                 const dueIds = new Set(dueSnoozed.map(d => String(d.uid)));
                 const dueMsgIds = new Set(dueSnoozed.map(d => normalizeMessageId(d.messageId)).filter(Boolean));
                 dueSnoozed.forEach(item => {
-                    markEmailReturned(user?.email, item.uid || item.messageId);
+                    markEmailReturned(currentUserEmail, item.uid || item.messageId);
                     if (notifPrefsRef.current?.snoozedNotifications) {
                         toast(`Snoozed email "${item.subject || 'Reminder'}" is now back in Inbox`, {
                             icon: '⏰',
@@ -2578,7 +2658,7 @@ useEffect(() => {
                 // Synchronize sidebar Snoozed count
                 setUnreadCounts(prev => ({
                     ...prev,
-                    snoozed: getActiveSnoozedCount(user?.email)
+                    snoozed: getActiveSnoozedCount(currentUserEmail)
                 }));
 
                 if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
@@ -2589,7 +2669,7 @@ useEffect(() => {
                 }
             } else {
                 // Keep sidebar Snoozed count synchronized with active snoozed list
-                const currentCount = getActiveSnoozedCount(user?.email);
+                const currentCount = getActiveSnoozedCount(currentUserEmail);
                 setUnreadCounts(prev => {
                     if (prev.snoozed !== currentCount) {
                         return { ...prev, snoozed: currentCount };
@@ -2601,7 +2681,7 @@ useEffect(() => {
 
         const timer = setInterval(checkSnoozeReturns, 5000);
         return () => clearInterval(timer);
-    }, [user, fetchEmailsSilently, invalidateCache]);
+    }, [activeUserKey, fetchEmailsSilently, invalidateCache]);
 
     const handleToggleStar = useCallback(async (uid, folder, emailObj = null) => {
         if (!uid && uid !== 0) return;
@@ -3543,7 +3623,9 @@ useEffect(() => {
                 } else {
                     fetchEmails(currentFolderRef.current, true, currentPageRef.current);
                 }
-                if (!isSilent) toast.error('Session expired. Please log in again.');
+                if (!isSilent && isMailboxAuthError(error)) {
+                    toast.error(error?.response?.data?.message || 'Mailbox authentication failed.', { id: 'bnx-mailbox-auth-error' });
+                }
                 throw error;
             }
             // Keep optimistic local snooze so email remains snoozed on frontend

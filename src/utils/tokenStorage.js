@@ -45,7 +45,7 @@ export const isAuthRoute = () => {
     );
 };
 
-const extractJwtPayload = (token) => {
+export const extractJwtPayload = (token) => {
     if (!token || typeof token !== 'string') return null;
     try {
         const parts = token.split('.');
@@ -63,6 +63,40 @@ const extractJwtPayload = (token) => {
     } catch {
         return null;
     }
+};
+
+export const getJwtExpirationMs = (token) => {
+    const payload = extractJwtPayload(token);
+    if (!payload || typeof payload.exp !== 'number') return null;
+    return payload.exp * 1000;
+};
+
+export const isJwtExpired = (token, skewMs = 0) => {
+    const expMs = getJwtExpirationMs(token);
+    if (expMs === null) return false;
+    return Date.now() >= expMs - skewMs;
+};
+
+const inTabLocks = new Map();
+
+/**
+ * Serializes token refresh per account across tabs (via Web Locks API when available)
+ * and within the tab so concurrent requests or tabs never trigger duplicate refreshes.
+ */
+export const withSessionRefreshLock = async (email, taskFn) => {
+    const lockKey = `bnx_refresh_${normalizeEmailKey(email) || 'default'}`;
+    if (isBrowser && typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+        return navigator.locks.request(lockKey, async () => taskFn());
+    }
+    const prev = inTabLocks.get(lockKey) || Promise.resolve();
+    const next = prev.catch(() => {}).then(() => taskFn());
+    const wrapped = next.finally(() => {
+        if (inTabLocks.get(lockKey) === wrapped) {
+            inTabLocks.delete(lockKey);
+        }
+    });
+    inTabLocks.set(lockKey, wrapped);
+    return next;
 };
 
 export const doesTokenMatchProfile = (token, emailOrProfile) => {
@@ -126,7 +160,8 @@ export const getAccessToken = () => {
             if (emails.length > 0) {
                 const defaultEmail = normalizeEmailKey(emails[0]);
                 const defaultSession = sessions[emails[0]] || sessions[defaultEmail];
-                if (defaultSession?.accessToken) {
+                const isRefreshDead = defaultSession?.refreshToken && isJwtExpired(defaultSession.refreshToken);
+                if (defaultSession?.accessToken && !isRefreshDead) {
                     sessionStorage.setItem(KEYS.ACCESS_TOKEN, defaultSession.accessToken);
                     if (defaultSession.refreshToken) sessionStorage.setItem(KEYS.REFRESH_TOKEN, defaultSession.refreshToken);
                     if (defaultSession.userProfile) {
@@ -181,7 +216,7 @@ export const getRefreshToken = () => {
                 return token;
             }
         }
-    } catch (e) {}
+    } catch (e) { }
     return null;
 };
 
@@ -201,7 +236,7 @@ export const getUserProfile = () => {
             sessionStorage.setItem(KEYS.USER_PROFILE, localRaw);
             return JSON.parse(localRaw);
         }
-    } catch (e) {}
+    } catch (e) { }
     return null;
 };
 
@@ -231,7 +266,7 @@ export const getActiveEmail = () => {
             sessionStorage.setItem(KEYS.ACTIVE_EMAIL, clean);
             return clean;
         }
-    } catch (e) {}
+    } catch (e) { }
     return '';
 };
 
@@ -257,7 +292,7 @@ export const setAuthSession = ({ accessToken, refreshToken, userProfile, activeE
         localStorage.removeItem(KEYS.REFRESH_TOKEN);
         localStorage.removeItem(KEYS.USER_PROFILE);
         localStorage.removeItem(KEYS.ACTIVE_EMAIL);
-    } catch {}
+    } catch { }
 
     if (accessToken) sessionStorage.setItem(KEYS.ACCESS_TOKEN, accessToken);
     if (refreshToken) sessionStorage.setItem(KEYS.REFRESH_TOKEN, refreshToken);
@@ -308,7 +343,7 @@ export const saveStoredSession = (email, sessionData) => {
             delete sessions[email];
         }
         localStorage.setItem(KEYS.SESSIONS, JSON.stringify(sessions));
-    } catch (e) {}
+    } catch (e) { }
 };
 
 export const saveAllStoredSessions = (sessions) => {
@@ -331,7 +366,7 @@ export const saveAllStoredSessions = (sessions) => {
             }
         }
         localStorage.setItem(KEYS.SESSIONS, JSON.stringify(cleaned));
-    } catch (e) {}
+    } catch (e) { }
 };
 
 export const removeStoredSession = (email) => {
@@ -351,7 +386,7 @@ export const removeStoredSession = (email) => {
         if (changed) {
             saveAllStoredSessions(sessions);
         }
-    } catch (e) {}
+    } catch (e) { }
 };
 
 export const clearAllStoredSessions = () => {
@@ -363,28 +398,63 @@ export const clearAllStoredSessions = () => {
         localStorage.removeItem(KEYS.USER_PROFILE);
         localStorage.removeItem(KEYS.ACTIVE_EMAIL);
         localStorage.removeItem(KEYS.TEMP_TOKEN);
-    } catch (e) {}
+    } catch (e) { }
 };
 
 // Cross-tab synchronization:
-// When another tab rotates or refreshes the access token for the SAME active account,
-// sync tokens into this tab's sessionStorage strictly after verifying token identity.
+// When another tab rotates/refreshes tokens OR logs out the SAME active account,
+// keep this tab's sessionStorage strictly synchronized without affecting other accounts.
 if (isBrowser) {
     window.addEventListener('storage', (event) => {
-        if (event.key === KEYS.SESSIONS && event.newValue) {
-            try {
-                const sessions = JSON.parse(event.newValue);
-                const activeEmail = normalizeEmailKey(getActiveEmail());
-                const session = activeEmail ? sessions[activeEmail] : null;
-                if (activeEmail && session) {
-                    if (session.accessToken && doesTokenMatchProfile(session.accessToken, session.userProfile || activeEmail)) {
-                        sessionStorage.setItem(KEYS.ACCESS_TOKEN, session.accessToken);
-                    }
-                    if (session.refreshToken) {
-                        sessionStorage.setItem(KEYS.REFRESH_TOKEN, session.refreshToken);
+        if (event.key !== KEYS.SESSIONS) return;
+        try {
+            const activeEmail = normalizeEmailKey(getActiveEmail());
+            if (!activeEmail) return;
+
+            const newSessions = event.newValue ? JSON.parse(event.newValue) : {};
+            const oldSessions = event.oldValue ? JSON.parse(event.oldValue) : {};
+            const hadSessionBefore = Boolean(oldSessions[activeEmail]);
+            const session = newSessions[activeEmail] || null;
+
+            if (!session && hadSessionBefore) {
+                clearAuthSession();
+                window.dispatchEvent(new CustomEvent('bnx-external-logout', {
+                    detail: { email: activeEmail }
+                }));
+                return;
+            }
+
+            if (session) {
+                const currentAccess = sessionStorage.getItem(KEYS.ACCESS_TOKEN);
+                const currentRefresh = sessionStorage.getItem(KEYS.REFRESH_TOKEN);
+                const incomingAccess = session.accessToken;
+                const incomingRefresh = session.refreshToken;
+                let updatedAccess = null;
+
+                if (incomingAccess && doesTokenMatchProfile(incomingAccess, session.userProfile || activeEmail)) {
+                    const currentExp = getJwtExpirationMs(currentAccess) || 0;
+                    const incomingExp = getJwtExpirationMs(incomingAccess) || 0;
+                    if (!currentAccess || incomingExp >= currentExp) {
+                        if (incomingAccess !== currentAccess) {
+                            sessionStorage.setItem(KEYS.ACCESS_TOKEN, incomingAccess);
+                            updatedAccess = incomingAccess;
+                        }
                     }
                 }
-            } catch (e) {}
-        }
+                if (incomingRefresh && incomingRefresh !== currentRefresh) {
+                    sessionStorage.setItem(KEYS.REFRESH_TOKEN, incomingRefresh);
+                }
+                if (updatedAccess) {
+                    window.dispatchEvent(new CustomEvent('bnx-token-refreshed', {
+                        detail: {
+                            accessToken: updatedAccess,
+                            refreshToken: incomingRefresh || currentRefresh,
+                            email: activeEmail,
+                            fromStorageSync: true
+                        }
+                    }));
+                }
+            }
+        } catch (e) {}
     });
 }

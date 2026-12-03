@@ -1,5 +1,5 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
-import { authAPI, userAPI, refreshAccessToken, parseJwt, resetRefreshState, clearAllApiCaches } from '../services/api';
+import React, { createContext, useState, useContext, useEffect, useRef } from 'react';
+import { authAPI, userAPI, refreshAccessToken, parseJwt, resetRefreshState, clearAllApiCaches, isSessionInvalidated } from '../services/api';
 import {
     getAccessToken,
     getRefreshToken,
@@ -15,7 +15,8 @@ import {
     getSessionGeneration,
     normalizeEmailKey,
     isAuthRoute,
-    doesTokenMatchProfile
+    doesTokenMatchProfile,
+    isJwtExpired
 } from '../utils/tokenStorage';
 
 const AuthContext = createContext();
@@ -69,8 +70,23 @@ export const AuthProvider = ({ children }) => {
 
         // 1. Check if the current browser tab already has an active session in sessionStorage
         const token = getAccessToken();
+        const refreshToken = getRefreshToken();
         const profile = getUserProfile();
         const activeEmail = normalizeEmailKey(getActiveEmail());
+
+        const isSessionDead =
+            (refreshToken && isJwtExpired(refreshToken)) ||
+            (token && isJwtExpired(token) && !refreshToken);
+
+        if (isSessionDead) {
+            if (activeEmail) removeStoredSession(activeEmail);
+            clearAuthSession();
+            clearAllApiCaches();
+            setIsAuthenticated(false);
+            setUser(null);
+            setLoading(false);
+            return () => { cancelled = true; };
+        }
 
         if (token && profile && doesTokenMatchProfile(token, profile)) {
             setIsAuthenticated(true);
@@ -90,7 +106,7 @@ export const AuthProvider = ({ children }) => {
                 const minimalProfile = { email: jwtEmail, userId: payload?.userId };
                 setAuthSession({
                     accessToken: token,
-                    refreshToken: getRefreshToken() || '',
+                    refreshToken: refreshToken || '',
                     userProfile: minimalProfile,
                     activeEmail: jwtEmail
                 });
@@ -110,12 +126,18 @@ export const AuthProvider = ({ children }) => {
             if (emails.length > 0) {
                 const targetEmail = normalizeEmailKey((activeEmail && sessions[activeEmail]) ? activeEmail : emails[0]);
                 const targetSession = sessions[targetEmail] || sessions[emails[0]];
+                const targetRefresh = targetSession?.refreshToken || '';
+                const isTargetDead =
+                    (targetRefresh && isJwtExpired(targetRefresh)) ||
+                    (targetSession?.accessToken && isJwtExpired(targetSession.accessToken) && !targetRefresh);
 
-                if (targetSession?.accessToken && targetSession?.userProfile &&
+                if (isTargetDead) {
+                    if (targetEmail) removeStoredSession(targetEmail);
+                } else if (targetSession?.accessToken && targetSession?.userProfile &&
                     doesTokenMatchProfile(targetSession.accessToken, targetSession.userProfile)) {
                     setAuthSession({
                         accessToken: targetSession.accessToken,
-                        refreshToken: targetSession.refreshToken || '',
+                        refreshToken: targetRefresh,
                         userProfile: targetSession.userProfile,
                         activeEmail: targetEmail
                     });
@@ -140,8 +162,12 @@ export const AuthProvider = ({ children }) => {
     useEffect(() => {
         if (!isAuthenticated) return;
 
+        let lastFocusCheckAt = 0;
+
         const checkAndRefreshToken = async () => {
-            if (isAuthRoute()) return;
+            if (isAuthRoute() || isSessionInvalidated()) return;
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
             const token = getAccessToken();
             const refreshToken = getRefreshToken();
             if (!token || !refreshToken) return;
@@ -156,7 +182,7 @@ export const AuthProvider = ({ children }) => {
             // If token expires within 5 minutes (or has already expired), silently refresh in the background
             if (timeUntilExpiryMs <= 5 * 60 * 1000) {
                 try {
-                    await refreshAccessToken();
+                    await refreshAccessToken(token);
                 } catch (err) {
                     console.debug('[Silent Refresh] Proactive token renewal note:', err?.message);
                 }
@@ -169,13 +195,27 @@ export const AuthProvider = ({ children }) => {
         // Check every 60 seconds
         const timer = setInterval(checkAndRefreshToken, 60 * 1000);
 
-        // Immediate check when user wakes laptop or switches back to tab
+        // Immediate check when user wakes laptop or switches back to tab (throttled)
         const handleVisibilityChange = () => {
             if (document.visibilityState === 'visible') {
+                const now = Date.now();
+                if (now - lastFocusCheckAt >= 15000) {
+                    lastFocusCheckAt = now;
+                    checkAndRefreshToken();
+                }
+            }
+        };
+
+        const handleFocusCheck = () => {
+            const now = Date.now();
+            if (now - lastFocusCheckAt >= 15000) {
+                lastFocusCheckAt = now;
                 checkAndRefreshToken();
             }
         };
 
+        // Preserve React `user` object identity on routine token refreshes for the SAME user
+        // so downstream contexts (MailContext) do not wipe caches or trigger re-fetch loops.
         const handleTokenRefreshed = (e) => {
             const refreshedEmail = normalizeEmailKey(e?.detail?.email || '');
             const activeEmail = normalizeEmailKey(getActiveEmail());
@@ -184,19 +224,36 @@ export const AuthProvider = ({ children }) => {
             }
             const profile = getUserProfile();
             if (profile) {
-                setUser(profile);
+                setUser((prev) => {
+                    if (!prev) return profile;
+                    const prevEmail = normalizeEmailKey(prev.email);
+                    const nextEmail = normalizeEmailKey(profile.email);
+                    if (prevEmail && nextEmail && prevEmail === nextEmail) {
+                        return prev;
+                    }
+                    return profile;
+                });
             }
         };
 
+        const handleSessionEnded = () => {
+            setIsAuthenticated(false);
+            setUser(null);
+        };
+
         document.addEventListener('visibilitychange', handleVisibilityChange);
-        window.addEventListener('focus', checkAndRefreshToken);
+        window.addEventListener('focus', handleFocusCheck);
         window.addEventListener('bnx-token-refreshed', handleTokenRefreshed);
+        window.addEventListener('bnx-session-expired', handleSessionEnded);
+        window.addEventListener('bnx-external-logout', handleSessionEnded);
 
         return () => {
             clearInterval(timer);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
-            window.removeEventListener('focus', checkAndRefreshToken);
+            window.removeEventListener('focus', handleFocusCheck);
             window.removeEventListener('bnx-token-refreshed', handleTokenRefreshed);
+            window.removeEventListener('bnx-session-expired', handleSessionEnded);
+            window.removeEventListener('bnx-external-logout', handleSessionEnded);
         };
     }, [isAuthenticated]);
 

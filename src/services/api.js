@@ -1,4 +1,5 @@
 import axios from 'axios';
+import toast from 'react-hot-toast';
 import { API_ENDPOINTS } from '../Data/constants';
 import chatCache from './chatCache';
 import {
@@ -16,7 +17,9 @@ import {
     getSessionGeneration,
     normalizeEmailKey,
     isAuthRoute,
-    doesTokenMatchProfile
+    doesTokenMatchProfile,
+    withSessionRefreshLock,
+    isJwtExpired
 } from '../utils/tokenStorage';
 
 export const getApiBaseUrl = () => {
@@ -60,7 +63,7 @@ export const api = axios.create({
 });
 
 // Standalone unintercepted Axios instance specifically for auth refresh / token exchange
-const authClient = axios.create({
+export const authClient = axios.create({
     baseURL: API_BASE_URL,
     headers: {
         'Content-Type': 'application/json',
@@ -232,6 +235,74 @@ export const parseJwt = (token) => {
 let refreshPromise = null;
 let isRefreshing = false;
 let failedQueue = [];
+let isHandlingExpiry = false;
+let sessionInvalidated = false;
+let sessionAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+export const isSessionInvalidated = () => sessionInvalidated;
+
+export const getSessionAbortSignal = () => sessionAbortController?.signal;
+
+export const abortPendingSessionRequests = () => {
+    try {
+        if (sessionAbortController) {
+            sessionAbortController.abort();
+        }
+    } catch {}
+    sessionAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+};
+
+export const isMailboxAuthError = (error) => {
+    const data = error?.response?.data || {};
+    const code = String(data?.errorCode || data?.data?.errorCode || '').toUpperCase();
+    return (
+        code === 'MAILBOX_AUTH_FAILED' ||
+        code === 'MAILBOX_SESSION_MISSING' ||
+        Boolean(data?.data?.mailboxAuthError)
+    );
+};
+
+export const isTerminalAuthError = (error) => {
+    if (!error) return false;
+    if (error.isTerminalAuthFailure || error.isSessionExpired) return true;
+    const data = error?.response?.data || {};
+    const code = String(data?.errorCode || data?.data?.errorCode || '').toUpperCase();
+    return (
+        code === 'SESSION_INVALIDATED' ||
+        code === 'SESSION_REVOKED' ||
+        code === 'REFRESH_TOKEN_INVALID' ||
+        code === 'ACCOUNT_SUSPENDED_OR_MISMATCH'
+    );
+};
+
+const isExplicitRefreshRejectionError = (error) => {
+    if (!error) return false;
+    if (error.isTerminalAuthFailure) return true;
+    if (axios.isCancel(error) || error?.name === 'CanceledError') return false;
+    const msg = String(error?.message || '').toLowerCase();
+    if (msg === 'no refresh token available' || msg === 'refreshed token identity mismatch' || msg === 'refresh token expired') {
+        return true;
+    }
+    const status = error?.response?.status;
+    const data = error?.response?.data || {};
+    const errorCode = String(data?.errorCode || '').toUpperCase();
+    if (errorCode === 'REFRESH_TEMPORARY_ERROR') return false;
+    if (status === 403) return true;
+    if (status === 401) {
+        if (errorCode === 'REFRESH_TOKEN_INVALID') return true;
+        const refreshMsg = String(data.message || data.error || '').toLowerCase();
+        return (
+            !refreshMsg ||
+            refreshMsg.includes('expired') ||
+            refreshMsg.includes('revoked') ||
+            refreshMsg.includes('not in database') ||
+            refreshMsg.includes('invalid') ||
+            refreshMsg.includes('required') ||
+            refreshMsg.includes('not associated')
+        );
+    }
+    return false;
+};
 
 const processQueue = (error, token = null) => {
     failedQueue.forEach((prom) => {
@@ -245,11 +316,18 @@ const processQueue = (error, token = null) => {
 };
 
 export const resetRefreshState = () => {
+    abortPendingSessionRequests();
+    inFlightGetRequests.clear();
     const cancelErr = new axios.CanceledError('Account session changed');
     processQueue(cancelErr, null);
     refreshPromise = null;
     isRefreshing = false;
     isHandlingExpiry = false;
+    sessionInvalidated = false;
+    try {
+        toast.dismiss('bnx-session-expired');
+        toast.dismiss('bnx-mailbox-auth-error');
+    } catch {}
 };
 
 export const clearAllApiCaches = () => {
@@ -261,29 +339,121 @@ export const clearAllApiCaches = () => {
     chatCache.clearAll();
 };
 
-export const refreshAccessToken = async () => {
+const handleSessionExpiry = () => {
+    if (isHandlingExpiry) return;
+    isHandlingExpiry = true;
+    sessionInvalidated = true;
+
+    const expiryErr = new axios.CanceledError('Session expired');
+    expiryErr.isSessionExpired = true;
+    expiryErr.isTerminalAuthFailure = true;
+    processQueue(expiryErr, null);
+    abortPendingSessionRequests();
+
+    const activeEmail = normalizeEmailKey(getActiveEmail());
+    const sessions = getStoredSessions();
+
+    if (activeEmail && sessions[activeEmail]) {
+        delete sessions[activeEmail];
+        saveAllStoredSessions(sessions);
+    }
+
+    // Clean up current tab's session and caches without silently switching to another account
+    clearAuthSession();
+    clearAllApiCaches();
+
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('bnx-session-expired', {
+            detail: { email: activeEmail }
+        }));
+    }
+
+    if (isAuthRoute()) {
+        isHandlingExpiry = false;
+        return;
+    }
+
+    try {
+        toast.error('Session expired. Please login again.', { id: 'bnx-session-expired' });
+    } catch {}
+
+    if (typeof window !== 'undefined') {
+        setTimeout(() => {
+            if (!isAuthRoute()) {
+                window.location.replace('/login');
+            }
+        }, 50);
+    }
+};
+
+export const refreshAccessToken = async (staleAccessToken = null) => {
+    if (sessionInvalidated && !isAuthRoute()) {
+        const expiredErr = new Error('Session expired');
+        expiredErr.isTerminalAuthFailure = true;
+        expiredErr.isSessionExpired = true;
+        return Promise.reject(expiredErr);
+    }
+
     if (refreshPromise) {
         return refreshPromise;
     }
 
     const startedGen = getSessionGeneration();
     const startedEmail = normalizeEmailKey(getActiveEmail());
-    const refreshToken = getRefreshToken();
-    if (!refreshToken) {
-        const noTokenErr = new Error('No refresh token available');
-        processQueue(noTokenErr, null);
-        return Promise.reject(noTokenErr);
-    }
+    const initialAccess = staleAccessToken || getAccessToken();
 
     isRefreshing = true;
-    refreshPromise = (async () => {
+    refreshPromise = withSessionRefreshLock(startedEmail, async () => {
         try {
+            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                throw new axios.CanceledError('Stale token refresh ignored after account change');
+            }
+
+            if (sessionInvalidated) {
+                const err = new Error('Session expired');
+                err.isTerminalAuthFailure = true;
+                err.isSessionExpired = true;
+                throw err;
+            }
+
+            // If another tab for the SAME account already completed a refresh while we waited for the lock,
+            // adopt the freshly stored valid access token without sending a duplicate refresh HTTP request.
+            const latestAccess = getAccessToken();
+            const storedSession = startedEmail ? getStoredSessions()[startedEmail] : null;
+            const candidateAccess = latestAccess || storedSession?.accessToken;
+            if (
+                candidateAccess &&
+                candidateAccess !== initialAccess &&
+                !isJwtExpired(candidateAccess, 60000) &&
+                (!startedEmail || doesTokenMatchProfile(candidateAccess, storedSession?.userProfile || startedEmail))
+            ) {
+                setAccessToken(candidateAccess);
+                if (storedSession?.refreshToken) {
+                    setRefreshToken(storedSession.refreshToken);
+                }
+                processQueue(null, candidateAccess);
+                return candidateAccess;
+            }
+
+            const refreshToken = getRefreshToken();
+            if (!refreshToken) {
+                const noTokenErr = new Error('No refresh token available');
+                noTokenErr.isTerminalAuthFailure = true;
+                throw noTokenErr;
+            }
+
+            if (isJwtExpired(refreshToken)) {
+                const expRefreshErr = new Error('Refresh token expired');
+                expRefreshErr.isTerminalAuthFailure = true;
+                throw expRefreshErr;
+            }
+
             const refreshTimeout = new Promise((_, reject) =>
                 setTimeout(() => reject(new Error('Token refresh timeout after 15s')), 15000)
             );
 
             const res = await Promise.race([
-                authClient.post(API_ENDPOINTS.AUTH.REFRESH, { refreshToken }),
+                authClient.post(API_ENDPOINTS.AUTH.REFRESH, { refreshToken }, { skipAuthInterceptor: true }),
                 refreshTimeout
             ]);
 
@@ -307,7 +477,9 @@ export const refreshAccessToken = async () => {
                 mailboxes: responseData.mailboxes,
                 username: responseData.username
             }) && !doesTokenMatchProfile(newAccessToken, startedEmail)) {
-                throw new Error('Refreshed token identity mismatch');
+                const mismatchErr = new Error('Refreshed token identity mismatch');
+                mismatchErr.isTerminalAuthFailure = true;
+                throw mismatchErr;
             }
 
             // Double-check generation again right before committing tokens
@@ -341,40 +513,24 @@ export const refreshAccessToken = async () => {
 
             return newAccessToken;
         } catch (error) {
-            processQueue(error, null);
+            if (isExplicitRefreshRejectionError(error)) {
+                error.isTerminalAuthFailure = true;
+                error.isSessionExpired = true;
+                processQueue(error, null);
+                if (getSessionGeneration() === startedGen) {
+                    handleSessionExpiry();
+                }
+            } else {
+                processQueue(error, null);
+            }
             throw error;
         } finally {
             refreshPromise = null;
             isRefreshing = false;
         }
-    })();
+    });
 
     return refreshPromise;
-};
-
-let isHandlingExpiry = false;
-
-const handleSessionExpiry = () => {
-    if (isHandlingExpiry) return;
-    isHandlingExpiry = true;
-
-    if (isAuthRoute()) {
-        isHandlingExpiry = false;
-        return;
-    }
-
-    const activeEmail = normalizeEmailKey(getActiveEmail());
-    let sessions = getStoredSessions();
-
-    if (activeEmail && sessions[activeEmail]) {
-        delete sessions[activeEmail];
-        saveAllStoredSessions(sessions);
-    }
-
-    // Clean up current tab's session and caches without silently switching to another account
-    clearAuthSession();
-    clearAllApiCaches();
-    window.location.href = '/login';
 };
 
 // Request Interceptor
@@ -387,57 +543,106 @@ api.interceptors.request.use(
             return Promise.reject(offlineErr);
         }
 
-        if (isAuthEndpoint(config.url) || config.skipAuthInterceptor || hasExplicitAuthHeader(config)) {
+        if (isAuthEndpoint(config.url) || config.skipAuthInterceptor) {
             return config;
         }
 
-        const reqGen = getSessionGeneration();
+        if (sessionInvalidated && !isAuthRoute()) {
+            const expiredErr = new axios.CanceledError('Session expired');
+            expiredErr.isSessionExpired = true;
+            expiredErr.isTerminalAuthFailure = true;
+            return Promise.reject(expiredErr);
+        }
+
+        const reqGen = config._sessionGeneration !== undefined ? config._sessionGeneration : getSessionGeneration();
         config._sessionGeneration = reqGen;
-        config._requestEmail = normalizeEmailKey(getActiveEmail());
+        config._requestEmail = config._requestEmail || normalizeEmailKey(getActiveEmail());
+
+        // Automatically bind per-session abort signal so account changes or session expiry cancel in-flight calls
+        if (!config.signal && sessionAbortController?.signal) {
+            config.signal = sessionAbortController.signal;
+        }
+
+        if (hasExplicitAuthHeader(config)) {
+            return config;
+        }
 
         // If a token refresh is currently in flight, wait for it so pending requests use the fresh token
         if (refreshPromise) {
             try {
                 const freshToken = await refreshPromise;
-                if (getSessionGeneration() !== reqGen) {
-                    return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+                if (getSessionGeneration() !== reqGen || sessionInvalidated) {
+                    return Promise.reject(new axios.CanceledError('Session changed or expired before request dispatch'));
                 }
                 if (freshToken) {
+                    config._sentToken = freshToken;
                     setAuthHeader(config, freshToken);
                     return config;
                 }
             } catch (e) {
-                if (getSessionGeneration() !== reqGen) {
-                    return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+                if (getSessionGeneration() !== reqGen || sessionInvalidated || isTerminalAuthError(e)) {
+                    const cancelOrAuthErr = new axios.CanceledError('Session expired before request dispatch');
+                    cancelOrAuthErr.isSessionExpired = true;
+                    cancelOrAuthErr.isTerminalAuthFailure = true;
+                    return Promise.reject(cancelOrAuthErr);
                 }
-                // If refresh failed, allow request to proceed to response interceptor for 401 handling
             }
         }
 
         let token = getAccessToken();
         const refreshToken = getRefreshToken();
 
-        if (token && refreshToken) {
+        if (!token && !refreshToken) {
+            const noAuthErr = new axios.CanceledError('No active authentication session');
+            noAuthErr.isSessionExpired = true;
+            return Promise.reject(noAuthErr);
+        }
+
+        if (token) {
             const payload = parseJwt(token);
             if (payload && payload.exp) {
                 const expiryMs = payload.exp * 1000;
                 const nowMs = Date.now();
+                const isAlreadyExpired = nowMs >= expiryMs;
+
                 // If token expires within 60 seconds or is already expired, proactively refresh
                 if (nowMs >= expiryMs - 60000) {
-                    try {
-                        token = await refreshAccessToken();
-                    } catch (e) {
-                        console.warn('Proactive token refresh attempt:', e?.message);
+                    if (!refreshToken) {
+                        if (isAlreadyExpired) {
+                            handleSessionExpiry();
+                            const err = new axios.CanceledError('Session expired');
+                            err.isSessionExpired = true;
+                            err.isTerminalAuthFailure = true;
+                            return Promise.reject(err);
+                        }
+                    } else {
+                        try {
+                            token = await refreshAccessToken(token);
+                        } catch (e) {
+                            if (sessionInvalidated || isTerminalAuthError(e) || isAlreadyExpired) {
+                                return Promise.reject(e);
+                            }
+                            // Only fall back to existing token if it has NOT expired yet and failure was transient
+                        }
                     }
                 }
             }
+        } else if (refreshToken) {
+            try {
+                token = await refreshAccessToken();
+            } catch (e) {
+                return Promise.reject(e);
+            }
         }
 
-        if (getSessionGeneration() !== reqGen) {
-            return Promise.reject(new axios.CanceledError('Account changed before request dispatch'));
+        if (getSessionGeneration() !== reqGen || sessionInvalidated) {
+            const abortErr = new axios.CanceledError('Account changed or session expired before request dispatch');
+            abortErr.isSessionExpired = sessionInvalidated;
+            return Promise.reject(abortErr);
         }
 
         if (token) {
+            config._sentToken = token;
             setAuthHeader(config, token);
         }
 
@@ -485,21 +690,27 @@ api.interceptors.response.use(
             ));
         const isServerUnavailable = status === 502 || status === 503 || status === 504;
 
-        if (originalRequest && isGetRequest && !isAuthReq && (isTimeout || isNetworkOrHttp2Error || isServerUnavailable)) {
+        if (originalRequest && isGetRequest && !isAuthReq && !sessionInvalidated && (isTimeout || isNetworkOrHttp2Error || isServerUnavailable)) {
             const retryCount = originalRequest._retryCount || 0;
             const maxRetries = 2; // Bounded to max 2 retries (total 3 attempts)
             if (retryCount < maxRetries) {
                 originalRequest._retryCount = retryCount + 1;
+                originalRequest.skipDeduplication = true;
                 const baseDelay = 400 * Math.pow(3, retryCount);
                 const jitter = Math.floor(Math.random() * 200);
                 const delayMs = Math.min(baseDelay + jitter, 2500);
                 await new Promise(resolve => setTimeout(resolve, delayMs));
 
+                if (sessionInvalidated || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
+                    return Promise.reject(new axios.CanceledError('Session invalidated during retry backoff'));
+                }
+
                 const freshToken = getAccessToken();
                 if (freshToken) {
+                    originalRequest._sentToken = freshToken;
                     setAuthHeader(originalRequest, freshToken);
                 }
-                return api(originalRequest);
+                return rawApiRequest(originalRequest);
             }
         }
 
@@ -516,13 +727,15 @@ api.interceptors.response.use(
 
         if (isSuspendedError) {
             const activeEmail = normalizeEmailKey(getActiveEmail());
-            let sessions = getStoredSessions();
+            const sessions = getStoredSessions();
 
             if (activeEmail && sessions[activeEmail]) {
                 delete sessions[activeEmail];
                 saveAllStoredSessions(sessions);
             }
 
+            sessionInvalidated = true;
+            abortPendingSessionRequests();
             clearAuthSession();
             clearAllApiCaches();
             window.location.href = `/login?suspended=true&email=${encodeURIComponent(activeEmail || '')}`;
@@ -530,29 +743,53 @@ api.interceptors.response.use(
         }
 
         if (error.response?.status === 401) {
-            const isAuthPage = ['/login', '/register', '/forgot-password', '/reset-password', '/create-mailbox'].includes(window.location.pathname) || window.location.pathname.startsWith('/signup');
+            const isAuthPage = isAuthRoute();
 
             if (isAuthPage || isAuthEndpoint(originalRequest?.url) || originalRequest?.skipAuthInterceptor) {
                 return Promise.reject(error);
             }
 
-            if (originalRequest?._retry) {
-                // Do NOT retry multiple times. The refreshed token was also rejected by the server.
-                console.warn('Request failed 401 after token retry for endpoint:', originalRequest.url, error.response?.data);
-                // Do NOT automatically log out the user on individual mail/API request failures.
-                // The session must ONLY terminate on manual logout or when the refresh token itself is revoked in DB.
+            // Distinguish mailbox / Dovecot IMAP credential failures from JWT/application session expiration.
+            // Refreshing the JWT will not change mailbox credentials and must NOT log out the user.
+            if (isMailboxAuthError(error)) {
                 return Promise.reject(error);
             }
 
-            // If a refresh is already in progress, queue this request to be retried with the new token
+            const errorCode = String(errorData?.errorCode || errorData?.data?.errorCode || '').toUpperCase();
+            if (errorCode === 'SESSION_INVALIDATED' || errorCode === 'SESSION_REVOKED') {
+                error.isSessionExpired = true;
+                error.isTerminalAuthFailure = true;
+                handleSessionExpiry();
+                return Promise.reject(error);
+            }
+
+            if (sessionInvalidated) {
+                const expiredErr = new axios.CanceledError('Session expired');
+                expiredErr.isSessionExpired = true;
+                expiredErr.isTerminalAuthFailure = true;
+                return Promise.reject(expiredErr);
+            }
+
+            if (originalRequest?._retry) {
+                // Do NOT retry multiple times. The refreshed token was also rejected by the server.
+                console.warn('Request failed 401 after token retry for endpoint:', originalRequest.url);
+                return Promise.reject(error);
+            }
+
+            // If a refresh is already in progress, queue this request to be retried once with the new token
             if (refreshPromise || isRefreshing) {
                 return new Promise((resolve, reject) => {
                     failedQueue.push({ resolve, reject });
                 })
                     .then((newToken) => {
+                        if (sessionInvalidated || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
+                            return Promise.reject(new axios.CanceledError('Session changed or expired while queued'));
+                        }
                         originalRequest._retry = true;
+                        originalRequest.skipDeduplication = true;
+                        originalRequest._sentToken = newToken;
                         setAuthHeader(originalRequest, newToken);
-                        return api(originalRequest);
+                        return rawApiRequest(originalRequest);
                     })
                     .catch((err) => {
                         return Promise.reject(err);
@@ -560,31 +797,21 @@ api.interceptors.response.use(
             }
 
             originalRequest._retry = true;
+            originalRequest.skipDeduplication = true;
 
             try {
-                const newToken = await refreshAccessToken();
-                setAuthHeader(originalRequest, newToken);
-                return api(originalRequest);
-            } catch (refreshError) {
-                const status = refreshError.response?.status;
-                const refreshData = refreshError.response?.data || {};
-                const refreshMsg = (refreshData.message || refreshData.error || '').toLowerCase();
-
-                // ONLY log out if the backend /api/auth/refresh endpoint explicitly rejected the refresh token as revoked/expired/not in database
-                const isExplicitRefreshRejection = status === 401 && (
-                    refreshMsg.includes('expired') ||
-                    refreshMsg.includes('revoked') ||
-                    refreshMsg.includes('not in database') ||
-                    refreshMsg.includes('invalid')
-                );
-
-                if (isExplicitRefreshRejection) {
-                    console.warn('Refresh token explicitly revoked or expired in database. Terminating session.');
-                    handleSessionExpiry();
-                } else {
-                    console.warn('Temporary error, server hiccup, or network issue during token refresh. Preserving session:', refreshError?.message);
+                const newToken = await refreshAccessToken(originalRequest._sentToken);
+                if (sessionInvalidated || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
+                    return Promise.reject(new axios.CanceledError('Session changed or expired during refresh'));
                 }
-
+                originalRequest._sentToken = newToken;
+                setAuthHeader(originalRequest, newToken);
+                return rawApiRequest(originalRequest);
+            } catch (refreshError) {
+                // Terminal auth rejections are already handled idempotently inside refreshAccessToken()
+                if (!isTerminalAuthError(refreshError) && !axios.isCancel(refreshError)) {
+                    console.warn('Temporary error or network issue during token refresh. Preserving session:', refreshError?.message);
+                }
                 return Promise.reject(refreshError);
             }
         }
