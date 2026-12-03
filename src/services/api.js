@@ -865,7 +865,13 @@ export const authAPI = {
     },
     refresh: (refreshToken) => authClient.post(API_ENDPOINTS.AUTH.REFRESH, { refreshToken }),
     logout: (refreshToken) => api.post(API_ENDPOINTS.AUTH.LOGOUT, { refreshToken }),
-    sessions: () => api.get(API_ENDPOINTS.AUTH.SESSIONS),
+    sessions: () => api.get(API_ENDPOINTS.AUTH.SESSIONS, {
+        headers: {
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Pragma': 'no-cache',
+            'Expires': '0',
+        }
+    }),
     revokeSession: (sessionId) => api.delete(`/api/auth/sessions/${sessionId}`),
     getExternalSessions: () => api.get('/api/auth/sessions/external'),
     revokeExternalSession: (sessionId) => api.delete(`/api/auth/sessions/external/${sessionId}`),

@@ -81,6 +81,12 @@ import toast from "react-hot-toast";
 import { formatActivityTimestamp, sortActivityLogs } from "../utils/activityDateUtils";
 import { canAccessAllInbox } from "../utils/accountUtils";
 import {
+  parseSessionUserAgent,
+  getSessionUniqueId,
+  normalizeActiveSessions,
+  normalizeActivityLogs,
+} from "../utils/sessionUtils";
+import {
   PASSWORD_REQUIREMENTS,
   evaluatePasswordStrength,
   validateChangePassword,
@@ -276,6 +282,9 @@ const Settings = () => {
   }, [activeTab, scrollToTop]);
   const [emails, setEmails] = useState([]);
   const [sessions, setSessions] = useState([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState("");
+  const [revokingDeviceSessionId, setRevokingDeviceSessionId] = useState(null);
   const [externalSessions, setExternalSessions] = useState([]);
   const [confirmRevokeModal, setConfirmRevokeModal] = useState(null);
   const [revokingSessionId, setRevokingSessionId] = useState(null);
@@ -289,6 +298,10 @@ const Settings = () => {
     }
   });
   const [activityLogs, setActivityLogs] = useState([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState("");
+  const sessionsInFlightRef = useRef(null);
+  const logsInFlightRef = useRef(null);
   const [loading, setLoading] = useState(false);
   const [localEmailsPerPage, setLocalEmailsPerPage] = useState(emailsPerPage);
 
@@ -987,20 +1000,38 @@ const Settings = () => {
     }
   };
 
-  const fetchSessions = async () => {
-    try {
-      setLoading(true);
-      const res = await authAPI.sessions();
-      if (res.data?.success) {
-        const data = res.data.data;
-        setSessions(Array.isArray(data) ? data : (data.sessions || []));
-      }
-    } catch {
-      toast.error("Failed to load sessions");
-    } finally {
-      setLoading(false);
+  const fetchSessions = useCallback(async (force = false) => {
+    if (sessionsInFlightRef.current && !force) {
+      return sessionsInFlightRef.current;
     }
-  };
+
+    const requestPromise = (async () => {
+      try {
+        setSessionsLoading(true);
+        setSessionsError("");
+        const res = await authAPI.sessions();
+        if (res.data?.success !== false) {
+          const data = res.data?.data ?? res.data;
+          const rawList = Array.isArray(data) ? data : (data?.sessions || []);
+          setSessions(normalizeActiveSessions(rawList));
+        } else {
+          const msg = res.data?.message || "Failed to load sessions";
+          setSessionsError(msg);
+          toast.error(msg);
+        }
+      } catch (err) {
+        const msg = err.response?.data?.message || "Failed to load sessions";
+        setSessionsError(msg);
+        toast.error(msg);
+      } finally {
+        setSessionsLoading(false);
+        sessionsInFlightRef.current = null;
+      }
+    })();
+
+    sessionsInFlightRef.current = requestPromise;
+    return requestPromise;
+  }, []);
 
   const fetchExternalSessions = async () => {
     try {
@@ -1036,21 +1067,27 @@ const Settings = () => {
   };
 
   const handleRevokeSession = async (sessionId) => {
+    if (!sessionId || revokingDeviceSessionId === sessionId) {
+      return;
+    }
     if (!window.confirm("Are you sure you want to sign out of this session remotely?")) {
       return;
     }
     try {
-      setLoading(true);
+      setRevokingDeviceSessionId(sessionId);
       const res = await authAPI.revokeSession(sessionId);
-      if (res.data?.success) {
-        toast.success("Signed out of session successfully");
-        fetchSessions();
-        fetchActivityLogs();
+      if (res.status >= 200 && res.status < 300 && res.data?.success !== false) {
+        // Remove only the revoked session after API confirms success, keeping other browser sessions active
+        setSessions(prev => prev.filter(s => getSessionUniqueId(s) !== sessionId));
+        toast.success(res.data?.message || "Signed out of session successfully");
+        await Promise.all([fetchSessions(true), fetchActivityLogs(true)]);
+      } else {
+        toast.error(res.data?.message || "Failed to sign out of session");
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to sign out of session");
     } finally {
-      setLoading(false);
+      setRevokingDeviceSessionId(null);
     }
   };
 
@@ -1241,61 +1278,38 @@ const Settings = () => {
     }
   };
 
-  const parseUserAgent = (ua) => {
-    if (!ua) return { name: 'Unknown Device', browser: 'Browser', type: 'monitor' };
-    const lowerUA = ua.toLowerCase();
-
-    let name = 'Unknown Device';
-    let type = 'monitor';
-    if (lowerUA.includes('iphone')) {
-      name = 'iPhone';
-      type = 'phone';
-    } else if (lowerUA.includes('android')) {
-      name = 'Android Phone';
-      type = 'phone';
-    } else if (lowerUA.includes('ipad')) {
-      name = 'iPad';
-      type = 'tablet';
-    } else if (lowerUA.includes('macintosh')) {
-      name = 'MacBook';
-      type = 'monitor';
-    } else if (lowerUA.includes('windows')) {
-      name = 'Windows PC';
-      type = 'monitor';
-    } else if (lowerUA.includes('linux')) {
-      name = 'Linux PC';
-      type = 'monitor';
-    }
-
-    let browser = 'Web Browser';
-    if (lowerUA.includes('firefox')) {
-      browser = 'Firefox';
-    } else if (lowerUA.includes('opr/') || lowerUA.includes('opera')) {
-      browser = 'Opera';
-    } else if (lowerUA.includes('edg/')) {
-      browser = 'Edge';
-    } else if (lowerUA.includes('chrome')) {
-      browser = 'Chrome';
-    } else if (lowerUA.includes('safari') && !lowerUA.includes('chrome')) {
-      browser = 'Safari';
-    }
-
-    return { name, browser, type };
+  const parseUserAgent = (ua, fallbackDeviceName = "", fallbackBrowser = "") => {
+    return parseSessionUserAgent(ua, fallbackDeviceName, fallbackBrowser);
   };
 
-  const fetchActivityLogs = async () => {
-    try {
-      setLoading(true);
-      const res = await userAPI.activityLogs();
-      const rawData = res.data?.data ?? res.data;
-      const logs = Array.isArray(rawData) ? rawData : (rawData?.logs || rawData?.activity || rawData?.activities || []);
-      setActivityLogs(sortActivityLogs(logs));
-    } catch {
-      toast.error("Failed to load activity logs");
-    } finally {
-      setLoading(false);
+  const fetchActivityLogs = useCallback(async (force = false) => {
+    if (logsInFlightRef.current && !force) {
+      return logsInFlightRef.current;
     }
-  };
+
+    const requestPromise = (async () => {
+      try {
+        setLogsLoading(true);
+        setLogsError("");
+        const res = await userAPI.activityLogs();
+        const rawData = res.data?.data ?? res.data;
+        const logs = Array.isArray(rawData)
+          ? rawData
+          : (rawData?.logs || rawData?.activity || rawData?.activities || []);
+        setActivityLogs(normalizeActivityLogs(logs));
+      } catch (err) {
+        const msg = err.response?.data?.message || "Failed to load activity logs";
+        setLogsError(msg);
+        toast.error(msg);
+      } finally {
+        setLogsLoading(false);
+        logsInFlightRef.current = null;
+      }
+    })();
+
+    logsInFlightRef.current = requestPromise;
+    return requestPromise;
+  }, []);
 
   const fetchRecoveryInfo = async () => {
     try {
@@ -3310,10 +3324,21 @@ const Settings = () => {
               <Section title={t("settings.active_login_sessions", "Active Device Sessions")} theme={theme}>
                 <p className="text-sm text-gray-500 mb-6">{t("settings.review_manage_sessions", "Below are the devices currently logged into your account.")}</p>
                 <div className="flex flex-col gap-4">
-                  {sessions.length > 0 ? sessions.map((s) => {
-                    const device = parseUserAgent(s.userAgent);
+                  {sessionsLoading && sessions.length === 0 ? (
+                    <p className="text-sm text-gray-400 text-center py-6">{t("settings.loading_sessions", "Loading active sessions...")}</p>
+                  ) : sessionsError && sessions.length === 0 ? (
+                    <p className="text-sm text-red-500 text-center py-6">{sessionsError}</p>
+                  ) : sessions.length > 0 ? sessions.map((s, idx) => {
+                    const sessionId = getSessionUniqueId(s);
+                    const isCurrent = Boolean(s.isCurrentSession || s.current);
+                    const device = parseUserAgent(s.userAgent, s.deviceName, s.browser);
+                    const lastActiveRaw = s.lastActiveAt || s.lastAccessedAt || s.lastActivityAt || s.updatedAt;
+                    const createdFormatted = formatActivityTimestamp(s.createdAt);
+                    const lastActiveFormatted = lastActiveRaw ? formatActivityTimestamp(lastActiveRaw) : "";
+                    const isRevoking = revokingDeviceSessionId === sessionId && sessionId !== null;
+
                     return (
-                      <div key={s.id} className="p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 shadow-sm hover:shadow transition-shadow min-w-0" style={{ borderColor: theme.border, background: theme.cardBg }}>
+                      <div key={sessionId ?? `session-${idx}`} className="p-4 sm:p-5 rounded-2xl border flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 shadow-sm hover:shadow transition-shadow min-w-0" style={{ borderColor: theme.border, background: theme.cardBg }}>
                         <div className="flex items-start sm:items-center gap-3 sm:gap-4 min-w-0 flex-1">
                           <div className="p-3 rounded-xl bg-black/5 dark:bg-white/5 shrink-0" style={{ color: theme.accent }}>
                             {device.type === 'phone' ? <MdPhoneAndroid size={20} /> :
@@ -3322,20 +3347,26 @@ const Settings = () => {
                           <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                             <div className="flex items-center flex-wrap gap-2">
                               <span className="text-base font-semibold break-words" style={{ color: theme.text }}>{device.name}</span>
-                              {s.isCurrentSession && (
+                              {isCurrent && (
                                 <span className="px-2 py-0.5 rounded text-[10px] font-bold text-white bg-green-500 uppercase tracking-wider shrink-0">{t("settings.this_device", "This device")}</span>
                               )}
                             </div>
-                            <p className="text-sm text-gray-500 break-words">{s.ipAddress} — {device.browser}</p>
-                            <p className="text-xs text-gray-400 mt-1">{t("settings.logged_in", "Logged in:")} {formatActivityTimestamp(s.createdAt)}</p>
+                            <p className="text-sm text-gray-500 break-words">{s.ipAddress ? `${s.ipAddress} — ` : ""}{device.browser}</p>
+                            {createdFormatted && (
+                              <p className="text-xs text-gray-400 mt-1">{t("settings.logged_in", "Logged in:")} {createdFormatted}</p>
+                            )}
+                            {lastActiveFormatted && lastActiveFormatted !== createdFormatted && (
+                              <p className="text-xs text-gray-400">{t("settings.last_active", "Last active:")} {lastActiveFormatted}</p>
+                            )}
                           </div>
                         </div>
-                        {!s.isCurrentSession && (
+                        {!isCurrent && sessionId !== null && (
                           <button
-                            onClick={() => handleRevokeSession(s.id)}
-                            className="px-4 py-2 text-xs font-bold rounded-xl text-red-500 border border-red-500 hover:bg-red-500 hover:text-white transition-all cursor-pointer self-start sm:self-center shrink-0"
+                            onClick={() => handleRevokeSession(sessionId)}
+                            disabled={isRevoking}
+                            className="px-4 py-2 text-xs font-bold rounded-xl text-red-500 border border-red-500 hover:bg-red-500 hover:text-white transition-all cursor-pointer self-start sm:self-center shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                           >
-                            {t("settings.sign_out", "Sign Out")}
+                            {isRevoking ? t("settings.signing_out", "Signing out...") : t("settings.sign_out", "Sign Out")}
                           </button>
                         )}
                       </div>
@@ -3349,17 +3380,24 @@ const Settings = () => {
               <Section title={t("settings.recent_activity_logs", "Security Activity Log")} theme={theme}>
                 <p className="text-sm text-gray-500 mb-6">{t("settings.activity_logs_desc", "Audit history of recent security-critical adjustments on your account.")}</p>
                 <div className="flex flex-col gap-3 max-h-96 overflow-y-auto hidden-scrollbar pr-0 sm:pr-2">
-                  {activityLogs.length > 0 ? activityLogs.filter(Boolean).map((log, idx) => {
+                  {logsLoading && activityLogs.length === 0 ? (
+                    <p className="text-sm text-gray-400 text-center py-6">{t("settings.loading_activity_logs", "Loading activity logs...")}</p>
+                  ) : logsError && activityLogs.length === 0 ? (
+                    <p className="text-sm text-red-500 text-center py-6">{logsError}</p>
+                  ) : activityLogs.length > 0 ? activityLogs.filter(Boolean).map((log, idx) => {
                     const actionText = log.action || log.activity || log.event || log.description || log.type;
                     const ip = log.ipAddress || log.ip || log.clientIp;
                     const rawTime = log.timestamp || log.createdAt || log.created_at || log.time || log.date || log.loginTime;
                     const timeStr = formatActivityTimestamp(rawTime);
+                    const hasDeviceMeta = Boolean(log.userAgent || log.browser || log.deviceName);
+                    const logDevice = hasDeviceMeta ? parseUserAgent(log.userAgent, log.deviceName, log.browser) : null;
+                    const metaText = [ip, logDevice ? `${logDevice.name} (${logDevice.browser})` : ""].filter(Boolean).join(" — ");
 
                     return (
                       <div key={log.id ? `${log.id}-${idx}` : idx} className="p-3.5 sm:p-4 border rounded-xl flex flex-col sm:flex-row sm:justify-between sm:items-center gap-1.5 sm:gap-4 bg-black/5 dark:bg-white/5 min-w-0" style={{ borderColor: theme.border }}>
                         <div className="flex flex-col gap-1 min-w-0 flex-1">
                           {actionText && <p className="font-semibold text-sm break-words" style={{ color: theme.text }}>{actionText}</p>}
-                          <p className="text-xs text-gray-500 break-all">{ip || ""}</p>
+                          <p className="text-xs text-gray-500 break-all">{metaText}</p>
                         </div>
                         <span className="text-xs text-gray-400 font-medium text-left sm:text-right shrink-0">{timeStr}</span>
                       </div>
