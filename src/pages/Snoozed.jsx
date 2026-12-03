@@ -215,7 +215,7 @@ const Snoozed = ({ searchQuery }) => {
           onSelectEmail={handleSelectEmail}
           onStar={(uid) => handleToggleStar(uid, "snoozed")}
           onArchive={(uid) => handleArchive(uid, "snoozed")}
-          onUnarchive={handleUnarchive}
+          onUnarchive={(uid) => handleUnarchive(uid)}
           onDelete={(uid) => handleMoveToTrash(uid, "snoozed")}
           onSnooze={handleSnooze}
           onUnsnooze={handleUnsnooze}

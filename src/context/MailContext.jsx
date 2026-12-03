@@ -57,11 +57,20 @@ import {
 import {
     parseArchiveTargetUid,
     normalizeFolderKey,
+    normalizeMessageId,
+    getEmailFingerprint,
+    getStableEmailKey,
     shouldKeepInFolderAfterArchive,
+    matchesEmailIdentity,
+    normalizeRestoreOriginFolder,
+    resolveRestoreDestinationFolder,
     buildArchivedEmailCopy,
+    buildRestoredEmailCopy,
     applyOptimisticArchiveToList,
     restoreArchivedEntriesToList,
     mergeArchivedEntriesIntoArchiveList,
+    mergeRestoredEntriesIntoFolderList,
+    reconcileOptimisticItemWithServer,
     removeFromListByIdentity,
     pruneExpiredSuppressionEntries,
     shouldSuppressEmailInFolder
@@ -172,9 +181,13 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
                 });
 
                 if (existingIdx >= 0) {
-                    // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
-                    result[existingIdx].uid = sMail.uid;
-                    result[existingIdx].id = sMail.uid;
+                    // Preserve confirmed server IMAP UID (UIDs change across Archive/Restore cycles); only backfill if missing
+                    if (!result[existingIdx].uid && sMail.uid) {
+                        result[existingIdx].uid = sMail.uid;
+                        result[existingIdx].id = sMail.uid;
+                    } else if (result[existingIdx].uid && String(result[existingIdx].uid) !== String(sMail.uid)) {
+                        saveStoredSelfSentEmail({ ...sMail, uid: result[existingIdx].uid, id: result[existingIdx].uid }, userEmail);
+                    }
                 } else {
                     result.push({
                         ...sMail,
@@ -209,7 +222,7 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
     if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(fKey)) {
         if (includeLocalAdditions) {
             selfSentList.forEach(sMail => {
-                if (sMail.deletedFromInbox) return;
+                if (sMail.deletedFromInbox || sMail.archivedFromInbox) return;
                 const uidStr = String(sMail.uid ?? sMail.id ?? '');
                 const msgId = sMail.messageId ? String(sMail.messageId) : null;
 
@@ -226,9 +239,13 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
                 });
 
                 if (existingIdx >= 0) {
-                    // Harmonize UID so both Sent and Inbox share the exact same UID/message ID
-                    result[existingIdx].uid = sMail.uid;
-                    result[existingIdx].id = sMail.uid;
+                    // Preserve confirmed server IMAP UID (UIDs change across Archive/Restore cycles); only backfill if missing
+                    if (!result[existingIdx].uid && sMail.uid) {
+                        result[existingIdx].uid = sMail.uid;
+                        result[existingIdx].id = sMail.uid;
+                    } else if (result[existingIdx].uid && String(result[existingIdx].uid) !== String(sMail.uid)) {
+                        saveStoredSelfSentEmail({ ...sMail, uid: result[existingIdx].uid, id: result[existingIdx].uid }, userEmail);
+                    }
                 } else {
                     const isMarkedRead = readUids ? readUids.has(uidStr) : false;
                     const isMarkedUnread = unreadUids ? unreadUids.has(uidStr) : false;
@@ -253,10 +270,18 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
             });
         }
 
-        // Filter out any items marked deleted from Inbox
-        const deletedInboxUids = new Set(selfSentList.filter(s => s.deletedFromInbox).map(s => String(s.uid ?? s.id ?? '')));
-        if (deletedInboxUids.size > 0) {
-            result = result.filter(m => !deletedInboxUids.has(String(m.uid ?? m.id ?? '')));
+        // Filter out any items marked deleted or archived from Inbox
+        const hiddenInboxItems = selfSentList.filter(s => s.deletedFromInbox || s.archivedFromInbox);
+        if (hiddenInboxItems.length > 0) {
+            const hiddenUids = new Set(hiddenInboxItems.map(s => String(s.uid ?? s.id ?? '')).filter(Boolean));
+            const hiddenMsgIds = new Set(hiddenInboxItems.map(s => normalizeMessageId(s.messageId)).filter(Boolean));
+            result = result.filter(m => {
+                const u = String(m.uid ?? m.id ?? '');
+                const mId = normalizeMessageId(m.messageId);
+                if (u && hiddenUids.has(u)) return false;
+                if (mId && hiddenMsgIds.has(mId)) return false;
+                return true;
+            });
         }
 
         // Deduplicate Inbox by canonical key
@@ -278,59 +303,117 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
     return result;
 };
 
-export const markSelfSentDeletedFromInbox = (uid, userEmail) => {
-    if (!uid || !userEmail || typeof window === 'undefined') return;
+const updateSelfSentItemFlags = (identifier, userEmail, updater) => {
+    if (!identifier || !userEmail || typeof window === 'undefined') return;
     try {
         const cleanUser = userEmail.trim().toLowerCase();
         const list = getStoredSelfSentEmails(cleanUser);
-        const strUid = String(uid);
-        const item = list.find(m => String(m.uid ?? m.id ?? m.messageId ?? '') === strUid);
-        if (item) {
-            item.deletedFromInbox = true;
+        const strId = String(identifier).trim();
+        const normMsgId = normalizeMessageId(strId);
+        let changed = false;
+        list.forEach(item => {
+            const u = String(item.uid ?? item.id ?? '');
+            const mId = normalizeMessageId(item.messageId);
+            if ((u && u === strId) || (normMsgId && mId && mId === normMsgId)) {
+                updater(item);
+                changed = true;
+            }
+        });
+        if (changed) {
             localStorage.setItem(`bnx_self_sent_${cleanUser}`, JSON.stringify(list));
         }
     } catch { }
+};
+
+export const markSelfSentDeletedFromInbox = (uid, userEmail) => {
+    updateSelfSentItemFlags(uid, userEmail, (item) => { item.deletedFromInbox = true; });
 };
 
 export const unmarkSelfSentDeletedFromInbox = (uid, userEmail) => {
-    if (!uid || !userEmail || typeof window === 'undefined') return;
-    try {
-        const cleanUser = userEmail.trim().toLowerCase();
-        const list = getStoredSelfSentEmails(cleanUser);
-        const strUid = String(uid);
-        const item = list.find(m => String(m.uid ?? m.id ?? m.messageId ?? '') === strUid);
-        if (item) {
-            delete item.deletedFromInbox;
-            localStorage.setItem(`bnx_self_sent_${cleanUser}`, JSON.stringify(list));
-        }
-    } catch { }
+    updateSelfSentItemFlags(uid, userEmail, (item) => { delete item.deletedFromInbox; });
 };
 
 export const markSelfSentArchivedFromSent = (uid, userEmail) => {
-    if (!uid || !userEmail || typeof window === 'undefined') return;
-    try {
-        const cleanUser = userEmail.trim().toLowerCase();
-        const list = getStoredSelfSentEmails(cleanUser);
-        const strUid = String(uid);
-        const item = list.find(m => String(m.uid ?? m.id ?? m.messageId ?? '') === strUid);
-        if (item) {
-            item.archivedFromSent = true;
-            localStorage.setItem(`bnx_self_sent_${cleanUser}`, JSON.stringify(list));
-        }
-    } catch { }
+    updateSelfSentItemFlags(uid, userEmail, (item) => { item.archivedFromSent = true; });
 };
 
 export const unmarkSelfSentArchivedFromSent = (uid, userEmail) => {
-    if (!uid || !userEmail || typeof window === 'undefined') return;
+    updateSelfSentItemFlags(uid, userEmail, (item) => { delete item.archivedFromSent; });
+};
+
+export const markSelfSentArchivedFromInbox = (uid, userEmail) => {
+    updateSelfSentItemFlags(uid, userEmail, (item) => { item.archivedFromInbox = true; });
+};
+
+export const unmarkSelfSentArchivedFromInbox = (uid, userEmail) => {
+    updateSelfSentItemFlags(uid, userEmail, (item) => { delete item.archivedFromInbox; });
+};
+
+const ARCHIVE_ORIGIN_MAX_ENTRIES = 200;
+
+const getStoredArchiveOrigins = (userEmail) => {
+    if (!userEmail || typeof window === 'undefined') return [];
     try {
         const cleanUser = userEmail.trim().toLowerCase();
-        const list = getStoredSelfSentEmails(cleanUser);
-        const strUid = String(uid);
-        const item = list.find(m => String(m.uid ?? m.id ?? m.messageId ?? '') === strUid);
-        if (item) {
-            delete item.archivedFromSent;
-            localStorage.setItem(`bnx_self_sent_${cleanUser}`, JSON.stringify(list));
-        }
+        const raw = localStorage.getItem(`bnx_archive_origin_${cleanUser}`);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+};
+
+const saveStoredArchiveOrigin = (userEmail, record) => {
+    if (!userEmail || !record?.originalFolder || typeof window === 'undefined') return;
+    try {
+        const cleanUser = userEmail.trim().toLowerCase();
+        const list = getStoredArchiveOrigins(cleanUser).filter(existing => {
+            if (record.stableKey && existing.stableKey === record.stableKey) return false;
+            if (record.messageId && existing.messageId && normalizeMessageId(existing.messageId) === normalizeMessageId(record.messageId)) return false;
+            return true;
+        });
+        list.unshift({
+            ...record,
+            archivedAt: record.archivedAt || Date.now()
+        });
+        localStorage.setItem(`bnx_archive_origin_${cleanUser}`, JSON.stringify(list.slice(0, ARCHIVE_ORIGIN_MAX_ENTRIES)));
+    } catch { }
+};
+
+const findStoredArchiveOrigin = (userEmail, emailObj, uid = null) => {
+    if (!userEmail || typeof window === 'undefined') return null;
+    const list = getStoredArchiveOrigins(userEmail);
+    if (!list.length) return null;
+    const targetMsgId = normalizeMessageId(emailObj?.messageId);
+    const targetFp = getEmailFingerprint(emailObj);
+    const cleanUid = parseArchiveTargetUid(uid ?? emailObj?.uid ?? emailObj?.id);
+
+    return list.find(entry => {
+        if (targetMsgId && entry.messageId && normalizeMessageId(entry.messageId) === targetMsgId) return true;
+        if (targetFp && entry.fingerprint && entry.fingerprint === targetFp) return true;
+        if (cleanUid && entry.archiveUid && String(entry.archiveUid) === cleanUid) return true;
+        if (cleanUid && entry.uid && String(entry.uid) === cleanUid) return true;
+        return false;
+    }) || null;
+};
+
+const removeStoredArchiveOrigin = (userEmail, emailObj, uid = null) => {
+    if (!userEmail || typeof window === 'undefined') return;
+    try {
+        const cleanUser = userEmail.trim().toLowerCase();
+        const list = getStoredArchiveOrigins(cleanUser);
+        if (!list.length) return;
+        const targetMsgId = normalizeMessageId(emailObj?.messageId);
+        const targetFp = getEmailFingerprint(emailObj);
+        const cleanUid = parseArchiveTargetUid(uid ?? emailObj?.uid ?? emailObj?.id);
+        const filtered = list.filter(entry => {
+            if (targetMsgId && entry.messageId && normalizeMessageId(entry.messageId) === targetMsgId) return false;
+            if (targetFp && entry.fingerprint && entry.fingerprint === targetFp) return false;
+            if (cleanUid && entry.archiveUid && String(entry.archiveUid) === cleanUid) return false;
+            if (cleanUid && entry.uid && String(entry.uid) === cleanUid) return false;
+            return true;
+        });
+        localStorage.setItem(`bnx_archive_origin_${cleanUser}`, JSON.stringify(filtered));
     } catch { }
 };
 
@@ -445,8 +528,45 @@ export const MailProvider = ({ children }) => {
     const pagesCache = useRef({});
     const recentlyArchivedRef = useRef(new Map());
     const recentlyUnarchivedRef = useRef(new Map());
+    const folderMutationVersionRef = useRef(new Map());
+    const archiveOpQueuesRef = useRef(new Map());
+    const confirmedServerUidRef = useRef(new Map());
+    const reconcileInFlightRef = useRef(new Map());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
+
+    const getFolderMutationVersion = useCallback((folder) => {
+        const key = normalizeFolderKey(folder);
+        return folderMutationVersionRef.current.get(key) || 0;
+    }, []);
+
+    const bumpFolderMutationVersion = useCallback((folders = []) => {
+        folders.forEach(f => {
+            if (!f) return;
+            const key = normalizeFolderKey(f);
+            folderMutationVersionRef.current.set(key, (folderMutationVersionRef.current.get(key) || 0) + 1);
+            if (key === 'drafts') {
+                folderMutationVersionRef.current.set('draft', (folderMutationVersionRef.current.get('draft') || 0) + 1);
+            } else if (key === 'draft') {
+                folderMutationVersionRef.current.set('drafts', (folderMutationVersionRef.current.get('drafts') || 0) + 1);
+            }
+        });
+    }, []);
+
+    const enqueueEmailArchiveOp = useCallback((stableKey, taskFn) => {
+        if (!stableKey) return taskFn();
+        const prev = archiveOpQueuesRef.current.get(stableKey) || Promise.resolve();
+        const next = prev.catch(() => {}).then(taskFn);
+        let cleanup;
+        cleanup = next.finally(() => {
+            if (archiveOpQueuesRef.current.get(stableKey) === cleanup) {
+                archiveOpQueuesRef.current.delete(stableKey);
+            }
+        });
+        archiveOpQueuesRef.current.set(stableKey, cleanup);
+        return next;
+    }, []);
+
     const invalidateCache = useCallback((folder) => {
         if (!folder) return;
         const folderKey = folder.toLowerCase();
@@ -454,6 +574,19 @@ export const MailProvider = ({ children }) => {
         delete pagesCache.current[`${folderKey}_total`];
         if (folderKey === 'scheduled' && typeof window !== 'undefined') {
             delete window.__bnx_scheduled_cache;
+        }
+    }, []);
+
+    const invalidateStalePagesExceptPage1 = useCallback((folder) => {
+        if (!folder) return;
+        const folderKey = folder.toLowerCase();
+        const folderCache = pagesCache.current[folderKey];
+        if (folderCache && typeof folderCache === 'object') {
+            Object.keys(folderCache).forEach(pKey => {
+                if (String(pKey) !== '1') {
+                    delete folderCache[pKey];
+                }
+            });
         }
     }, []);
     const [loading, setLoading] = useState(false);
@@ -481,6 +614,10 @@ export const MailProvider = ({ children }) => {
         pagesCache.current = {};
         recentlyArchivedRef.current.clear();
         recentlyUnarchivedRef.current.clear();
+        folderMutationVersionRef.current.clear();
+        archiveOpQueuesRef.current.clear();
+        confirmedServerUidRef.current.clear();
+        reconcileInFlightRef.current.clear();
         silentFetchInFlight.current.clear();
         activeFetchInFlight.current.clear();
         if (typeof window !== 'undefined') {
@@ -1529,44 +1666,70 @@ export const MailProvider = ({ children }) => {
             if (recentlyUnarchivedRef.current.size > 0) {
                 normalizedEmails = normalizedEmails.filter(m => !shouldSuppressEmailInFolder(m, 'unarchive_target', recentlyUnarchivedRef.current));
             }
-            if (recentlyArchivedRef.current.size > 0) {
-                // Once server Archive returns a recently archived email, clear its temporary entry cleanly
-                for (const [k, entry] of recentlyArchivedRef.current.entries()) {
-                    const foundOnServer = normalizedEmails.some(m =>
-                        (entry.uid && String(m.uid ?? m.id) === String(entry.uid)) ||
-                        (entry.messageId && m.messageId && String(m.messageId).trim() === String(entry.messageId).trim())
+            if (targetPage === 1 && recentlyArchivedRef.current.size > 0) {
+                // Only prepend pending archived items not yet returned by server Archive; keep source suppression active
+                const pendingArchivedItems = [];
+                recentlyArchivedRef.current.forEach(entry => {
+                    if (!entry?.emailData) return;
+                    const entryFp = getEmailFingerprint(entry.emailData);
+                    const alreadyOnServer = normalizedEmails.some(m =>
+                        matchesEmailIdentity(m, entry.uid, entry.messageId, {
+                            matchByMessageId: true,
+                            targetFingerprint: entryFp
+                        })
                     );
-                    if (foundOnServer) {
-                        recentlyArchivedRef.current.delete(k);
+                    if (!alreadyOnServer) {
+                        pendingArchivedItems.push(entry.emailData);
                     }
-                }
-                if (targetPage === 1 && recentlyArchivedRef.current.size > 0) {
-                    const pendingArchivedItems = [];
-                    recentlyArchivedRef.current.forEach(entry => {
-                        if (entry?.emailData) pendingArchivedItems.push(entry.emailData);
-                    });
-                    normalizedEmails = mergeArchivedEntriesIntoArchiveList(normalizedEmails, pendingArchivedItems);
-                }
+                });
+                normalizedEmails = mergeArchivedEntriesIntoArchiveList(normalizedEmails, pendingArchivedItems);
             } else {
                 normalizedEmails = mergeArchivedEntriesIntoArchiveList(normalizedEmails, []);
             }
             sortEmailsByDateDesc(normalizedEmails);
         } else if (['all-mail', 'allmail'].includes(folderKey)) {
-            if (recentlyArchivedRef.current.size > 0) {
+            if (recentlyArchivedRef.current.size > 0 || recentlyUnarchivedRef.current.size > 0) {
                 normalizedEmails = normalizedEmails.map(m => {
+                    const mFp = getEmailFingerprint(m);
                     for (const entry of recentlyArchivedRef.current.values()) {
-                        if (
-                            (entry.uid && String(m.uid ?? m.id) === String(entry.uid)) ||
-                            (entry.messageId && m.messageId && String(m.messageId).trim() === String(entry.messageId).trim())
-                        ) {
+                        if (matchesEmailIdentity(m, entry.uid, entry.messageId, { matchByMessageId: true, targetFingerprint: mFp })) {
                             return buildArchivedEmailCopy(m, entry.uid);
+                        }
+                    }
+                    for (const entry of recentlyUnarchivedRef.current.values()) {
+                        if (matchesEmailIdentity(m, entry.uid, entry.messageId, { matchByMessageId: true, targetFingerprint: mFp })) {
+                            return buildRestoredEmailCopy(m, entry.targetFolder || 'inbox', m.uid ?? m.id);
                         }
                     }
                     return m;
                 });
             }
-        } else if (recentlyArchivedRef.current.size > 0) {
-            normalizedEmails = normalizedEmails.filter(m => !shouldSuppressEmailInFolder(m, folderKey, recentlyArchivedRef.current));
+        } else {
+            if (recentlyArchivedRef.current.size > 0) {
+                normalizedEmails = normalizedEmails.filter(m => !shouldSuppressEmailInFolder(m, folderKey, recentlyArchivedRef.current));
+            }
+            const normalizedDestKey = normalizeRestoreOriginFolder(folderKey);
+            if (targetPage === 1 && normalizedDestKey && recentlyUnarchivedRef.current.size > 0) {
+                const pendingRestoredItems = [];
+                recentlyUnarchivedRef.current.forEach(entry => {
+                    if (!entry?.emailData) return;
+                    if (normalizeRestoreOriginFolder(entry.targetFolder) !== normalizedDestKey) return;
+                    if (shouldSuppressEmailInFolder(entry.emailData, folderKey, recentlyArchivedRef.current)) return;
+                    const entryFp = getEmailFingerprint(entry.emailData);
+                    const alreadyOnServer = normalizedEmails.some(m =>
+                        matchesEmailIdentity(m, entry.uid, entry.messageId, {
+                            matchByMessageId: true,
+                            targetFingerprint: entryFp
+                        })
+                    );
+                    if (!alreadyOnServer) {
+                        pendingRestoredItems.push(entry.emailData);
+                    }
+                });
+                if (pendingRestoredItems.length > 0) {
+                    normalizedEmails = mergeRestoredEntriesIntoFolderList(normalizedEmails, pendingRestoredItems, normalizedDestKey);
+                }
+            }
         }
 
         if (folderKey === 'unread') {
@@ -1598,6 +1761,7 @@ export const MailProvider = ({ children }) => {
         const startedEmail = normalizeEmailKey(user?.email || getActiveEmail());
         const folderKey = folder.toLowerCase();
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
+        const startMutVer = getFolderMutationVersion(folderKey);
         const reqKey = `${startedEmail}_${folderKey}_${targetPage}`;
 
         // Avoid duplicate concurrent silent refreshes for same folder & page
@@ -1670,6 +1834,9 @@ export const MailProvider = ({ children }) => {
             if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
                 return;
             }
+            if (getFolderMutationVersion(folderKey) !== startMutVer) {
+                return;
+            }
             if (res && res.data?.success) {
                 const data = res.data.data || {};
                 const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
@@ -1723,6 +1890,7 @@ export const MailProvider = ({ children }) => {
                     const filteredScreen = pendingUids.size > 0
                         ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
                         : normalizedEmails;
+                    emailsRef.current = filteredScreen;
                     setEmails(filteredScreen);
                 }
             }
@@ -1739,7 +1907,7 @@ export const MailProvider = ({ children }) => {
         } finally {
             silentFetchInFlight.current.delete(reqKey);
         }
-    }, [user, limit, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
+    }, [user, limit, getFolderMutationVersion, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
 
     const fetchEmails = useCallback(async (folder = currentFolderRef.current, silent = false, page = null, force = false) => {
         const folderKey = (folder || currentFolderRef.current).toLowerCase();
@@ -1768,10 +1936,16 @@ export const MailProvider = ({ children }) => {
             // Instant render: if in-memory cache has data for this folder & page, display it immediately!
             let cachedList = pagesCache.current[folderKey][targetPage];
             pruneExpiredSuppressionEntries(recentlyArchivedRef.current);
-            if (folderKey !== 'archive' && folderKey !== 'all-mail' && folderKey !== 'allmail' && recentlyArchivedRef.current.size > 0) {
+            pruneExpiredSuppressionEntries(recentlyUnarchivedRef.current);
+            if (folderKey === 'archive') {
+                if (recentlyUnarchivedRef.current.size > 0) {
+                    cachedList = cachedList.filter(m => !shouldSuppressEmailInFolder(m, 'unarchive_target', recentlyUnarchivedRef.current));
+                }
+            } else if (folderKey !== 'all-mail' && folderKey !== 'allmail' && recentlyArchivedRef.current.size > 0) {
                 cachedList = cachedList.filter(m => !shouldSuppressEmailInFolder(m, folderKey, recentlyArchivedRef.current));
             }
             const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? cachedList.length;
+            emailsRef.current = cachedList;
             setEmails(cachedList);
             setTotalEmails(cachedTotal);
             setCurrentFolder(folder);
@@ -1794,11 +1968,14 @@ export const MailProvider = ({ children }) => {
 
         // Clear emails & reset total count if switching folders to avoid flashing stale content
         if (isFolderChange) {
+            emailsRef.current = [];
             setEmails([]);
             setTotalEmails(0);
         }
         setCurrentFolder(folder);
         currentFolderRef.current = folder;
+
+        const startMutVer = getFolderMutationVersion(folderKey);
 
         const runFetch = async () => {
             try {
@@ -1863,6 +2040,16 @@ export const MailProvider = ({ children }) => {
             if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
                 return;
             }
+            if (getFolderMutationVersion(folderKey) !== startMutVer) {
+                const latestCached = pagesCache.current[folderKey]?.[targetPage];
+                if (latestCached && currentFolderRef.current.toLowerCase() === folderKey) {
+                    const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? latestCached.length;
+                    emailsRef.current = latestCached;
+                    setEmails(latestCached);
+                    setTotalEmails(cachedTotal);
+                }
+                return;
+            }
             if (res.data?.success) {
                 setFetchError(null);
                 const data = res.data.data || {};
@@ -1913,6 +2100,7 @@ export const MailProvider = ({ children }) => {
                     const filteredScreen = pendingUids.size > 0
                         ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
                         : normalizedEmails;
+                    emailsRef.current = filteredScreen;
                     setEmails(filteredScreen);
                 }
             }
@@ -1935,7 +2123,7 @@ export const MailProvider = ({ children }) => {
     const fetchPromise = runFetch();
     activeFetchInFlight.current.set(reqKey, fetchPromise);
     return fetchPromise;
-}, [user, limit, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
+}, [user, limit, getFolderMutationVersion, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
 
 // Restore real-time folder emails automatically when network recovers
 useEffect(() => {
@@ -3472,6 +3660,113 @@ useEffect(() => {
         }
     };
 
+    const getKnownUserAddressesSet = useCallback(() => {
+        const set = new Set();
+        const addAddr = (addr) => {
+            if (!addr || typeof addr !== 'string') return;
+            const clean = addr.trim().toLowerCase();
+            if (!clean) return;
+            set.add(clean);
+            if (clean.includes('@')) {
+                const local = clean.split('@')[0];
+                if (local) {
+                    set.add(`${local}@bnxmail.com`);
+                    set.add(`${local}@btctech.shop`);
+                }
+            }
+        };
+        if (user) {
+            addAddr(user.email);
+            addAddr(user.recoveryEmail);
+            if (user.username) {
+                addAddr(user.username.includes('@') ? user.username : `${user.username}@bnxmail.com`);
+            }
+            if (Array.isArray(user.mailboxes)) {
+                user.mailboxes.forEach(mb => addAddr(mb?.email));
+            }
+        }
+        return set;
+    }, [user]);
+
+    const fetchFolderPage1ForReconcile = useCallback(async (folderKey) => {
+        const fKey = normalizeFolderKey(folderKey);
+        const inflightKey = `reconcile_${fKey}`;
+        if (reconcileInFlightRef.current.has(inflightKey)) {
+            return reconcileInFlightRef.current.get(inflightKey);
+        }
+
+        const promise = (async () => {
+            try {
+                let res;
+                if (fKey === 'archive') res = await mailAPI.getArchive(1, limit);
+                else if (fKey === 'sent') res = await mailAPI.getSent(1, limit);
+                else if (fKey === 'draft' || fKey === 'drafts') res = await mailAPI.getDrafts(1, limit);
+                else if (fKey === 'inbox') res = await mailAPI.getInbox(1, limit);
+                else return [];
+
+                if (!res?.data?.success) return [];
+                const data = res.data.data || {};
+                const rawList = Array.isArray(data) ? data : (data.emails || []);
+                return rawList.map(m => {
+                    const uidStr = String(m.uid ?? m.id ?? '');
+                    const isDraftItem = fKey === 'draft' || fKey === 'drafts' || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
+                    const f = isDraftItem ? 'draft' : (m.folderName || fKey);
+                    const isStarred = isEmailStarred(uidStr, f, m);
+                    const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
+                    const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
+                    const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
+                    return {
+                        ...m,
+                        folderName: fKey === 'archive' ? 'Archive' : (isDraftItem ? 'Drafts' : (m.folderName || (fKey === 'sent' ? 'Sent' : 'INBOX'))),
+                        isDraft: isDraftItem,
+                        draft: isDraftItem,
+                        isRead,
+                        read: isRead,
+                        starred: isStarred,
+                        isStarred: isStarred
+                    };
+                });
+            } catch (err) {
+                console.warn(`Reconcile fetch skipped for ${fKey}:`, err?.message || err);
+                return null;
+            } finally {
+                if (reconcileInFlightRef.current.get(inflightKey) === promise) {
+                    reconcileInFlightRef.current.delete(inflightKey);
+                }
+            }
+        })();
+
+        reconcileInFlightRef.current.set(inflightKey, promise);
+        return promise;
+    }, [limit, isEmailStarred]);
+
+    const applyReconciledItemToCacheAndActive = useCallback((targetFolderKey, matchCriteria, serverItem) => {
+        if (!serverItem) return;
+        const fKey = normalizeFolderKey(targetFolderKey);
+        const cacheKey = fKey === 'drafts' ? 'draft' : fKey;
+        const mutKey = fKey;
+
+        if (!pagesCache.current[cacheKey]) pagesCache.current[cacheKey] = {};
+        if (Array.isArray(pagesCache.current[cacheKey][1])) {
+            pagesCache.current[cacheKey][1] = reconcileOptimisticItemWithServer(
+                pagesCache.current[cacheKey][1],
+                matchCriteria,
+                serverItem
+            );
+        }
+
+        const curKey = normalizeFolderKey(currentFolderRef.current);
+        const curNormalized = curKey === 'drafts' ? 'draft' : curKey;
+        if (curNormalized === cacheKey || (cacheKey === 'inbox' && ['all-inbox', 'allinbox'].includes(curKey))) {
+            setEmails(prev => {
+                const updated = reconcileOptimisticItemWithServer(prev, matchCriteria, serverItem);
+                emailsRef.current = updated;
+                return updated;
+            });
+        }
+        bumpFolderMutationVersion([mutKey, cacheKey]);
+    }, [bumpFolderMutationVersion]);
+
     const handleArchive = async (targetOrTargets, folder, silent = false) => {
         const rawList = Array.isArray(targetOrTargets)
             ? targetOrTargets
@@ -3507,6 +3802,7 @@ useEffect(() => {
             const { nextList, removedEntries } = applyOptimisticArchiveToList(workingEmails, {
                 uid: t.uid,
                 messageId: foundItem?.messageId || null,
+                fingerprint: getEmailFingerprint(foundItem),
                 currentFolderKey: activeFolderKey
             });
             workingEmails = nextList;
@@ -3528,11 +3824,13 @@ useEffect(() => {
                 }
             }
 
+            const itemFp = getEmailFingerprint(foundItem);
             let extraRemoved = [];
-            if (foundItem?.messageId && !shouldKeepInFolderAfterArchive(activeFolderKey)) {
+            if ((foundItem?.messageId || itemFp) && !shouldKeepInFolderAfterArchive(activeFolderKey)) {
                 const secondPass = applyOptimisticArchiveToList(workingEmails, {
                     uid: t.uid,
-                    messageId: foundItem.messageId,
+                    messageId: foundItem?.messageId || null,
+                    fingerprint: itemFp,
                     currentFolderKey: activeFolderKey
                 });
                 workingEmails = secondPass.nextList;
@@ -3545,6 +3843,12 @@ useEffect(() => {
             }
 
             const itemSourceKey = normalizeFolderKey(foundItem?.folderName || sourceKey);
+            const trueOriginFolder =
+                normalizeRestoreOriginFolder(foundItem?.folderName) ||
+                normalizeRestoreOriginFolder(t.folder) ||
+                normalizeRestoreOriginFolder(activeFolderKey) ||
+                (itemSourceKey === 'sent' ? 'sent' : (itemSourceKey.includes('draft') ? 'draft' : null));
+            const stableKey = getStableEmailKey(foundItem, t.uid);
             const wasUnread = Boolean(foundItem && !foundItem.isRead && !foundItem.read && itemSourceKey !== 'archive');
 
             const cacheRemovals = [];
@@ -3560,8 +3864,8 @@ useEffect(() => {
 
                     if (cacheKey === 'all-mail' || cacheKey === 'allmail') {
                         folderCache[pageKey] = pageList.map(m =>
-                            (String(m.uid ?? m.id) === t.uid || (foundItem?.messageId && m.messageId === foundItem.messageId))
-                                ? buildArchivedEmailCopy(m, t.uid)
+                            matchesEmailIdentity(m, t.uid, foundItem?.messageId, { matchByMessageId: true, targetFingerprint: itemFp })
+                                ? buildArchivedEmailCopy(m, t.uid, { pendingReconcile: true })
                                 : m
                         );
                         return;
@@ -3570,6 +3874,7 @@ useEffect(() => {
                     const { nextList: nextCachePage, removedEntries: cachedRemoved } = applyOptimisticArchiveToList(pageList, {
                         uid: t.uid,
                         messageId: foundItem?.messageId || null,
+                        fingerprint: itemFp,
                         currentFolderKey: cacheKey
                     });
                     if (cachedRemoved.length > 0) {
@@ -3583,23 +3888,50 @@ useEffect(() => {
                 });
             });
 
-            const archiveRecord = buildArchivedEmailCopy(foundItem || { uid: t.uid }, t.uid);
+            const archiveRecord = buildArchivedEmailCopy(foundItem || { uid: t.uid }, t.uid, { pendingReconcile: true });
             const supKey = `${itemSourceKey}:${t.uid}`;
             recentlyArchivedRef.current.set(supKey, {
                 uid: t.uid,
                 id: foundItem?.id ?? null,
                 messageId: foundItem?.messageId || null,
+                fingerprint: itemFp,
                 sourceFolder: itemSourceKey,
                 timestamp: Date.now(),
                 emailData: archiveRecord
             });
-            recentlyUnarchivedRef.current.delete(`archive:${t.uid}`);
+
+            // Clear any conflicting recent-unarchive suppression for this message
+            for (const [uk, uEntry] of recentlyUnarchivedRef.current.entries()) {
+                if (
+                    String(uEntry?.uid) === t.uid ||
+                    (foundItem?.messageId && uEntry?.messageId && normalizeMessageId(uEntry.messageId) === normalizeMessageId(foundItem.messageId)) ||
+                    (itemFp && uEntry?.fingerprint && uEntry.fingerprint === itemFp)
+                ) {
+                    recentlyUnarchivedRef.current.delete(uk);
+                }
+            }
+
+            const prevOrigin = findStoredArchiveOrigin(user?.email, foundItem, t.uid);
+            if (trueOriginFolder) {
+                saveStoredArchiveOrigin(user?.email, {
+                    stableKey,
+                    uid: t.uid,
+                    messageId: foundItem?.messageId || null,
+                    fingerprint: itemFp,
+                    originalFolder: trueOriginFolder,
+                    archivedAt: Date.now()
+                });
+            }
 
             snapshots.push({
                 uid: t.uid,
                 folder: t.folder,
                 supKey,
+                stableKey,
+                itemFp,
                 itemSourceKey,
+                trueOriginFolder,
+                prevOrigin,
                 activeFolderKey,
                 foundItem: foundItem || { uid: t.uid },
                 archiveRecord,
@@ -3628,6 +3960,24 @@ useEffect(() => {
             (typeof pagesCache.current['archive_total'] === 'number' ? pagesCache.current['archive_total'] : existingArchivePage1.length) + snapshots.length
         );
 
+        bumpFolderMutationVersion([
+            activeFolderKey,
+            'archive',
+            'inbox',
+            'sent',
+            'draft',
+            'drafts',
+            'unread',
+            'all-inbox',
+            'allinbox',
+            'all-mail',
+            'allmail',
+            'starred',
+            'important',
+            ...snapshots.map(s => s.itemSourceKey),
+            ...snapshots.map(s => s.folder)
+        ]);
+
         let unreadInboxDelta = 0;
         let unreadSpamDelta = 0;
         let unreadImportantDelta = 0;
@@ -3650,20 +4000,108 @@ useEffect(() => {
         }));
 
         const results = await Promise.allSettled(
-            snapshots.map(snap => mailAPI.archive(snap.uid, snap.folder))
+            snapshots.map(snap =>
+                enqueueEmailArchiveOp(snap.stableKey, async () => {
+                    let liveUid = snap.uid;
+                    let liveSourceFolder = snap.trueOriginFolder || snap.itemSourceKey || snap.folder;
+                    if (liveSourceFolder === 'draft') liveSourceFolder = 'Drafts';
+                    else if (liveSourceFolder === 'inbox') liveSourceFolder = 'INBOX';
+                    else if (liveSourceFolder === 'sent') liveSourceFolder = 'Sent';
+
+                    const confirmed = confirmedServerUidRef.current.get(snap.stableKey);
+                    const normalizedSnapOrigin = snap.trueOriginFolder || normalizeRestoreOriginFolder(snap.itemSourceKey) || snap.itemSourceKey;
+                    if (confirmed?.uid && normalizeFolderKey(confirmed.folderKey) === normalizeFolderKey(normalizedSnapOrigin)) {
+                        liveUid = String(confirmed.uid);
+                    } else if (snap.foundItem?._optimisticPendingUid && normalizedSnapOrigin) {
+                        const serverFolderItems = await fetchFolderPage1ForReconcile(normalizedSnapOrigin);
+                        if (Array.isArray(serverFolderItems)) {
+                            const matchedLive = serverFolderItems.find(m =>
+                                matchesEmailIdentity(m, null, snap.foundItem?.messageId, {
+                                    matchByMessageId: true,
+                                    targetFingerprint: snap.itemFp
+                                })
+                            );
+                            if (matchedLive?.uid) {
+                                liveUid = String(matchedLive.uid);
+                            }
+                        }
+                    }
+
+                    const archiveRes = await mailAPI.archive(liveUid, liveSourceFolder);
+                    const returnedUid = archiveRes?.data?.data?.uid ? String(archiveRes.data.data.uid) : null;
+
+                    if (snap.trueOriginFolder === 'sent' || snap.itemSourceKey === 'sent') {
+                        markSelfSentArchivedFromSent(liveUid, user?.email);
+                        markSelfSentArchivedFromSent(snap.uid, user?.email);
+                        if (snap.foundItem?.messageId) {
+                            markSelfSentArchivedFromSent(snap.foundItem.messageId, user?.email);
+                        }
+                    } else if (snap.trueOriginFolder === 'inbox' || snap.itemSourceKey === 'inbox') {
+                        markSelfSentArchivedFromInbox(liveUid, user?.email);
+                        markSelfSentArchivedFromInbox(snap.uid, user?.email);
+                        if (snap.foundItem?.messageId) {
+                            markSelfSentArchivedFromInbox(snap.foundItem.messageId, user?.email);
+                        }
+                    }
+
+                    let serverArchiveItem = null;
+                    if (returnedUid) {
+                        serverArchiveItem = buildArchivedEmailCopy(snap.foundItem, returnedUid);
+                        serverArchiveItem.uid = returnedUid;
+                        serverArchiveItem.id = returnedUid;
+                    } else {
+                        const serverArchiveItems = await fetchFolderPage1ForReconcile('archive');
+                        if (Array.isArray(serverArchiveItems)) {
+                            serverArchiveItem = serverArchiveItems.find(m =>
+                                matchesEmailIdentity(m, snap.uid, snap.foundItem?.messageId, {
+                                    matchByMessageId: true,
+                                    targetFingerprint: snap.itemFp
+                                })
+                            ) || null;
+                        }
+                    }
+
+                    if (serverArchiveItem?.uid) {
+                        const confirmedArchiveUid = String(serverArchiveItem.uid);
+                        confirmedServerUidRef.current.set(snap.stableKey, {
+                            uid: confirmedArchiveUid,
+                            folderKey: 'archive',
+                            item: serverArchiveItem,
+                            updatedAt: Date.now()
+                        });
+                        if (snap.trueOriginFolder) {
+                            saveStoredArchiveOrigin(user?.email, {
+                                stableKey: snap.stableKey,
+                                uid: liveUid,
+                                archiveUid: confirmedArchiveUid,
+                                messageId: snap.foundItem?.messageId || null,
+                                fingerprint: snap.itemFp,
+                                originalFolder: snap.trueOriginFolder,
+                                archivedAt: Date.now()
+                            });
+                        }
+                        applyReconciledItemToCacheAndActive(
+                            'archive',
+                            { uid: snap.uid, messageId: snap.foundItem?.messageId, fingerprint: snap.itemFp },
+                            serverArchiveItem
+                        );
+                    }
+
+                    invalidateStalePagesExceptPage1('archive');
+                    ['starred', 'important', 'unread', 'all-inbox', 'allinbox', 'all-mail', 'allmail'].forEach(invalidateCache);
+                    [snap.itemSourceKey, snap.trueOriginFolder].forEach(fk => {
+                        if (fk && fk !== 'archive') invalidateStalePagesExceptPage1(fk);
+                    });
+
+                    return snap;
+                })
+            )
         );
 
         const failedSnapshots = [];
         results.forEach((res, idx) => {
             const snap = snapshots[idx];
-            if (res.status === 'fulfilled') {
-                if (snap.itemSourceKey === 'sent') {
-                    markSelfSentArchivedFromSent(snap.uid, user?.email);
-                    if (snap.foundItem?.messageId) {
-                        markSelfSentArchivedFromSent(snap.foundItem.messageId, user?.email);
-                    }
-                }
-            } else {
+            if (res.status === 'rejected') {
                 failedSnapshots.push({ snap, reason: res.reason });
             }
         });
@@ -3683,13 +4121,21 @@ useEffect(() => {
         failedSnapshots.forEach(({ snap, reason }) => {
             console.error(`Failed to archive UID ${snap.uid}:`, reason);
             recentlyArchivedRef.current.delete(snap.supKey);
+            confirmedServerUidRef.current.delete(snap.stableKey);
+
+            if (snap.prevOrigin) {
+                saveStoredArchiveOrigin(user?.email, snap.prevOrigin);
+            } else {
+                removeStoredArchiveOrigin(user?.email, snap.foundItem, snap.uid);
+            }
 
             if (pagesCache.current['archive']) {
                 Object.keys(pagesCache.current['archive']).forEach(pKey => {
                     if (Array.isArray(pagesCache.current['archive'][pKey])) {
                         pagesCache.current['archive'][pKey] = removeFromListByIdentity(pagesCache.current['archive'][pKey], {
                             uid: snap.uid,
-                            messageId: snap.foundItem?.messageId
+                            messageId: snap.foundItem?.messageId,
+                            fingerprint: snap.itemFp
                         });
                     }
                 });
@@ -3717,16 +4163,28 @@ useEffect(() => {
         setEmails(prev => {
             let restored = [...prev];
             const curKey = normalizeFolderKey(currentFolderRef.current);
-            failedSnapshots.forEach(({ snap }) => {
-                if (curKey === snap.activeFolderKey && snap.removedFromActive.length > 0) {
-                    restored = restoreArchivedEntriesToList(restored, snap.removedFromActive);
-                    restoreActiveCount += 1;
-                } else if (shouldKeepInFolderAfterArchive(curKey)) {
-                    restored = restored.map(m =>
-                        String(m.uid ?? m.id) === snap.uid ? snap.foundItem : m
-                    );
-                }
-            });
+            if (curKey === 'archive') {
+                failedSnapshots.forEach(({ snap }) => {
+                    restored = removeFromListByIdentity(restored, {
+                        uid: snap.uid,
+                        messageId: snap.foundItem?.messageId,
+                        fingerprint: snap.itemFp
+                    });
+                });
+            } else {
+                failedSnapshots.forEach(({ snap }) => {
+                    if (curKey === snap.activeFolderKey && snap.removedFromActive.length > 0) {
+                        restored = restoreArchivedEntriesToList(restored, snap.removedFromActive);
+                        restoreActiveCount += 1;
+                    } else if (shouldKeepInFolderAfterArchive(curKey)) {
+                        restored = restored.map(m =>
+                            matchesEmailIdentity(m, snap.uid, snap.foundItem?.messageId, { matchByMessageId: true, targetFingerprint: snap.itemFp })
+                                ? snap.foundItem
+                                : m
+                        );
+                    }
+                });
+            }
             emailsRef.current = restored;
             return restored;
         });
@@ -3752,114 +4210,427 @@ useEffect(() => {
         }
     };
 
-    const handleUnarchive = async (uid, silent = false) => {
-        const strUid = parseArchiveTargetUid(uid);
-        if (!strUid) return;
+    const handleUnarchive = async (targetOrTargets, silentOrOptions = false) => {
+        const silent = typeof silentOrOptions === 'boolean'
+            ? silentOrOptions
+            : Boolean(silentOrOptions && typeof silentOrOptions === 'object' && silentOrOptions.silent);
+
+        const rawList = Array.isArray(targetOrTargets)
+            ? targetOrTargets
+            : [targetOrTargets];
+
+        const seenUids = new Set();
+        const targets = [];
+        for (const entry of rawList) {
+            const rawUid = typeof entry === 'object' && entry !== null ? (entry.uid ?? entry.id) : entry;
+            const cleanUid = parseArchiveTargetUid(rawUid);
+            if (!cleanUid || seenUids.has(cleanUid)) continue;
+            seenUids.add(cleanUid);
+            const providedEmail = typeof entry === 'object' && entry !== null ? entry.email : null;
+            targets.push({ uid: cleanUid, providedEmail });
+        }
+
+        if (targets.length === 0) return;
 
         const activeKey = normalizeFolderKey(currentFolderRef.current);
-        const currentList = Array.isArray(emailsRef.current) ? emailsRef.current : [];
-        let unarchivedItem = currentList.find(m => String(m.uid ?? m.id) === strUid);
+        const isBulk = Array.isArray(targetOrTargets) && targets.length > 1;
+        const knownAddresses = getKnownUserAddressesSet();
+        const snapshots = [];
 
-        if (!unarchivedItem && pagesCache.current['archive']) {
-            for (const pageList of Object.values(pagesCache.current['archive'])) {
-                if (!Array.isArray(pageList)) continue;
-                const match = pageList.find(m => String(m.uid ?? m.id) === strUid);
-                if (match) {
-                    unarchivedItem = match;
-                    break;
-                }
-            }
-        }
+        let workingEmails = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
+        let removedFromArchiveActiveCount = 0;
 
-        const msgId = unarchivedItem?.messageId || null;
-        const wasUnread = Boolean(unarchivedItem && !unarchivedItem.isRead && !unarchivedItem.read);
+        for (const t of targets) {
+            let unarchivedItem = t.providedEmail || workingEmails.find(m => String(m.uid ?? m.id) === t.uid) || null;
 
-        for (const [k, entry] of recentlyArchivedRef.current.entries()) {
-            if (
-                String(entry?.uid) === strUid ||
-                (msgId && entry?.messageId && String(entry.messageId).trim() === String(msgId).trim())
-            ) {
-                recentlyArchivedRef.current.delete(k);
-            }
-        }
-
-        const unarchiveSupKey = `archive:${strUid}`;
-        recentlyUnarchivedRef.current.set(unarchiveSupKey, {
-            uid: strUid,
-            id: unarchivedItem?.id ?? null,
-            messageId: msgId,
-            sourceFolder: 'unarchive_target',
-            timestamp: Date.now()
-        });
-
-        let removedFromActive = [];
-        if (activeKey === 'archive') {
-            const { nextList, removedEntries } = applyOptimisticArchiveToList(currentList, {
-                uid: strUid,
-                messageId: msgId,
-                currentFolderKey: 'inbox'
-            });
-            removedFromActive = removedEntries;
-            emailsRef.current = nextList;
-            setEmails(nextList);
-            if (removedEntries.length > 0) {
-                setTotalEmails(prev => Math.max(0, prev - 1));
-            }
-        } else if (shouldKeepInFolderAfterArchive(activeKey)) {
-            const nextList = currentList.map(m =>
-                (String(m.uid ?? m.id) === strUid || (msgId && m.messageId === msgId))
-                    ? { ...m, folderName: 'INBOX' }
-                    : m
-            );
-            emailsRef.current = nextList;
-            setEmails(nextList);
-        }
-
-        const archiveCacheRemovals = [];
-        if (pagesCache.current['archive']) {
-            Object.keys(pagesCache.current['archive']).forEach(pageKey => {
-                const pageList = pagesCache.current['archive'][pageKey];
-                if (!Array.isArray(pageList)) return;
-                const { nextList, removedEntries } = applyOptimisticArchiveToList(pageList, {
-                    uid: strUid,
-                    messageId: msgId,
-                    currentFolderKey: 'inbox'
-                });
-                if (removedEntries.length > 0) {
-                    pagesCache.current['archive'][pageKey] = nextList;
-                    archiveCacheRemovals.push({ pageKey, entries: removedEntries });
-                    if (typeof pagesCache.current['archive_total'] === 'number') {
-                        pagesCache.current['archive_total'] = Math.max(0, pagesCache.current['archive_total'] - 1);
+            if (!unarchivedItem && pagesCache.current['archive']) {
+                for (const pageList of Object.values(pagesCache.current['archive'])) {
+                    if (!Array.isArray(pageList)) continue;
+                    const match = pageList.find(m => String(m.uid ?? m.id) === t.uid);
+                    if (match) {
+                        unarchivedItem = match;
+                        break;
                     }
                 }
+            }
+
+            if (!unarchivedItem) {
+                for (const folderKey of ['all-mail', 'allmail', 'starred', 'important']) {
+                    const folderCache = pagesCache.current[folderKey];
+                    if (!folderCache || typeof folderCache !== 'object') continue;
+                    for (const pageList of Object.values(folderCache)) {
+                        if (!Array.isArray(pageList)) continue;
+                        const match = pageList.find(m => String(m.uid ?? m.id) === t.uid);
+                        if (match) {
+                            unarchivedItem = match;
+                            break;
+                        }
+                    }
+                    if (unarchivedItem) break;
+                }
+            }
+
+            const msgId = unarchivedItem?.messageId || null;
+            const itemFp = getEmailFingerprint(unarchivedItem);
+            const stableKey = getStableEmailKey(unarchivedItem, t.uid);
+            const originRecord = findStoredArchiveOrigin(user?.email, unarchivedItem, t.uid);
+            const targetDestKey = resolveRestoreDestinationFolder(unarchivedItem, originRecord, knownAddresses);
+            const optimisticRestored = buildRestoredEmailCopy(unarchivedItem || { uid: t.uid }, targetDestKey, t.uid, { pendingReconcile: true });
+            const wasUnread = Boolean(unarchivedItem && !unarchivedItem.isRead && !unarchivedItem.read);
+
+            // Clear matching recentlyArchived suppression
+            for (const [k, entry] of recentlyArchivedRef.current.entries()) {
+                if (
+                    String(entry?.uid) === t.uid ||
+                    (msgId && entry?.messageId && normalizeMessageId(entry.messageId) === normalizeMessageId(msgId)) ||
+                    (itemFp && entry?.fingerprint && entry.fingerprint === itemFp)
+                ) {
+                    recentlyArchivedRef.current.delete(k);
+                }
+            }
+
+            const unarchiveSupKey = `archive:${t.uid}`;
+            recentlyUnarchivedRef.current.set(unarchiveSupKey, {
+                uid: t.uid,
+                id: unarchivedItem?.id ?? null,
+                messageId: msgId,
+                fingerprint: itemFp,
+                sourceFolder: 'unarchive_target',
+                targetFolder: targetDestKey,
+                emailData: optimisticRestored,
+                timestamp: Date.now()
+            });
+
+            let removedFromActive = [];
+            if (activeKey === 'archive') {
+                const { nextList, removedEntries } = applyOptimisticArchiveToList(workingEmails, {
+                    uid: t.uid,
+                    messageId: msgId,
+                    fingerprint: itemFp,
+                    currentFolderKey: 'inbox',
+                    forceRemove: true
+                });
+                workingEmails = nextList;
+                removedFromActive = removedEntries;
+                if (removedEntries.length > 0) {
+                    removedFromArchiveActiveCount += 1;
+                }
+            } else if (shouldKeepInFolderAfterArchive(activeKey)) {
+                workingEmails = workingEmails.map(m =>
+                    matchesEmailIdentity(m, t.uid, msgId, { matchByMessageId: true, targetFingerprint: itemFp })
+                        ? optimisticRestored
+                        : m
+                );
+            } else if (normalizeRestoreOriginFolder(activeKey) === targetDestKey) {
+                workingEmails = mergeRestoredEntriesIntoFolderList(workingEmails, [optimisticRestored], targetDestKey);
+            }
+
+            const archiveCacheRemovals = [];
+            if (pagesCache.current['archive']) {
+                Object.keys(pagesCache.current['archive']).forEach(pageKey => {
+                    const pageList = pagesCache.current['archive'][pageKey];
+                    if (!Array.isArray(pageList)) return;
+                    const { nextList, removedEntries } = applyOptimisticArchiveToList(pageList, {
+                        uid: t.uid,
+                        messageId: msgId,
+                        fingerprint: itemFp,
+                        currentFolderKey: 'inbox',
+                        forceRemove: true
+                    });
+                    if (removedEntries.length > 0) {
+                        pagesCache.current['archive'][pageKey] = nextList;
+                        archiveCacheRemovals.push({ pageKey, entries: removedEntries });
+                        if (typeof pagesCache.current['archive_total'] === 'number') {
+                            pagesCache.current['archive_total'] = Math.max(0, pagesCache.current['archive_total'] - 1);
+                        }
+                    }
+                });
+            }
+
+            // Optimistically place into destination folder page 1 cache (so switching immediately works!)
+            if (!pagesCache.current[targetDestKey]) pagesCache.current[targetDestKey] = {};
+            const existingDestPage1 = Array.isArray(pagesCache.current[targetDestKey][1]) ? pagesCache.current[targetDestKey][1] : [];
+            const nextDestPage1 = mergeRestoredEntriesIntoFolderList(existingDestPage1, [optimisticRestored], targetDestKey);
+            pagesCache.current[targetDestKey][1] = nextDestPage1;
+            pagesCache.current[`${targetDestKey}_total`] = Math.max(
+                nextDestPage1.length,
+                (typeof pagesCache.current[`${targetDestKey}_total`] === 'number' ? pagesCache.current[`${targetDestKey}_total`] : existingDestPage1.length) + 1
+            );
+
+            // Also update All-Mail cache if loaded
+            ['all-mail', 'allmail'].forEach(amKey => {
+                if (pagesCache.current[amKey]) {
+                    Object.keys(pagesCache.current[amKey]).forEach(pKey => {
+                        if (Array.isArray(pagesCache.current[amKey][pKey])) {
+                            pagesCache.current[amKey][pKey] = pagesCache.current[amKey][pKey].map(m =>
+                                matchesEmailIdentity(m, t.uid, msgId, { matchByMessageId: true, targetFingerprint: itemFp })
+                                    ? optimisticRestored
+                                    : m
+                            );
+                        }
+                    });
+                }
+            });
+
+            snapshots.push({
+                uid: t.uid,
+                msgId,
+                itemFp,
+                stableKey,
+                unarchivedItem: unarchivedItem || { uid: t.uid },
+                originRecord,
+                targetDestKey,
+                optimisticRestored,
+                wasUnread,
+                unarchiveSupKey,
+                removedFromActive,
+                archiveCacheRemovals
             });
         }
 
-        if (wasUnread) {
+        emailsRef.current = workingEmails;
+        setEmails(workingEmails);
+
+        if (activeKey === 'archive' && removedFromArchiveActiveCount > 0) {
+            setTotalEmails(prev => Math.max(0, prev - removedFromArchiveActiveCount));
+        } else {
+            const addedToActive = snapshots.filter(s => normalizeRestoreOriginFolder(activeKey) === s.targetDestKey).length;
+            if (addedToActive > 0) {
+                setTotalEmails(prev => prev + addedToActive);
+            }
+        }
+
+        const unreadRestoredInbox = snapshots.filter(s => s.wasUnread && s.targetDestKey === 'inbox').length;
+        if (unreadRestoredInbox > 0) {
             setUnreadCounts(c => ({
                 ...c,
-                inbox: (c.inbox || 0) + 1,
-                unread: (c.unread || 0) + 1
+                inbox: (c.inbox || 0) + unreadRestoredInbox,
+                unread: (c.unread || 0) + unreadRestoredInbox
             }));
         }
 
-        invalidateCache('inbox');
-        invalidateCache('sent');
-        invalidateCache('all-inbox');
-        invalidateCache('unread');
+        bumpFolderMutationVersion([
+            activeKey,
+            'archive',
+            'inbox',
+            'sent',
+            'draft',
+            'drafts',
+            'unread',
+            'all-inbox',
+            'allinbox',
+            'all-mail',
+            'allmail',
+            'starred',
+            'important'
+        ]);
 
-        try {
-            await mailAPI.unarchive(strUid);
-            unmarkSelfSentArchivedFromSent(strUid, user?.email);
-            if (msgId) {
-                unmarkSelfSentArchivedFromSent(msgId, user?.email);
+        const results = await Promise.allSettled(
+            snapshots.map(snap =>
+                enqueueEmailArchiveOp(snap.stableKey, async () => {
+                    let liveArchiveUid = snap.uid;
+                    const confirmed = confirmedServerUidRef.current.get(snap.stableKey);
+                    if (confirmed?.uid && normalizeFolderKey(confirmed.folderKey) === 'archive') {
+                        liveArchiveUid = String(confirmed.uid);
+                    } else if (snap.unarchivedItem?._optimisticPendingUid) {
+                        const archiveItems = await fetchFolderPage1ForReconcile('archive');
+                        if (Array.isArray(archiveItems)) {
+                            const matched = archiveItems.find(m =>
+                                matchesEmailIdentity(m, null, snap.msgId, {
+                                    matchByMessageId: true,
+                                    targetFingerprint: snap.itemFp
+                                })
+                            );
+                            if (matched?.uid) {
+                                liveArchiveUid = String(matched.uid);
+                            }
+                        }
+                    }
+
+                    const unarchiveRes = await mailAPI.unarchive(liveArchiveUid);
+                    const apiReportedFolder = normalizeRestoreOriginFolder(
+                        unarchiveRes?.data?.data?.folder || unarchiveRes?.data?.data?.restoredFolder
+                    );
+                    const apiReportedUid = unarchiveRes?.data?.data?.uid ? String(unarchiveRes.data.data.uid) : null;
+
+                    unmarkSelfSentArchivedFromSent(liveArchiveUid, user?.email);
+                    unmarkSelfSentArchivedFromSent(snap.uid, user?.email);
+                    unmarkSelfSentArchivedFromInbox(liveArchiveUid, user?.email);
+                    unmarkSelfSentArchivedFromInbox(snap.uid, user?.email);
+                    if (snap.msgId) {
+                        unmarkSelfSentArchivedFromSent(snap.msgId, user?.email);
+                        unmarkSelfSentArchivedFromInbox(snap.msgId, user?.email);
+                    }
+
+                    // Verify persistence against server Archive (detect backend 200 OK silent no-op if UID shifted)
+                    const archiveAfterItems = await fetchFolderPage1ForReconcile('archive');
+                    if (Array.isArray(archiveAfterItems)) {
+                        const stillInArchive = archiveAfterItems.find(m =>
+                            matchesEmailIdentity(m, liveArchiveUid, snap.msgId, {
+                                matchByMessageId: true,
+                                targetFingerprint: snap.itemFp
+                            })
+                        );
+                        if (stillInArchive) {
+                            const actualUid = String(stillInArchive.uid ?? '');
+                            if (actualUid && actualUid !== liveArchiveUid) {
+                                await mailAPI.unarchive(actualUid);
+                                const verifyRetryItems = await fetchFolderPage1ForReconcile('archive');
+                                const stillPresentAfterRetry = Array.isArray(verifyRetryItems) && verifyRetryItems.some(m =>
+                                    matchesEmailIdentity(m, actualUid, snap.msgId, {
+                                        matchByMessageId: true,
+                                        targetFingerprint: snap.itemFp
+                                    })
+                                );
+                                if (stillPresentAfterRetry) {
+                                    throw new Error('Server failed to remove restored email from Archive');
+                                }
+                            } else {
+                                throw new Error('Server failed to remove restored email from Archive');
+                            }
+                        }
+                    }
+
+                    // Reconcile destination folder & confirmed server UID
+                    let confirmedDestKey = apiReportedFolder || snap.targetDestKey;
+                    let confirmedDestItem = null;
+
+                    if (apiReportedUid) {
+                        confirmedDestItem = buildRestoredEmailCopy(snap.unarchivedItem, confirmedDestKey, apiReportedUid);
+                    } else {
+                        const primaryItems = await fetchFolderPage1ForReconcile(confirmedDestKey);
+                        if (Array.isArray(primaryItems)) {
+                            confirmedDestItem = primaryItems.find(m =>
+                                matchesEmailIdentity(m, null, snap.msgId, {
+                                    matchByMessageId: true,
+                                    targetFingerprint: snap.itemFp
+                                })
+                            ) || null;
+                        }
+
+                        // If backend placed it in alternate folder (e.g. Sent vs INBOX), sync with backend truth rather than faking
+                        if (!confirmedDestItem && (confirmedDestKey === 'inbox' || confirmedDestKey === 'sent')) {
+                            const altKey = confirmedDestKey === 'inbox' ? 'sent' : 'inbox';
+                            const altItems = await fetchFolderPage1ForReconcile(altKey);
+                            if (Array.isArray(altItems)) {
+                                const altMatch = altItems.find(m =>
+                                    matchesEmailIdentity(m, null, snap.msgId, {
+                                        matchByMessageId: true,
+                                        targetFingerprint: snap.itemFp
+                                    })
+                                );
+                                if (altMatch) {
+                                    confirmedDestItem = altMatch;
+                                    confirmedDestKey = altKey;
+                                }
+                            }
+                        }
+                    }
+
+                    if (confirmedDestItem?.uid) {
+                        const confirmedUidStr = String(confirmedDestItem.uid);
+                        confirmedServerUidRef.current.set(snap.stableKey, {
+                            uid: confirmedUidStr,
+                            folderKey: confirmedDestKey,
+                            item: confirmedDestItem,
+                            updatedAt: Date.now()
+                        });
+
+                        // If backend placed it in a different folder than optimistic prediction, clean old placeholder
+                        if (confirmedDestKey !== snap.targetDestKey && pagesCache.current[snap.targetDestKey]) {
+                            Object.keys(pagesCache.current[snap.targetDestKey]).forEach(pKey => {
+                                if (Array.isArray(pagesCache.current[snap.targetDestKey][pKey])) {
+                                    pagesCache.current[snap.targetDestKey][pKey] = removeFromListByIdentity(
+                                        pagesCache.current[snap.targetDestKey][pKey],
+                                        { uid: snap.uid, messageId: snap.msgId, fingerprint: snap.itemFp }
+                                    );
+                                }
+                            });
+                            const curKey = normalizeFolderKey(currentFolderRef.current);
+                            if (curKey === snap.targetDestKey) {
+                                setEmails(prev => {
+                                    const cleaned = removeFromListByIdentity(prev, {
+                                        uid: snap.uid,
+                                        messageId: snap.msgId,
+                                        fingerprint: snap.itemFp
+                                    });
+                                    emailsRef.current = cleaned;
+                                    return cleaned;
+                                });
+                            }
+                        }
+
+                        applyReconciledItemToCacheAndActive(
+                            confirmedDestKey,
+                            { uid: snap.uid, messageId: snap.msgId, fingerprint: snap.itemFp },
+                            confirmedDestItem
+                        );
+
+                        // Update recentlyUnarchivedRef with confirmed UID/folder
+                        recentlyUnarchivedRef.current.set(snap.unarchiveSupKey, {
+                            uid: confirmedUidStr,
+                            id: confirmedDestItem.id ?? null,
+                            messageId: snap.msgId,
+                            fingerprint: snap.itemFp,
+                            sourceFolder: 'unarchive_target',
+                            targetFolder: confirmedDestKey,
+                            emailData: confirmedDestItem,
+                            timestamp: Date.now()
+                        });
+                    }
+
+                    removeStoredArchiveOrigin(user?.email, snap.unarchivedItem, liveArchiveUid);
+                    invalidateStalePagesExceptPage1('archive');
+                    invalidateStalePagesExceptPage1(confirmedDestKey);
+                    ['starred', 'important', 'unread', 'all-inbox', 'allinbox', 'all-mail', 'allmail'].forEach(invalidateCache);
+                    if (confirmedDestKey !== 'sent') invalidateStalePagesExceptPage1('sent');
+                    if (confirmedDestKey !== 'inbox') invalidateStalePagesExceptPage1('inbox');
+
+                    return { snap, confirmedDestKey };
+                })
+            )
+        );
+
+        const failedSnapshots = [];
+        results.forEach((res, idx) => {
+            const snap = snapshots[idx];
+            if (res.status === 'rejected') {
+                failedSnapshots.push({ snap, reason: res.reason });
             }
-            if (!silent) toast.success('Email restored');
-        } catch (error) {
-            console.error('Failed to unarchive:', error);
-            recentlyUnarchivedRef.current.delete(unarchiveSupKey);
+        });
 
-            archiveCacheRemovals.forEach(({ pageKey, entries }) => {
+        if (failedSnapshots.length === 0) {
+            if (!silent) toast.success(isBulk ? 'Emails restored' : 'Email restored');
+            return;
+        }
+
+        let rollbackUnreadInbox = 0;
+        let rollbackArchiveActiveCount = 0;
+
+        failedSnapshots.forEach(({ snap, reason }) => {
+            console.error(`Failed to unarchive UID ${snap.uid}:`, reason);
+            recentlyUnarchivedRef.current.delete(snap.unarchiveSupKey);
+
+            if (snap.originRecord) {
+                saveStoredArchiveOrigin(user?.email, snap.originRecord);
+            }
+
+            if (pagesCache.current[snap.targetDestKey]) {
+                Object.keys(pagesCache.current[snap.targetDestKey]).forEach(pKey => {
+                    if (Array.isArray(pagesCache.current[snap.targetDestKey][pKey])) {
+                        pagesCache.current[snap.targetDestKey][pKey] = removeFromListByIdentity(
+                            pagesCache.current[snap.targetDestKey][pKey],
+                            { uid: snap.uid, messageId: snap.msgId, fingerprint: snap.itemFp }
+                        );
+                    }
+                });
+                const destTotalKey = `${snap.targetDestKey}_total`;
+                if (typeof pagesCache.current[destTotalKey] === 'number') {
+                    pagesCache.current[destTotalKey] = Math.max(0, pagesCache.current[destTotalKey] - 1);
+                }
+            }
+
+            snap.archiveCacheRemovals.forEach(({ pageKey, entries }) => {
                 if (!pagesCache.current['archive']) pagesCache.current['archive'] = {};
                 pagesCache.current['archive'][pageKey] = restoreArchivedEntriesToList(
                     pagesCache.current['archive'][pageKey],
@@ -3870,32 +4641,60 @@ useEffect(() => {
                 }
             });
 
-            const curKey = normalizeFolderKey(currentFolderRef.current);
-            if (curKey === 'archive' && removedFromActive.length > 0) {
-                setEmails(prev => {
-                    const restored = restoreArchivedEntriesToList(prev, removedFromActive);
-                    emailsRef.current = restored;
-                    return restored;
-                });
-                setTotalEmails(prev => prev + 1);
-            } else if (shouldKeepInFolderAfterArchive(curKey) && unarchivedItem) {
-                setEmails(prev => {
-                    const restored = prev.map(m =>
-                        String(m.uid ?? m.id) === strUid ? unarchivedItem : m
-                    );
-                    emailsRef.current = restored;
-                    return restored;
-                });
+            if (snap.wasUnread && snap.targetDestKey === 'inbox') {
+                rollbackUnreadInbox += 1;
             }
+        });
 
-            if (wasUnread) {
-                setUnreadCounts(c => ({
-                    ...c,
-                    inbox: Math.max(0, (c.inbox || 0) - 1),
-                    unread: Math.max(0, (c.unread || 0) - 1)
-                }));
+        setEmails(prev => {
+            let rolled = [...prev];
+            const curKey = normalizeFolderKey(currentFolderRef.current);
+            if (curKey === 'archive') {
+                failedSnapshots.forEach(({ snap }) => {
+                    if (snap.removedFromActive.length > 0) {
+                        rolled = restoreArchivedEntriesToList(rolled, snap.removedFromActive);
+                        rollbackArchiveActiveCount += 1;
+                    }
+                });
+            } else if (shouldKeepInFolderAfterArchive(curKey)) {
+                failedSnapshots.forEach(({ snap }) => {
+                    rolled = rolled.map(m =>
+                        matchesEmailIdentity(m, snap.uid, snap.msgId, { matchByMessageId: true, targetFingerprint: snap.itemFp })
+                            ? snap.unarchivedItem
+                            : m
+                    );
+                });
+            } else {
+                failedSnapshots.forEach(({ snap }) => {
+                    if (normalizeRestoreOriginFolder(curKey) === snap.targetDestKey) {
+                        rolled = removeFromListByIdentity(rolled, {
+                            uid: snap.uid,
+                            messageId: snap.msgId,
+                            fingerprint: snap.itemFp
+                        });
+                    }
+                });
             }
-            if (!silent) toast.error('Failed to unarchive email');
+            emailsRef.current = rolled;
+            return rolled;
+        });
+
+        if (rollbackArchiveActiveCount > 0) {
+            setTotalEmails(prev => prev + rollbackArchiveActiveCount);
+        }
+        if (rollbackUnreadInbox > 0) {
+            setUnreadCounts(c => ({
+                ...c,
+                inbox: Math.max(0, (c.inbox || 0) - rollbackUnreadInbox),
+                unread: Math.max(0, (c.unread || 0) - rollbackUnreadInbox)
+            }));
+        }
+
+        if (!silent) {
+            toast.error(isBulk ? 'Failed to restore some emails' : 'Failed to restore email');
+        }
+        if (failedSnapshots.length > 0) {
+            throw failedSnapshots[0].reason || new Error('Failed to restore email');
         }
     };
 

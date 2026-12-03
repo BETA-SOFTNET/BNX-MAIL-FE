@@ -540,7 +540,7 @@ const AllMail = ({ searchQuery }) => {
                 onDelete={(uid, folder) => handleMoveToTrash(uid, folder || currentFolder || "inbox")}
                 onStar={(uid, folder) => handleToggleStar(uid, folder || currentFolder || "inbox")}
                 onArchive={(uid, folder) => handleArchive(uid, folder || currentFolder || "inbox")}
-                onUnarchive={(uid, folder) => handleUnarchive(uid, folder || currentFolder || "inbox")}
+                onUnarchive={(uid) => handleUnarchive(uid)}
                 selectedIds={selectedIds}
                 onToggleSelect={handleToggleSelect}
               />

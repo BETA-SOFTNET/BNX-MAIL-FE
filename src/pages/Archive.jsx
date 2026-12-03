@@ -203,6 +203,11 @@ const Archive = ({ searchQuery }) => {
         setSelectedEmailOverride(null);
         setSelectedEmailUid(null);
       }}
+      onUnarchive={(uid) => {
+        handleUnarchive(uid);
+        setSelectedEmailOverride(null);
+        setSelectedEmailUid(null);
+      }}
       isArchiveFolder={true}
       onApplyLabel={handleApplyLabel}
       onSnooze={handleSnooze}
@@ -475,7 +480,20 @@ const Archive = ({ searchQuery }) => {
           onSelectEmail={handleSelectEmail}
           onDelete={(uid) => handleMoveToTrash(uid, "archive")}
           onStar={(uid) => handleToggleStar(uid, "archive")}
-          onArchive={handleUnarchive}
+          onArchive={(uid) => {
+            handleUnarchive(uid);
+            if (String(selectedEmailUid) === String(uid)) {
+              setSelectedEmailOverride(null);
+              setSelectedEmailUid(null);
+            }
+          }}
+          onUnarchive={(uid) => {
+            handleUnarchive(uid);
+            if (String(selectedEmailUid) === String(uid)) {
+              setSelectedEmailOverride(null);
+              setSelectedEmailUid(null);
+            }
+          }}
           isArchiveFolder={true}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}

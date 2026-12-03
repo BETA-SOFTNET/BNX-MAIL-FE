@@ -409,19 +409,24 @@ const BulkActionsToolbar = ({
 
   // Bulk Unarchive / Restore
   const handleBulkUnarchive = async () => {
+    if (!uniqueSelectedEmails.length) return;
+    const targets = uniqueSelectedEmails.map((e) => ({
+      uid: e.uid ?? e.id,
+      email: e
+    }));
+    setSelectedIds(new Set());
     try {
       toast.loading("Restoring selected emails...", { id: "bulk-restore" });
       if (folder === "spam") {
-        await Promise.all(selectedEmails.map((e) => handleRestoreSpam(e.uid, true)));
+        await Promise.all(uniqueSelectedEmails.map((e) => handleRestoreSpam(e.uid, true)));
       } else if (folder === "trash") {
-        await Promise.all(selectedEmails.map((e) => handleRestore ? handleRestore(e.uid, true) : mailAPI.restore(e.uid)));
+        await Promise.all(uniqueSelectedEmails.map((e) => handleRestore ? handleRestore(e.uid, true) : mailAPI.restore(e.uid)));
       } else {
-        await Promise.all(selectedEmails.map((e) => handleUnarchive(e.uid, true)));
+        await handleUnarchive(targets, true);
       }
-      setSelectedIds(new Set());
-      toast.success("Emails restored", { id: "bulk-restore" });
+      toast.success(targets.length === 1 ? "Email restored" : "Emails restored", { id: "bulk-restore" });
     } catch (err) {
-      toast.error("Failed to restore some emails", { id: "bulk-restore" });
+      toast.error(targets.length === 1 ? "Failed to restore email" : "Failed to restore some emails", { id: "bulk-restore" });
     }
   };
 
