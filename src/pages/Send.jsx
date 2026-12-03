@@ -130,9 +130,11 @@ const Send = ({ searchQuery }) => {
       }}
       onStar={(uid, f) => handleToggleStar(uid, f || "Sent")}
       onArchive={(uid) => {
-        handleArchive(uid, "Sent");
         setSelectedEmailUid(null);
         setSelectedRowKey(null);
+        setSelectedEmailOverride(null);
+        setSelectedIds(new Set());
+        handleArchive(uid, "Sent").catch(() => {});
       }}
       onApplyLabel={handleApplyLabel}
       handleRemoveLabel={handleRemoveLabel}
@@ -196,9 +198,11 @@ const Send = ({ searchQuery }) => {
             setSelectedRowKey(null);
           }}
           onArchive={(uid) => {
-            handleArchive(uid, "Sent");
             setSelectedEmailUid(null);
             setSelectedRowKey(null);
+            setSelectedEmailOverride(null);
+            setSelectedIds(new Set());
+            handleArchive(uid, "Sent").catch(() => {});
           }}
           onSnooze={handleSnooze}
           showTo={true}

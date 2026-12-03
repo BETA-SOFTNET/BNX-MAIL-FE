@@ -293,13 +293,17 @@ const BulkActionsToolbar = ({
   // Bulk Archive
   const handleBulkArchive = useCallback(async () => {
     if (!uniqueSelectedEmails.length) return;
+    const targets = uniqueSelectedEmails.map((e) => ({
+      uid: e.uid ?? e.id,
+      folder: e.folderName || folder,
+      email: e
+    }));
+    setSelectedIds(new Set());
     try {
-      toast.loading("Archiving selected emails...", { id: "bulk-archive" });
-      await Promise.all(uniqueSelectedEmails.map((e) => handleArchive(e.uid, e.folderName || folder, true)));
-      setSelectedIds(new Set());
-      toast.success("Emails archived", { id: "bulk-archive" });
+      await handleArchive(targets, folder, true);
+      toast.success(targets.length === 1 ? "Email archived" : "Emails archived", { id: "bulk-archive" });
     } catch (err) {
-      toast.error("Failed to archive some emails", { id: "bulk-archive" });
+      toast.error(targets.length === 1 ? "Failed to archive email" : "Failed to archive some emails", { id: "bulk-archive" });
     }
   }, [uniqueSelectedEmails, handleArchive, folder, setSelectedIds]);
 

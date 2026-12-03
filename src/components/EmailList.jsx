@@ -119,10 +119,10 @@ const EmailList = ({
     : emails;
 
   useEffect(() => {
-    if (isClientPaginated && currentPage > totalPages && typeof handlePageChange === 'function') {
+    if (!loading && currentPage > totalPages && typeof handlePageChange === 'function') {
       handlePageChange(totalPages);
     }
-  }, [isClientPaginated, currentPage, totalPages, handlePageChange]);
+  }, [loading, currentPage, totalPages, handlePageChange]);
 
   const getRenderSnoozeOptions = () => {
     const iconMap = {

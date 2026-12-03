@@ -175,8 +175,9 @@ const Inbox = ({ searchQuery }) => {
       } else if (action === "archive") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          selectedIds.forEach((uid) => handleArchive(uid, currentFolder));
+          const items = Array.from(selectedIds).map((id) => ({ uid: id, folder: currentFolder }));
           setSelectedIds(new Set());
+          handleArchive(items, currentFolder).catch(() => {});
         }
       }
     };
@@ -225,7 +226,7 @@ const Inbox = ({ searchQuery }) => {
           return;
         }
       }
-    } catch {}
+    } catch { }
     setActiveTabs(['ALL']);
   }, [visibleTabsKey]);
 

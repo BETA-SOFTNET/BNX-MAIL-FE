@@ -102,8 +102,9 @@ const Important = ({ searchQuery }) => {
       } else if (action === "archive") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          selectedIds.forEach((uid) => handleArchive(uid, "important"));
+          const items = Array.from(selectedIds).map((id) => ({ uid: id, folder: "important" }));
           setSelectedIds(new Set());
+          handleArchive(items, "important").catch(() => {});
         }
       }
     };
