@@ -65,7 +65,9 @@ import {
   MdTune,
   MdHelpOutline,
   MdLightbulb,
-  MdLabel
+  MdLabel,
+  MdVisibility,
+  MdVisibilityOff
 } from "react-icons/md";
 import { motion } from "framer-motion";
 import inviteFriendsIllustration from "../assets/invite-friends-illustration.jpg";
@@ -78,6 +80,11 @@ import { useNotificationPreferences } from "../context/NotificationPreferenceCon
 import toast from "react-hot-toast";
 import { formatActivityTimestamp, sortActivityLogs } from "../utils/activityDateUtils";
 import { canAccessAllInbox } from "../utils/accountUtils";
+import {
+  PASSWORD_REQUIREMENTS,
+  evaluatePasswordStrength,
+  validateChangePassword,
+} from "../utils/passwordValidation";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -289,6 +296,10 @@ const Settings = () => {
   const [showCreateEmail, setShowCreateEmail] = useState(false);
   const [newEmail, setNewEmail] = useState({ emailName: "", password: "" });
   const [passwords, setPasswords] = useState({ oldPassword: "", newPassword: "" });
+  const [showCurrentPassword, setShowCurrentPassword] = useState(false);
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [passwordErrors, setPasswordErrors] = useState({});
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
   const [recoveryInfo, setRecoveryInfo] = useState({ recoveryEmail: "", phoneNumber: "" });
 
   // Backend user settings states
@@ -1365,23 +1376,46 @@ const Settings = () => {
     }
   };
 
+  const newPasswordStrength = evaluatePasswordStrength(passwords.newPassword);
+
   const handleChangePassword = async (e) => {
     e.preventDefault();
-    if (!passwords.oldPassword || !passwords.newPassword) {
-      toast.error("All password fields are required");
+    if (isUpdatingPassword) return;
+
+    const validation = validateChangePassword(passwords);
+    if (!validation.isValid) {
+      setPasswordErrors(validation.errors);
+      const firstError = validation.errors.oldPassword || validation.errors.newPassword;
+      if (firstError) {
+        toast.error(firstError, { id: "change-password-toast" });
+      }
       return;
     }
+
+    setPasswordErrors({});
     try {
-      setLoading(true);
+      setIsUpdatingPassword(true);
       const res = await authAPI.changePassword(passwords);
       if (res.data?.success) {
-        toast.success("Password changed successfully");
+        toast.success(res.data?.message || "Password changed successfully", { id: "change-password-toast" });
         setPasswords({ oldPassword: "", newPassword: "" });
+        setPasswordErrors({});
+        setShowCurrentPassword(false);
+        setShowNewPassword(false);
+      } else {
+        const msg = res.data?.message || "Failed to change password";
+        setPasswordErrors({ form: msg });
+        toast.error(msg, { id: "change-password-toast" });
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to change password");
+      const errMsg =
+        err.response?.data?.message ||
+        err.response?.data?.error ||
+        "Failed to change password. Please verify your current password and try again.";
+      setPasswordErrors({ form: errMsg });
+      toast.error(errMsg, { id: "change-password-toast" });
     } finally {
-      setLoading(false);
+      setIsUpdatingPassword(false);
     }
   };
 
@@ -3067,31 +3101,167 @@ const Settings = () => {
                 </div>
 
                 {/* Password update form */}
-                <form onSubmit={handleChangePassword} className="flex flex-col gap-4 border-t pt-8" style={{ borderColor: theme.border }}>
+                <form onSubmit={handleChangePassword} noValidate className="flex flex-col gap-4 border-t pt-8" style={{ borderColor: theme.border }}>
                   <h4 className="text-sm font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-2">{t("settings.change_password", "Update Account Password")}</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full">
-                    <input
-                      type="password"
-                      placeholder={t("settings.current_password", "Current Password")}
-                      value={passwords.oldPassword}
-                      onChange={e => setPasswords({ ...passwords, oldPassword: e.target.value })}
-                      className="w-full min-w-0 p-3 text-sm rounded-xl border outline-none focus:ring-2 focus:border-transparent transition-all"
-                      style={{ background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)', borderColor: theme.border, color: theme.text }}
-                    />
-                    <input
-                      type="password"
-                      placeholder={t("settings.new_password", "New Password")}
-                      value={passwords.newPassword}
-                      onChange={e => setPasswords({ ...passwords, newPassword: e.target.value })}
-                      className="w-full min-w-0 p-3 text-sm rounded-xl border outline-none focus:ring-2 focus:border-transparent transition-all"
-                      style={{ background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)', borderColor: theme.border, color: theme.text }}
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full items-start">
+                    {/* Current Password Field */}
+                    <div className="flex flex-col gap-1.5 min-w-0">
+                      <div className="relative">
+                        <input
+                          type={showCurrentPassword ? "text" : "password"}
+                          autoComplete="current-password"
+                          placeholder={t("settings.current_password", "Current Password")}
+                          value={passwords.oldPassword}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setPasswords(prev => ({ ...prev, oldPassword: val }));
+                            if (passwordErrors.oldPassword || passwordErrors.form) {
+                              setPasswordErrors(prev => ({ ...prev, oldPassword: undefined, form: undefined }));
+                            }
+                          }}
+                          disabled={isUpdatingPassword}
+                          className="w-full min-w-0 p-3 pr-10 text-sm rounded-xl border outline-none focus:ring-2 focus:border-transparent transition-all disabled:opacity-60"
+                          style={{
+                            background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
+                            borderColor: passwordErrors.oldPassword ? '#ef4444' : theme.border,
+                            color: theme.text
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowCurrentPassword(prev => !prev)}
+                          aria-label={showCurrentPassword ? "Hide current password" : "Show current password"}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                          tabIndex={-1}
+                        >
+                          {showCurrentPassword ? <MdVisibilityOff size={18} /> : <MdVisibility size={18} />}
+                        </button>
+                      </div>
+                      {passwordErrors.oldPassword && (
+                        <p className="text-xs text-red-500 font-medium flex items-center gap-1">
+                          <MdError size={14} className="shrink-0" />
+                          <span>{passwordErrors.oldPassword}</span>
+                        </p>
+                      )}
+                    </div>
+
+                    {/* New Password Field + Strength Indicator */}
+                    <div className="flex flex-col gap-2 min-w-0">
+                      <div className="relative">
+                        <input
+                          type={showNewPassword ? "text" : "password"}
+                          autoComplete="new-password"
+                          placeholder={t("settings.new_password", "New Password")}
+                          value={passwords.newPassword}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setPasswords(prev => ({ ...prev, newPassword: val }));
+                            if (passwordErrors.newPassword || passwordErrors.form) {
+                              setPasswordErrors(prev => ({ ...prev, newPassword: undefined, form: undefined }));
+                            }
+                          }}
+                          disabled={isUpdatingPassword}
+                          className="w-full min-w-0 p-3 pr-10 text-sm rounded-xl border outline-none focus:ring-2 focus:border-transparent transition-all disabled:opacity-60"
+                          style={{
+                            background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
+                            borderColor: passwordErrors.newPassword ? '#ef4444' : theme.border,
+                            color: theme.text
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowNewPassword(prev => !prev)}
+                          aria-label={showNewPassword ? "Hide new password" : "Show new password"}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors cursor-pointer"
+                          tabIndex={-1}
+                        >
+                          {showNewPassword ? <MdVisibilityOff size={18} /> : <MdVisibility size={18} />}
+                        </button>
+                      </div>
+
+                      {passwordErrors.newPassword && (
+                        <p className="text-xs text-red-500 font-medium flex items-center gap-1">
+                          <MdError size={14} className="shrink-0" />
+                          <span>{passwordErrors.newPassword}</span>
+                        </p>
+                      )}
+
+                      {/* Real-time Password Strength Indicator */}
+                      {passwords.newPassword.length > 0 && (
+                        <div className="flex flex-col gap-1.5 pt-0.5">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="text-gray-500 dark:text-gray-400 font-medium">Password strength</span>
+                            <span
+                              className={`font-bold ${
+                                newPasswordStrength.strength === "Strong"
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : newPasswordStrength.strength === "Medium"
+                                  ? "text-amber-600 dark:text-amber-400"
+                                  : "text-red-500 dark:text-red-400"
+                              }`}
+                            >
+                              {newPasswordStrength.strength}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                newPasswordStrength.strength === "Strong"
+                                  ? "bg-emerald-500"
+                                  : newPasswordStrength.strength === "Medium"
+                                  ? "bg-amber-500"
+                                  : "bg-red-500"
+                              }`}
+                              style={{ width: `${newPasswordStrength.scorePercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Password Requirements Checklist */}
+                      <ul className="flex flex-col gap-1 pt-1">
+                        {PASSWORD_REQUIREMENTS.map((req) => {
+                          const met = newPasswordStrength.checks[req.id];
+                          return (
+                            <li
+                              key={req.id}
+                              className={`text-xs flex items-center gap-1.5 transition-colors ${
+                                met
+                                  ? "text-emerald-600 dark:text-emerald-400 font-medium"
+                                  : "text-gray-500 dark:text-gray-400"
+                              }`}
+                            >
+                              {met ? (
+                                <MdCheckCircle size={14} className="shrink-0 text-emerald-500" />
+                              ) : (
+                                <span className="w-3.5 h-3.5 rounded-full border border-gray-300 dark:border-gray-600 inline-block shrink-0" />
+                              )}
+                              <span>{req.label}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
                   </div>
+
+                  {passwordErrors.form && (
+                    <p className="text-xs text-red-500 font-medium flex items-center gap-1.5">
+                      <MdError size={15} className="shrink-0" />
+                      <span>{passwordErrors.form}</span>
+                    </p>
+                  )}
+
                   <button
                     type="submit"
-                    className="w-fit mt-2 px-6 py-3 rounded-xl text-sm font-medium text-white bg-red-500 hover:bg-red-600 active:scale-95 transition-all cursor-pointer shadow-sm"
+                    disabled={isUpdatingPassword}
+                    className="w-fit mt-2 px-6 py-3 rounded-xl text-sm font-medium text-white bg-red-500 hover:bg-red-600 active:scale-95 transition-all cursor-pointer shadow-sm disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2"
                   >
-                    {t("settings.update_password", "Update Password")}
+                    {isUpdatingPassword && (
+                      <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                    )}
+                    {isUpdatingPassword
+                      ? t("settings.updating_password", "Updating Password...")
+                      : t("settings.update_password", "Update Password")}
                   </button>
                 </form>
 
