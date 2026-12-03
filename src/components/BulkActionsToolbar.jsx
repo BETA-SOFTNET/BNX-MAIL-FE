@@ -449,10 +449,12 @@ const BulkActionsToolbar = ({
 
   // Bulk Spam
   const handleBulkSpam = async () => {
+    if (!uniqueSelectedEmails.length) return;
+    const targets = [...uniqueSelectedEmails];
+    setSelectedIds(new Set());
     try {
       toast.loading("Reporting spam...", { id: "bulk-spam" });
-      await Promise.all(selectedEmails.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true)));
-      setSelectedIds(new Set());
+      await Promise.all(targets.map((e) => handleMarkSpam(e.uid ?? e.id, e.folderName || folder, true)));
       toast.success("Reported as spam", { id: "bulk-spam" });
     } catch (err) {
       toast.error("Failed to report spam", { id: "bulk-spam" });
