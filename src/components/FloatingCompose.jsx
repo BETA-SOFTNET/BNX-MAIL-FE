@@ -153,6 +153,8 @@ import {
 } from "../utils/casboxHtmlUtils";
 import { attachLinkValidation } from "../utils/quillPatch";
 import { validateAndNormalizeUrl } from "../utils/urlValidator";
+import { checkGrammar } from "../utils/grammarCheck";
+import { getSmartComposeSuggestion } from "../utils/smartCompose";
 
 // For quill-image-resize-module-react
 window.Quill = Quill;
@@ -427,6 +429,25 @@ const ComposeWindow = ({
     const saved = localStorage.getItem("bnx_setting_autoCorrect");
     return saved !== null ? saved === "true" : true;
   });
+  const [writingSuggestions, setWritingSuggestions] = useState(true);
+
+  const [grammarIssues, setGrammarIssues] = useState([]);
+  const [grammarRects, setGrammarRects] = useState([]);
+  const [activeGrammarIssue, setActiveGrammarIssue] = useState(null);
+  const dismissedGrammarRef = useRef(new Set());
+
+  const [smartSuggestion, setSmartSuggestion] = useState(null);
+  const smartSuggestionRef = useRef(null);
+  const writingSuggestionsRef = useRef(writingSuggestions);
+  const dismissedSmartRef = useRef(new Set());
+
+  useEffect(() => {
+    smartSuggestionRef.current = smartSuggestion;
+  }, [smartSuggestion]);
+
+  useEffect(() => {
+    writingSuggestionsRef.current = writingSuggestions;
+  }, [writingSuggestions]);
 
   const signatureInjectedRef = useRef(false);
   const quillRef = useRef(null);
@@ -1244,6 +1265,8 @@ const ComposeWindow = ({
         if (e.detail.spellingCheck !== undefined) setSpellingCheck(Boolean(e.detail.spellingCheck));
         if (e.detail.grammarCheck !== undefined) setGrammarCheck(Boolean(e.detail.grammarCheck));
         if (e.detail.autoCorrect !== undefined) setAutoCorrect(Boolean(e.detail.autoCorrect));
+        if (e.detail.writingSuggestions !== undefined) setWritingSuggestions(Boolean(e.detail.writingSuggestions));
+        if (e.detail.smartComposeEnabled !== undefined) setWritingSuggestions(Boolean(e.detail.smartComposeEnabled));
       }
     };
     window.addEventListener("bnx_writing_settings_changed", handleWritingSettingsChanged);
@@ -1262,6 +1285,12 @@ const ComposeWindow = ({
       setQuotedMessage("");
       setShowCc(false);
       setShowBcc(false);
+      setGrammarIssues([]);
+      setGrammarRects([]);
+      setActiveGrammarIssue(null);
+      dismissedGrammarRef.current.clear();
+      setSmartSuggestion(null);
+      dismissedSmartRef.current.clear();
       setFormData({
         to: "",
         cc: "",
@@ -1273,10 +1302,21 @@ const ComposeWindow = ({
     }
     const fetchSettings = async () => {
       try {
-        const [settingsRes, sigsRes] = await Promise.all([
+        const [settingsRes, composingRes, sigsRes] = await Promise.all([
           userAPI.getSettings(),
+          settingsAPI.getComposing().catch(() => null),
           signatureAPI.getSignatures().catch(() => null)
         ]);
+
+        if (composingRes?.data) {
+          const cd = composingRes.data?.data ?? composingRes.data;
+          if (cd.smartComposeEnabled !== undefined) {
+            setWritingSuggestions(Boolean(cd.smartComposeEnabled));
+          }
+          if (cd.grammarCheckEnabled !== undefined) {
+            setGrammarCheck(Boolean(cd.grammarCheckEnabled));
+          }
+        }
 
         if (settingsRes.data?.success) {
           const s = settingsRes.data.data;
@@ -1292,6 +1332,11 @@ const ComposeWindow = ({
           if (s.autoCorrectEnabled !== undefined) {
             setAutoCorrect(Boolean(s.autoCorrectEnabled));
             localStorage.setItem("bnx_setting_autoCorrect", String(Boolean(s.autoCorrectEnabled)));
+          }
+          if (s.smartComposeEnabled !== undefined) {
+            setWritingSuggestions(Boolean(s.smartComposeEnabled));
+          } else if (s.writingSuggestions !== undefined) {
+            setWritingSuggestions(Boolean(s.writingSuggestions));
           }
         }
 
@@ -1345,6 +1390,177 @@ const ComposeWindow = ({
       if (typeof cleanupAutoCorrect === "function") cleanupAutoCorrect();
     };
   }, [spellingCheck, autoCorrect, grammarCheck, isComposeOpen, isReply]);
+
+  /* ---------------- GRAMMAR CHECK & SMART COMPOSE IN QUILL ---------------- */
+  const computeGrammarOverlayRects = useCallback((issuesList) => {
+    const editor = quillRef.current?.getEditor?.();
+    if (!editor || !editor.container || !Array.isArray(issuesList) || issuesList.length === 0) {
+      setGrammarRects([]);
+      return;
+    }
+    const offsetTop = editor.container.offsetTop || 0;
+    const offsetLeft = editor.container.offsetLeft || 0;
+    const rects = [];
+    for (const issue of issuesList) {
+      try {
+        const bounds = editor.getBounds(issue.start, issue.length);
+        if (bounds && bounds.width > 0) {
+          rects.push({
+            issue,
+            left: offsetLeft + bounds.left,
+            top: offsetTop + bounds.top,
+            width: bounds.width,
+            height: bounds.height,
+          });
+        }
+      } catch {
+        // Ignore out-of-range bounds while text is changing
+      }
+    }
+    setGrammarRects(rects);
+  }, []);
+
+  useEffect(() => {
+    if (!isComposeOpen || !grammarCheck) {
+      setGrammarIssues([]);
+      setGrammarRects([]);
+      setActiveGrammarIssue(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const editor = quillRef.current?.getEditor?.();
+      const plainText = editor ? editor.getText() : extractPlainTextFromHtml(formData.body || "");
+      const detected = checkGrammar(plainText).filter(
+        (item) =>
+          !dismissedGrammarRef.current.has(item.id) &&
+          !dismissedGrammarRef.current.has(`${item.originalText}->${item.suggestion}`)
+      );
+      setGrammarIssues(detected);
+      computeGrammarOverlayRects(detected);
+      setActiveGrammarIssue((prev) => {
+        if (!prev) return null;
+        const stillExists = detected.find((d) => d.id === prev.issue.id);
+        return stillExists ? prev : null;
+      });
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [formData.body, grammarCheck, isComposeOpen, computeGrammarOverlayRects]);
+
+  const handleAcceptGrammarIssue = useCallback((issue) => {
+    const editor = quillRef.current?.getEditor?.();
+    if (!editor || !issue) return;
+    try {
+      editor.deleteText(issue.start, issue.length, "user");
+      editor.insertText(issue.start, issue.suggestion, "user");
+      editor.setSelection(issue.start + issue.suggestion.length, 0, "silent");
+      setActiveGrammarIssue(null);
+    } catch (err) {
+      console.warn("Failed to apply grammar suggestion:", err);
+    }
+  }, []);
+
+  const handleDismissGrammarIssue = useCallback((issue) => {
+    if (!issue) return;
+    dismissedGrammarRef.current.add(issue.id);
+    dismissedGrammarRef.current.add(`${issue.originalText}->${issue.suggestion}`);
+    setGrammarIssues((prev) => {
+      const next = prev.filter((item) => item.id !== issue.id);
+      computeGrammarOverlayRects(next);
+      return next;
+    });
+    setActiveGrammarIssue(null);
+  }, [computeGrammarOverlayRects]);
+
+  const handleAcceptSmartSuggestion = useCallback(() => {
+    const current = smartSuggestionRef.current;
+    const editor = quillRef.current?.getEditor?.();
+    if (!current || !editor) return;
+    try {
+      const range = editor.getSelection();
+      const insertAt = range ? range.index : current.caretIndex;
+      editor.insertText(insertAt, current.completion, "user");
+      editor.setSelection(insertAt + current.completion.length, 0, "silent");
+      setSmartSuggestion(null);
+    } catch (err) {
+      console.warn("Failed to insert Smart Compose suggestion:", err);
+    }
+  }, []);
+
+  const handleDismissSmartSuggestion = useCallback(() => {
+    const current = smartSuggestionRef.current;
+    if (current) {
+      dismissedSmartRef.current.add(`${current.triggerText}|${current.completion}`);
+    }
+    setSmartSuggestion(null);
+  }, []);
+
+  useEffect(() => {
+    if (!isComposeOpen) return;
+    if (!writingSuggestions) {
+      setSmartSuggestion(null);
+    }
+
+    const editor = quillRef.current?.getEditor?.();
+    if (!editor || !editor.root) return;
+
+    const updateSmartCompose = () => {
+      if (!writingSuggestionsRef.current) {
+        setSmartSuggestion(null);
+        return;
+      }
+      try {
+        const range = editor.getSelection();
+        if (!range || range.length > 0) {
+          setSmartSuggestion(null);
+          return;
+        }
+        const textBefore = editor.getText(0, range.index);
+        const suggestion = getSmartComposeSuggestion(textBefore, formData.subject);
+        if (
+          suggestion &&
+          !dismissedSmartRef.current.has(`${suggestion.triggerText}|${suggestion.completion}`)
+        ) {
+          const bounds = editor.getBounds(range.index);
+          setSmartSuggestion({
+            ...suggestion,
+            caretIndex: range.index,
+            left: (editor.container?.offsetLeft || 0) + (bounds?.left || 0),
+            top: (editor.container?.offsetTop || 0) + (bounds?.top || 0),
+            height: bounds?.height || 20,
+          });
+        } else {
+          setSmartSuggestion(null);
+        }
+      } catch {
+        setSmartSuggestion(null);
+      }
+    };
+
+    const handleKeyDownCapture = (e) => {
+      if (!writingSuggestionsRef.current || !smartSuggestionRef.current) return;
+      if (e.key === "Tab") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleAcceptSmartSuggestion();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        handleDismissSmartSuggestion();
+      }
+    };
+
+    editor.on("text-change", updateSmartCompose);
+    editor.on("selection-change", updateSmartCompose);
+    editor.root.addEventListener("keydown", handleKeyDownCapture, true);
+
+    return () => {
+      editor.off("text-change", updateSmartCompose);
+      editor.off("selection-change", updateSmartCompose);
+      editor.root.removeEventListener("keydown", handleKeyDownCapture, true);
+    };
+  }, [isComposeOpen, writingSuggestions, formData.subject, handleAcceptSmartSuggestion, handleDismissSmartSuggestion]);
 
   /* ---------------- PREFILL ON COMPOSE DATA CHANGE ---------------- */
   useEffect(() => {
@@ -3467,7 +3683,7 @@ const ComposeWindow = ({
           )}
 
           {/* BODY - SCROLLS WITH HEADER FIELDS IN UNIFIED AREA; TOOLBAR REMAINS FIXED AT BOTTOM */}
-          <div className={`flex flex-col w-full min-w-0 compose-quill ${isReply ? 'reply-composer-style px-5' : 'mt-2 rounded-md'}`}>
+          <div className={`relative flex flex-col w-full min-w-0 compose-quill ${isReply ? 'reply-composer-style px-5' : 'mt-2 rounded-md'}`}>
             <ReactQuill
               ref={quillRef}
               theme="snow"
@@ -3494,6 +3710,119 @@ const ComposeWindow = ({
               placeholder={isReply ? "Write your reply..." : (composeData?.forward ? "Type your forwarded message here..." : "Type your message here...")}
               className="flex flex-col w-full bg-white text-black"
             />
+
+            {/* Grammar Check Underline Overlays */}
+            {grammarCheck && grammarRects.map((rect) => (
+              <div
+                key={rect.issue.id}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveGrammarIssue({
+                    issue: rect.issue,
+                    left: rect.left,
+                    top: rect.top + rect.height + 4,
+                  });
+                }}
+                title={`${rect.issue.category}: ${rect.issue.suggestion}`}
+                className="absolute z-20 cursor-pointer border-b-2 border-dotted border-amber-500 hover:bg-amber-400/15 rounded-xs transition-colors"
+                style={{
+                  left: `${rect.left}px`,
+                  top: `${rect.top}px`,
+                  width: `${Math.max(rect.width, 12)}px`,
+                  height: `${rect.height}px`,
+                }}
+              />
+            ))}
+
+            {/* Grammar Check Suggestion Popover */}
+            {grammarCheck && activeGrammarIssue && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                className="absolute z-40 w-72 max-w-[90%] rounded-xl border shadow-lg p-3 text-xs bg-white dark:bg-neutral-900 border-gray-200 dark:border-neutral-700"
+                style={{
+                  left: `${Math.max(8, Math.min(activeGrammarIssue.left, 220))}px`,
+                  top: `${activeGrammarIssue.top}px`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                    {activeGrammarIssue.issue.category}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDismissGrammarIssue(activeGrammarIssue.issue)}
+                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer"
+                    title="Ignore suggestion"
+                  >
+                    <MdClose size={14} />
+                  </button>
+                </div>
+                <p className="text-[11px] text-gray-600 dark:text-gray-300 mb-2">
+                  {activeGrammarIssue.issue.reason}
+                </p>
+                <div className="flex items-center gap-1.5 flex-wrap mb-2.5 bg-gray-50 dark:bg-neutral-800 px-2 py-1.5 rounded-lg">
+                  <span className="line-through text-red-500">{activeGrammarIssue.issue.originalText}</span>
+                  <span className="text-gray-400">→</span>
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    {activeGrammarIssue.issue.suggestion}
+                  </span>
+                </div>
+                {activeGrammarIssue.issue.fullSentenceSuggestion && (
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 italic mb-2.5">
+                    "{activeGrammarIssue.issue.fullSentenceSuggestion}"
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleDismissGrammarIssue(activeGrammarIssue.issue)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800 cursor-pointer"
+                  >
+                    Ignore
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAcceptGrammarIssue(activeGrammarIssue.issue)}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer"
+                  >
+                    Accept
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Smart Compose Writing Suggestion Pill */}
+            {writingSuggestions && smartSuggestion && (
+              <div
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleAcceptSmartSuggestion}
+                className="absolute z-30 inline-flex items-center gap-2 max-w-[85%] px-2.5 py-1 rounded-lg border shadow-md bg-white/95 dark:bg-neutral-900/95 border-blue-200 dark:border-blue-800 text-xs cursor-pointer hover:border-blue-400 transition-all"
+                style={{
+                  left: `${Math.max(8, Math.min(smartSuggestion.left, 200))}px`,
+                  top: `${smartSuggestion.top + smartSuggestion.height + 4}px`,
+                }}
+                title="Press Tab or click to accept suggestion"
+              >
+                <span className="text-gray-500 dark:text-gray-300 truncate">
+                  {smartSuggestion.completion}
+                </span>
+                <kbd className="px-1.5 py-0.5 text-[10px] font-semibold bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 border border-blue-200 dark:border-blue-700 rounded shrink-0">
+                  Tab
+                </kbd>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDismissSmartSuggestion();
+                  }}
+                  className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 shrink-0 cursor-pointer"
+                  title="Dismiss (Esc)"
+                >
+                  <MdClose size={13} />
+                </button>
+              </div>
+            )}
           </div>
           </div>
 

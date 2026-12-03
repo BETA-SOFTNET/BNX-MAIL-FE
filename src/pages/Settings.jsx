@@ -1536,6 +1536,25 @@ const Settings = () => {
     }
   };
 
+  const handleToggleWritingSuggestions = async (newValue) => {
+    const prev = writingSuggestions;
+    setWritingSuggestions(newValue);
+    window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: newValue } }));
+    try {
+      await settingsAPI.updateComposing({
+        spellingCheckEnabled: spellingCheck,
+        grammarCheckEnabled: grammarCheck,
+        autoCorrectEnabled: autoCorrect,
+        smartComposeEnabled: newValue
+      });
+    } catch (err) {
+      console.error("Failed to update smart compose setting:", err);
+      setWritingSuggestions(prev);
+      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: prev } }));
+      toast.error(t("settings.update_smart_compose_failed", "Failed to update writing suggestions setting"), { id: "settings-save-toast" });
+    }
+  };
+
   const handleSaveComposingSettings = async (e) => {
     e.preventDefault();
     if (savingRef.current) return;
@@ -2452,7 +2471,7 @@ const Settings = () => {
                   <ToggleRow label={t("settings.spelling_check", "Enable Spelling Check")} checked={spellingCheck} onChange={handleToggleSpellingCheck} theme={theme} />
                   <ToggleRow label={t("settings.grammar_check", "Enable Grammar Check")} checked={grammarCheck} onChange={handleToggleGrammarCheck} theme={theme} />
                   <ToggleRow label={t("settings.auto_correct", "Enable Auto-correct")} checked={autoCorrect} onChange={handleToggleAutoCorrect} theme={theme} />
-                  <ToggleRow label={t("settings.writing_suggestions", "Enable Writing Suggestions (Smart Compose)")} checked={writingSuggestions} onChange={setWritingSuggestions} theme={theme} />
+                  <ToggleRow label={t("settings.writing_suggestions", "Enable Writing Suggestions (Smart Compose)")} checked={writingSuggestions} onChange={handleToggleWritingSuggestions} theme={theme} />
                 </div>
 
                 {/* 2. Mail View & Notifications */}
