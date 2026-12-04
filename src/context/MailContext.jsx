@@ -8,6 +8,7 @@ import { filterDuplicateSpamEmails } from '../utils/spamFilter';
 import { matchesDateRange } from '../utils/dateFilter';
 import toast from 'react-hot-toast';
 import { useNotificationPreferences } from './NotificationPreferenceContext';
+import { showNewEmailDesktopNotification } from '../utils/desktopNotification';
 import UndoDeleteToast from '../components/UndoDeleteToast';
 import UndoSendToast from '../components/UndoSendToast';
 import {
@@ -497,11 +498,57 @@ export const MailProvider = ({ children }) => {
 
     const readUidsRef = useRef(getStoredReadUids(user?.email));
     const unreadUidsRef = useRef(getStoredUnreadUids(user?.email));
+    const knownInboxIdsRef = useRef(new Set());
+    const inboxBaselineReadyRef = useRef(false);
 
     useEffect(() => {
         readUidsRef.current = getStoredReadUids(user?.email);
         unreadUidsRef.current = getStoredUnreadUids(user?.email);
+        knownInboxIdsRef.current = new Set();
+        inboxBaselineReadyRef.current = false;
     }, [user?.email]);
+
+    const processIncomingInboxEmails = useCallback((normalizedEmails, targetPage) => {
+        if (targetPage !== 1 || !Array.isArray(normalizedEmails)) return;
+
+        const getIds = (e) => {
+            const ids = [];
+            const uid = e?.uid ?? e?.id;
+            if (uid !== undefined && uid !== null && uid !== '') ids.push(`uid:${String(uid)}`);
+            if (e?.messageId) ids.push(`msg:${String(e.messageId).trim()}`);
+            return ids;
+        };
+
+        if (!inboxBaselineReadyRef.current) {
+            for (const email of normalizedEmails) {
+                for (const key of getIds(email)) {
+                    knownInboxIdsRef.current.add(key);
+                }
+            }
+            inboxBaselineReadyRef.current = true;
+            return;
+        }
+
+        const newEmails = [];
+        for (const email of normalizedEmails) {
+            const keys = getIds(email);
+            if (keys.length === 0) continue;
+            const alreadySeen = keys.some((k) => knownInboxIdsRef.current.has(k));
+            for (const k of keys) {
+                knownInboxIdsRef.current.add(k);
+            }
+            if (!alreadySeen) {
+                newEmails.push(email);
+            }
+        }
+
+        if (newEmails.length > 0 && notifPrefsRef.current?.desktopNotifications === true) {
+            // Cap to 5 notifications per batch to avoid flooding the OS notification center
+            for (const email of newEmails.slice(0, 5)) {
+                showNewEmailDesktopNotification(email, userRef.current?.email);
+            }
+        }
+    }, []);
 
     const isEmailRead = useCallback((uid, emailObj = null) => {
         if (uid === undefined || uid === null) return false;
@@ -2091,6 +2138,9 @@ export const MailProvider = ({ children }) => {
             if (res && res.data?.success) {
                 const data = res.data.data || {};
                 const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
+                if (folderKey === 'inbox' && targetPage === 1) {
+                    processIncomingInboxEmails(normalizedEmails, targetPage);
+                }
 
                 // Sync unread counts in real-time across all tabs and folders
                 const countKey = folderKey.replace('-', '').replace(' ', '');
@@ -2313,6 +2363,9 @@ export const MailProvider = ({ children }) => {
                 setFetchError(null);
                 const data = res.data.data || {};
                 const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
+                if (folderKey === 'inbox' && targetPage === 1) {
+                    processIncomingInboxEmails(normalizedEmails, targetPage);
+                }
 
                 // Sync unread counts in real-time across all tabs and folders
                 const countKey = folderKey.replace('-', '').replace(' ', '');

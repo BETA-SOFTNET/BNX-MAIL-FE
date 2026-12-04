@@ -137,6 +137,19 @@ const Inbox = ({ searchQuery }) => {
   }, [location.pathname, activeTab]);
 
   useEffect(() => {
+    const stateUid = location.state?.openEmailUid;
+    const stateEmail = location.state?.openEmail;
+    if (stateUid !== undefined && stateUid !== null) {
+      setSelectedEmailUid(stateUid);
+      if (stateEmail) setSelectedEmailOverride(stateEmail);
+      if (stateEmail && !stateEmail.isRead && handleMarkRead) {
+        handleMarkRead(stateUid);
+      }
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+  }, [location.state, location.pathname, handleMarkRead, navigate]);
+
+  useEffect(() => {
     const handleOpenEmail = (e) => {
       const email = e.detail?.email;
       const uid = e.detail?.uid;

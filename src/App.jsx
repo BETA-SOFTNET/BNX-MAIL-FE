@@ -381,6 +381,27 @@ const AppContent = () => {
   );
 };
 
+/* ---------------- NOTIFICATION NAVIGATION LISTENER ---------------- */
+const NotificationNavigationListener = () => {
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const handleNavigateToEmail = (e) => {
+      const uid = e.detail?.uid;
+      const email = e.detail?.email;
+      if (uid === undefined || uid === null) return;
+      navigate("/inbox", {
+        state: { openEmailUid: uid, openEmail: email },
+      });
+    };
+
+    window.addEventListener("bnx-navigate-to-email", handleNavigateToEmail);
+    return () => window.removeEventListener("bnx-navigate-to-email", handleNavigateToEmail);
+  }, [navigate]);
+
+  return null;
+};
+
 /* ---------------- ROOT APP ---------------- */
 const App = () => (
   <ThemeProvider>
@@ -391,6 +412,7 @@ const App = () => (
         <SocketProvider>
           <SignupProvider>
             <Router>
+              <NotificationNavigationListener />
               <ErrorBoundary>
                 <React.Suspense fallback={<PageLoader />}>
                   <Routes>

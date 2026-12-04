@@ -8,6 +8,7 @@ const DEFAULT_PREFERENCES = {
   sentNotifications: false,
   starredNotifications: true,
   snoozedNotifications: true,
+  desktopNotifications: false,
 };
 
 const NotificationPreferenceContext = createContext();
@@ -36,6 +37,7 @@ export const NotificationPreferenceProvider = ({ children }) => {
         sentNotifications: d.sentNotifications ?? false,
         starredNotifications: d.starredNotifications ?? true,
         snoozedNotifications: d.snoozedNotifications ?? true,
+        desktopNotifications: d.desktopNotifications ?? false,
       });
     } catch (err) {
       console.warn("Failed to fetch notification preferences from backend:", err);
@@ -99,6 +101,7 @@ export const useNotificationPreferences = () => {
       sentNotifications: false,
       starredNotifications: true,
       snoozedNotifications: true,
+      desktopNotifications: false,
       loading: false,
       fetchPreferences: () => {},
       updatePreference: () => {},

@@ -91,6 +91,11 @@ import {
   evaluatePasswordStrength,
   validateChangePassword,
 } from "../utils/passwordValidation";
+import {
+  isNotificationSupported,
+  getNotificationPermission,
+  requestDesktopNotificationPermission,
+} from "../utils/desktopNotification";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -363,7 +368,9 @@ const Settings = () => {
   const [grammarCheck, setGrammarCheck] = useState(true);
   const [autoCorrect, setAutoCorrect] = useState(true);
   const [writingSuggestions, setWritingSuggestions] = useState(() => localStorage.getItem("bnx_setting_writingSuggestions") !== "false");
-  const [desktopNotifications, setDesktopNotifications] = useState(() => localStorage.getItem("bnx_setting_desktopNotifications") !== "false");
+  const [desktopNotifications, setDesktopNotifications] = useState(() => Boolean(notifPreferencesContext?.desktopNotifications));
+  const [desktopPermissionState, setDesktopPermissionState] = useState(() => getNotificationPermission());
+  const [updatingDesktopNotif, setUpdatingDesktopNotif] = useState(false);
   const [defaultFontFamily, setDefaultFontFamily] = useState(() => localStorage.getItem("bnx_setting_fontFamily") || "Arial");
   const [defaultFontSize, setDefaultFontSize] = useState(() => localStorage.getItem("bnx_setting_fontSizeText") || "Normal");
   const [defaultTextColor, setDefaultTextColor] = useState(() => localStorage.getItem("bnx_setting_textColor") || "#000000");
@@ -883,9 +890,13 @@ const Settings = () => {
           if (d.writingSuggestions !== undefined || localStorage.getItem("bnx_setting_writingSuggestions") !== null) {
             setWritingSuggestions(d.writingSuggestions ?? (localStorage.getItem("bnx_setting_writingSuggestions") !== "false"));
           }
-          if (d.desktopNotifications !== undefined || localStorage.getItem("bnx_setting_desktopNotifications") !== null) {
-            setDesktopNotifications(d.desktopNotifications ?? (localStorage.getItem("bnx_setting_desktopNotifications") !== "false"));
+          if (d.desktopNotifications !== undefined) {
+            setDesktopNotifications(Boolean(d.desktopNotifications));
+            if (notifPreferencesContext?.updatePreference) {
+              notifPreferencesContext.updatePreference("desktopNotifications", Boolean(d.desktopNotifications));
+            }
           }
+          setDesktopPermissionState(getNotificationPermission());
           localStorage.setItem("bnx_setting_conversationView", "false");
           if (d.defaultFontFamily || localStorage.getItem("bnx_setting_fontFamily")) {
             setDefaultFontFamily(d.defaultFontFamily || localStorage.getItem("bnx_setting_fontFamily"));
@@ -1555,6 +1566,74 @@ const Settings = () => {
     }
   };
 
+  const handleToggleDesktopNotifications = async (newValue) => {
+    if (updatingDesktopNotif) return;
+
+    if (newValue) {
+      if (!isNotificationSupported()) {
+        toast.error(t("settings.desktop_notifications_unsupported", "Desktop notifications are not supported in this browser."), { id: "desktop-notif-toast" });
+        setDesktopNotifications(false);
+        return;
+      }
+
+      let permission = getNotificationPermission();
+      setDesktopPermissionState(permission);
+
+      if (permission === "default") {
+        permission = await requestDesktopNotificationPermission();
+        setDesktopPermissionState(permission);
+      }
+
+      if (permission === "denied") {
+        setDesktopNotifications(false);
+        toast.error(
+          t(
+            "settings.desktop_notifications_denied",
+            "Browser notifications are blocked. Click the site info icon in your browser address bar, set Notifications to Allow, and try again."
+          ),
+          { id: "desktop-notif-toast", duration: 5000 }
+        );
+        return;
+      }
+
+      if (permission !== "granted") {
+        setDesktopNotifications(false);
+        toast(
+          t("settings.desktop_notifications_prompt_dismissed", "Please allow notification permission to receive desktop alerts."),
+          { id: "desktop-notif-toast" }
+        );
+        return;
+      }
+    }
+
+    const prev = desktopNotifications;
+    setDesktopNotifications(newValue);
+    setUpdatingDesktopNotif(true);
+    try {
+      const res = await userAPI.updateSettings({ desktopNotifications: newValue });
+      if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === "success") {
+        window.dispatchEvent(new CustomEvent("bnx_notification_settings_changed", {
+          detail: { key: "desktopNotifications", value: newValue }
+        }));
+        if (notifPreferencesContext?.updatePreference) {
+          notifPreferencesContext.updatePreference("desktopNotifications", newValue);
+        }
+        toast.success(
+          newValue
+            ? t("settings.desktop_notifications_enabled", "Desktop notifications enabled")
+            : t("settings.desktop_notifications_disabled", "Desktop notifications disabled"),
+          { id: "desktop-notif-toast" }
+        );
+      }
+    } catch (err) {
+      console.error("Failed to update desktop notification setting:", err);
+      setDesktopNotifications(prev);
+      toast.error(t("settings.update_desktop_notifications_failed", "Failed to update desktop notifications setting"), { id: "desktop-notif-toast" });
+    } finally {
+      setUpdatingDesktopNotif(false);
+    }
+  };
+
   const handleSaveComposingSettings = async (e) => {
     e.preventDefault();
     if (savingRef.current) return;
@@ -1606,7 +1685,6 @@ const Settings = () => {
 
       // Do not use localStorage or sessionStorage for language (Requirement 5). Save other client settings:
       localStorage.setItem("bnx_setting_writingSuggestions", writingSuggestions ? "true" : "false");
-      localStorage.setItem("bnx_setting_desktopNotifications", desktopNotifications ? "true" : "false");
       localStorage.setItem("bnx_setting_conversationView", "false");
       localStorage.setItem("bnx_setting_fontFamily", defaultFontFamily);
       localStorage.setItem("bnx_setting_fontSizeText", defaultFontSize);
@@ -2478,7 +2556,21 @@ const Settings = () => {
                 <div className="flex flex-col gap-4 border-t pt-6 mt-2" style={{ borderColor: theme.border }}>
                   <h4 className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">{t("settings.mail_view_notifications", "MAIL VIEW & NOTIFICATIONS")}</h4>
                   <div className="flex flex-col space-y-1">
-                    <ToggleRow label={t("settings.desktop_notifications", "Desktop Notifications for New Emails")} checked={desktopNotifications} onChange={setDesktopNotifications} theme={theme} />
+                    <ToggleRow
+                      label={t("settings.desktop_notifications", "Desktop Notifications for New Emails")}
+                      checked={desktopNotifications && desktopPermissionState !== "denied"}
+                      disabled={updatingDesktopNotif}
+                      onChange={handleToggleDesktopNotifications}
+                      theme={theme}
+                    />
+                    {desktopPermissionState === "denied" && (
+                      <p className="text-xs text-amber-600 dark:text-amber-400 pl-1">
+                        {t(
+                          "settings.desktop_notifications_blocked_hint",
+                          "Notifications are currently blocked in your browser settings. Click the lock/site-info icon in the address bar and allow Notifications."
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   {/* Undo Send */}
