@@ -2,10 +2,14 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useSignup } from '../../context/SignupContext';
 import { authAPI, casboxAPI } from '../../services/api';
+import { getAccessToken, isAuthRoute } from '../../utils/tokenStorage';
 import toast from 'react-hot-toast';
 
 const DUPLICATE_HANDLE_ERROR = 'Email address already exists. Please choose another handle';
 const DOMAIN_SUFFIX = '@bnxmail.com';
+
+const isCanceledRequest = (err) =>
+    Boolean(err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || err?.message === 'canceled' || err?.__CANCEL__);
 
 const SignupMail = () => {
     const navigate = useNavigate();
@@ -21,38 +25,59 @@ const SignupMail = () => {
     const checkRequestIdRef = useRef(0);
     const isCheckingRef = useRef(false);
     const lastValidatedHandleRef = useRef(null);
+    const availabilityAbortRef = useRef(null);
 
     const domainSuffix = DOMAIN_SUFFIX;
 
     useEffect(() => {
+        if (formData.accountType === 'BUSINESS' || !formData.firstName || !formData.lastName || !formData.dob) {
+            return;
+        }
+        const controller = new AbortController();
+        let active = true;
+
         const fetchSuggestions = async () => {
-            if (formData.accountType !== 'BUSINESS' && formData.firstName && formData.lastName && formData.dob) {
-                setLoadingSuggestions(true);
-                try {
-                    const res = await authAPI.getUsernameSuggestions({
+            setLoadingSuggestions(true);
+            try {
+                const res = await authAPI.getUsernameSuggestions(
+                    {
                         firstName: formData.firstName,
                         lastName: formData.lastName,
                         dob: formData.dob,
                         mode: formData.accountType
-                    });
-                    if (res.data?.success && res.data.data) {
-                        setSuggestions(res.data.data);
-                    }
-                } catch (err) {
-                    console.error('Failed to fetch suggestions', err);
-                } finally {
+                    },
+                    { signal: controller.signal }
+                );
+                if (active && res.data?.success && res.data.data) {
+                    setSuggestions(res.data.data);
+                }
+            } catch (err) {
+                if (isCanceledRequest(err) || controller.signal.aborted) {
+                    return;
+                }
+                console.error('Failed to fetch suggestions', err);
+            } finally {
+                if (active) {
                     setLoadingSuggestions(false);
                 }
             }
         };
 
         fetchSuggestions();
+
+        return () => {
+            active = false;
+            controller.abort();
+        };
     }, [formData.accountType, formData.firstName, formData.lastName, formData.dob]);
 
     useEffect(() => {
         return () => {
             if (debounceTimerRef.current) {
                 clearTimeout(debounceTimerRef.current);
+            }
+            if (availabilityAbortRef.current) {
+                availabilityAbortRef.current.abort();
             }
         };
     }, []);
@@ -89,16 +114,54 @@ const SignupMail = () => {
         return null;
     };
 
-    const verifyHandleAvailabilityApi = async (handleToCheck) => {
+    const verifyHandleAvailabilityApi = async (handleToCheck, signal) => {
         const handle = (handleToCheck || '').trim();
         if (!handle) {
             return { available: false, error: 'Please choose a valid email address' };
         }
 
         const emailToCheck = handle.includes('@') ? handle : `${handle}${domainSuffix}`;
+        const canUseAuthenticatedLookup = Boolean(getAccessToken()) && !isAuthRoute();
+
+        const checkViaPublicRecoveryEndpoint = async () => {
+            try {
+                const forgotRes = await authAPI.getForgotPasswordOptions(emailToCheck, { signal });
+                if (forgotRes?.data?.success || forgotRes?.status === 200) {
+                    return {
+                        available: false,
+                        isDuplicate: true,
+                        error: DUPLICATE_HANDLE_ERROR
+                    };
+                }
+            } catch (fallbackErr) {
+                if (isCanceledRequest(fallbackErr) || signal?.aborted) {
+                    return { canceled: true };
+                }
+                const fbStatus = fallbackErr?.response?.status;
+                const fbMsg = (fallbackErr?.response?.data?.message || '').toLowerCase();
+                if (fbStatus === 404 || fbMsg.includes('not found') || fbMsg.includes('no account') || fbMsg.includes('does not exist')) {
+                    return { available: true };
+                }
+                if (fbStatus === 409 || fbMsg.includes('already')) {
+                    return {
+                        available: false,
+                        isDuplicate: true,
+                        error: DUPLICATE_HANDLE_ERROR
+                    };
+                }
+            }
+            return {
+                available: false,
+                error: 'Unable to verify email availability. Please check your connection and try again.'
+            };
+        };
+
+        if (!canUseAuthenticatedLookup) {
+            return checkViaPublicRecoveryEndpoint();
+        }
 
         try {
-            const res = await casboxAPI.validateRecipient(emailToCheck);
+            const res = await casboxAPI.validateRecipient(emailToCheck, { signal });
             const data = res?.data;
 
             // Explicit negative existence / available flags
@@ -122,6 +185,9 @@ const SignupMail = () => {
                 error: 'Unable to verify email availability. Please try again.'
             };
         } catch (err) {
+            if (isCanceledRequest(err) || signal?.aborted) {
+                return { canceled: true };
+            }
             const status = err?.response?.status;
             const errData = err?.response?.data;
             const errMsg = (errData?.message || err?.message || '').toLowerCase();
@@ -151,29 +217,7 @@ const SignupMail = () => {
 
             // If unauthenticated (401 or 403), fallback check using authAPI.getForgotPasswordOptions:
             if (status === 401 || status === 403) {
-                try {
-                    const forgotRes = await authAPI.getForgotPasswordOptions(emailToCheck);
-                    if (forgotRes?.data?.success || forgotRes?.status === 200) {
-                        return {
-                            available: false,
-                            isDuplicate: true,
-                            error: DUPLICATE_HANDLE_ERROR
-                        };
-                    }
-                } catch (fallbackErr) {
-                    const fbStatus = fallbackErr?.response?.status;
-                    const fbMsg = (fallbackErr?.response?.data?.message || '').toLowerCase();
-                    if (fbStatus === 404 || fbMsg.includes('not found') || fbMsg.includes('no account') || fbMsg.includes('does not exist')) {
-                        return { available: true };
-                    }
-                    if (fbStatus === 409 || fbMsg.includes('already')) {
-                        return {
-                            available: false,
-                            isDuplicate: true,
-                            error: DUPLICATE_HANDLE_ERROR
-                        };
-                    }
-                }
+                return checkViaPublicRecoveryEndpoint();
             }
 
             // General network failure / 500 error / timeout:
@@ -185,16 +229,24 @@ const SignupMail = () => {
     };
 
     const runAvailabilityCheck = async (handleToCheck) => {
+        if (availabilityAbortRef.current) {
+            availabilityAbortRef.current.abort();
+        }
+        const controller = new AbortController();
+        availabilityAbortRef.current = controller;
+
         const reqId = ++checkRequestIdRef.current;
         setCheckingAvailability(true);
         isCheckingRef.current = true;
         setValidationStatus('checking');
 
         try {
-            const result = await verifyHandleAvailabilityApi(handleToCheck);
+            const result = await verifyHandleAvailabilityApi(handleToCheck, controller.signal);
 
-            // Stale check
-            if (reqId !== checkRequestIdRef.current) return result;
+            // Stale or genuinely canceled check
+            if (reqId !== checkRequestIdRef.current || result?.canceled || controller.signal.aborted) {
+                return { canceled: true };
+            }
 
             if (result.available) {
                 lastValidatedHandleRef.current = handleToCheck;
@@ -209,7 +261,9 @@ const SignupMail = () => {
             }
             return result;
         } catch (err) {
-            if (reqId !== checkRequestIdRef.current) return { available: false };
+            if (reqId !== checkRequestIdRef.current || isCanceledRequest(err) || controller.signal.aborted) {
+                return { canceled: true };
+            }
             lastValidatedHandleRef.current = null;
             setValidationStatus('error');
             const genericErr = 'Unable to verify email availability. Please check your connection and try again.';
@@ -227,9 +281,16 @@ const SignupMail = () => {
         const val = e.target.value;
         updateFormData({ username: val });
 
-        // Invalidate previous validation status
+        // Invalidate previous validation status and cancel any superseded check
         lastValidatedHandleRef.current = null;
         setValidationStatus('idle');
+        if (availabilityAbortRef.current) {
+            availabilityAbortRef.current.abort();
+            availabilityAbortRef.current = null;
+            checkRequestIdRef.current += 1;
+            setCheckingAvailability(false);
+            isCheckingRef.current = false;
+        }
 
         if (debounceTimerRef.current) {
             clearTimeout(debounceTimerRef.current);
@@ -239,9 +300,9 @@ const SignupMail = () => {
         const formatErr = validateFormat(trimmed, formData.accountType);
 
         // If user is editing away from an unavailable handle or format is incomplete,
-        // clear duplicate error if user is changing it
+        // clear duplicate/availability error if user is changing it
         if (formatErr) {
-            if (error === DUPLICATE_HANDLE_ERROR) {
+            if (error === DUPLICATE_HANDLE_ERROR || error.includes('availability')) {
                 setError('');
             }
             return;
@@ -305,6 +366,9 @@ const SignupMail = () => {
         }
         setError('');
         updateFormData({ username: sugg });
+        if (lastValidatedHandleRef.current === sugg && validationStatus === 'available') {
+            return;
+        }
         lastValidatedHandleRef.current = null;
 
         // Check availability of selected suggestion

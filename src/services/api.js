@@ -197,14 +197,41 @@ const hasExplicitAuthHeader = (config) => {
     return Boolean(config.headers['Authorization'] || config.headers['authorization']);
 };
 
-const isAuthEndpoint = (url) => {
-    if (!url || typeof url !== 'string') return false;
-    return (
-        url.includes('/api/auth/login') ||
-        url.includes('/api/auth/refresh') ||
-        url.includes('/api/auth/register') ||
-        url.includes('/api/auth/forgot-password') ||
-        url.includes('/api/auth/reset-password')
+    const extractPathname = (url) => {
+        if (!url || typeof url !== 'string') return '';
+        try {
+            if (/^https?:\/\//i.test(url)) {
+                return new URL(url).pathname || '';
+            }
+        } catch { }
+        return url.split('?')[0].split('#')[0];
+    };
+
+    export const isAuthEndpoint = (url) => {
+        const pathname = extractPathname(url);
+        if (!pathname) return false;
+        return (
+        pathname.startsWith('/api/auth/login') ||
+            pathname.startsWith('/api/auth/refresh') ||
+            pathname.startsWith('/api/auth/register') ||
+            pathname.startsWith('/api/auth/forgot-password') ||
+            pathname === '/api/auth/reset-password' ||
+            pathname === '/api/auth/username-suggestions' ||
+            pathname.startsWith('/api/auth/child/') ||
+            pathname === '/api/auth/system-status' ||
+            pathname === '/api/auth/appeal' ||
+            pathname === '/api/auth/verify-business' ||
+            pathname === '/api/auth/send-mobile-otp' ||
+            pathname === '/api/auth/verify-mobile-otp' ||
+            pathname === '/api/auth/fetch-gstins' ||
+            pathname.startsWith('/api/verification/status') ||
+            pathname === '/api/verification/webhook' ||
+            pathname === '/api/oauth/token' ||
+            pathname === '/api/oauth/check-session' ||
+            pathname === '/api/oauth/introspect' ||
+            pathname === '/api/oauth/revoke' ||
+            pathname.startsWith('/api/users/profile-picture/') ||
+            pathname.startsWith('/api/mail/public/')
     );
 };
 
@@ -248,7 +275,7 @@ export const abortPendingSessionRequests = () => {
         if (sessionAbortController) {
             sessionAbortController.abort();
         }
-    } catch {}
+    } catch { }
     sessionAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 };
 
@@ -327,7 +354,7 @@ export const resetRefreshState = () => {
     try {
         toast.dismiss('bnx-session-expired');
         toast.dismiss('bnx-mailbox-auth-error');
-    } catch {}
+    } catch { }
 };
 
 export const clearAllApiCaches = () => {
@@ -375,7 +402,7 @@ const handleSessionExpiry = () => {
 
     try {
         toast.error('Session expired. Please login again.', { id: 'bnx-session-expired' });
-    } catch {}
+    } catch { }
 
     if (typeof window !== 'undefined') {
         setTimeout(() => {
@@ -887,12 +914,12 @@ export const authAPI = {
     add2faAccount: (data) => api.post('/api/users/2fa/accounts', data),
     delete2faAccount: (id) => api.delete(`/api/users/2fa/accounts/${id}`),
     changePassword: (data) => api.post(API_ENDPOINTS.AUTH.CHANGE_PASSWORD, data),
-    getForgotPasswordOptions: (identifier) => api.get(`${API_ENDPOINTS.AUTH.FORGOT_PASSWORD_OPTIONS}?identifier=${encodeURIComponent(identifier)}`),
+    getForgotPasswordOptions: (identifier, config = {}) => api.get(`${API_ENDPOINTS.AUTH.FORGOT_PASSWORD_OPTIONS}?identifier=${encodeURIComponent(identifier)}`, config),
     sendOTP: (data) => api.post(API_ENDPOINTS.AUTH.SEND_OTP, data),
     verifyOTP: (data) => api.post(API_ENDPOINTS.AUTH.VERIFY_OTP, data),
     resetPassword: (data) => api.post(API_ENDPOINTS.AUTH.RESET_PASSWORD, data),
     submitAppeal: (email, message) => api.post('/api/auth/appeal', { email, message }),
-    getUsernameSuggestions: (params) => api.get('/api/auth/username-suggestions', { params }),
+    getUsernameSuggestions: (params, config = {}) => api.get('/api/auth/username-suggestions', { params, ...config }),
     sendParentOtp: (data) => api.post('/api/auth/child/send-parent-otp', data),
     verifyParentOtp: (data) => api.post('/api/auth/child/verify-parent-otp', data),
     sendMobileOtp: (data) => api.post('/api/auth/send-mobile-otp', data),
@@ -1255,7 +1282,7 @@ export const vaultAPI = {
 export const casboxAPI = {
     getAllMessages: () => api.get('/api/casbox'),
     getThread: (contactEmail) => api.get(`/api/casbox/thread/${encodeURIComponent(contactEmail)}`),
-    validateRecipient: (email) => api.get(`/api/casbox/validate-recipient?email=${encodeURIComponent(email || '')}`),
+    validateRecipient: (email, config = {}) => api.get(`/api/casbox/validate-recipient?email=${encodeURIComponent(email || '')}`, config),
     sendMessage: (data) => api.post('/api/casbox/send', data),
     editMessage: (id, body) => api.patch(`/api/casbox/${encodeURIComponent(id)}`, { body, content: body }),
     updateStatus: (data) => api.patch('/api/casbox/status', data),
