@@ -1280,7 +1280,7 @@ export const vaultAPI = {
 
 // Casbox APIs
 export const casboxAPI = {
-    getAllMessages: () => api.get('/api/casbox'),
+    getAllMessages: (config = {}) => api.get('/api/casbox', config),
     getThread: (contactEmail) => api.get(`/api/casbox/thread/${encodeURIComponent(contactEmail)}`),
     validateRecipient: (email, config = {}) => api.get(`/api/casbox/validate-recipient?email=${encodeURIComponent(email || '')}`, config),
     sendMessage: (data) => api.post('/api/casbox/send', data),

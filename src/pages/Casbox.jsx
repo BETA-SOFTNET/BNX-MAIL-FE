@@ -6,6 +6,11 @@ import { useTheme } from "../context/ThemeContext";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
 import { useMail } from "../context/MailContext";
+import { useCasboxSearch } from "../context/CasboxSearchContext";
+import {
+  matchesCasboxSearchAndDate,
+  getCasboxCanonicalMessageKey,
+} from "../utils/casboxSearchUtils";
 import { casboxAPI, api, userAPI, mailAPI, contactAliasAPI, connectionAPI, blockedContactsAPI } from "../services/api";
 import { MdCheck, MdDoneAll, MdStarBorder, MdStar, MdDeleteOutline, MdRefresh, MdSend, MdClose, MdRemoveRedEye, MdFileDownload, MdReply, MdForward, MdAttachFile, MdBlock, MdArrowBack, MdArchive, MdUnarchive, MdAccessTime, MdLabel, MdDelete, MdMoreVert, MdInsertEmoticon, MdChevronRight, MdChevronLeft, MdEdit, MdPersonAdd, MdSearch, MdContentCopy, MdPushPin, MdRestore, MdOutlineEmojiEmotions, MdAdd, MdCheckBox } from "react-icons/md";
 import { SiAdobeacrobatreader } from "react-icons/si";
@@ -659,6 +664,13 @@ const Casbox = () => {
   const { user } = useAuth();
   const { stompClient, isConnected } = useSocket();
   const { openCompose, handleArchive, handleSnooze, handleMoveToTrash, handleToggleStar, handleUnsubscribe } = useMail();
+  const {
+    casboxSearchQuery,
+    casboxDateFilter,
+    casboxCustomDateRange,
+    casboxSearchCommitTick,
+    isCasboxFiltering,
+  } = useCasboxSearch();
 
   const isCurrentUser = useCallback((e) => isCurrentUserEmail(e, user), [user?.email, user?.username]);
   const isCurrentUserRef = React.useRef(isCurrentUser);
@@ -1275,12 +1287,15 @@ const Casbox = () => {
 
   const acceptedSetRef = React.useRef(new Set());
   const markedSeenIdsRef = React.useRef(new Set());
+  const fetchMessagesSeqRef = React.useRef(0);
 
   // Existing Cashbox API call started immediately as the very first effect on mount
   const fetchMessages = useCallback(async (background = false) => {
+    const reqId = ++fetchMessagesSeqRef.current;
     try {
       if (!background && messagesRef.current.length === 0) setLoading(true);
       const res = await casboxAPI.getAllMessages();
+      if (reqId !== fetchMessagesSeqRef.current) return;
       const rawMsgs = res.data || [];
 
       const filtered = [];
@@ -1378,11 +1393,19 @@ const Casbox = () => {
         }).catch(console.error);
       }
     } catch (err) {
-      if (!background) toast.error("Failed to fetch messages");
+      if (reqId === fetchMessagesSeqRef.current && !background) toast.error("Failed to fetch messages");
     } finally {
-      if (!background) setLoading(false);
+      if (reqId === fetchMessagesSeqRef.current && !background) setLoading(false);
     }
   }, [user?.email]);
+
+  useEffect(() => {
+    if (casboxSearchCommitTick > 0) {
+      setSelectedMessage(null);
+      setSelectedSentDetail(null);
+      setSelectedRowIds(new Set());
+    }
+  }, [casboxSearchCommitTick]);
 
   useEffect(() => {
     fetchMessages();
@@ -5086,6 +5109,15 @@ const Casbox = () => {
     }
   }, [selectedMessage, messagesConversations, handleSelectMessage, handleScrollToMessage, getOtherUserEmail]);
 
+  const casboxFilterOptions = useMemo(() => ({
+    searchQuery: casboxSearchQuery,
+    dateFilter: casboxDateFilter,
+    customDateRange: casboxCustomDateRange,
+    currentUser: user,
+    contactAliases,
+    connections,
+  }), [casboxSearchQuery, casboxDateFilter, casboxCustomDateRange, user, contactAliases, connections]);
+
   // Individual messages list for the Messages tab (every message = one row, not grouped by person)
   const individualMessagesList = useMemo(() => {
     if (!messagesConversations || messagesConversations.length === 0) return [];
@@ -5095,10 +5127,11 @@ const Casbox = () => {
     messagesConversations.forEach((grp) => {
       (grp.messages || []).forEach((msg) => {
         if (isMsgArchived(msg)) return;
-        const id = msg.id || msg.uid || `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
-        if (seenIds.has(id)) return;
+        const id = msg.id ?? msg.uid ?? `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
+        const dedupeKey = getCasboxCanonicalMessageKey(msg) || String(id);
+        if (seenIds.has(dedupeKey)) return;
         if (deletedMessageIds.has(id) || deletedMessageIds.has(String(id))) return;
-        seenIds.add(id);
+        seenIds.add(dedupeKey);
 
         const sender = normalizeEmail(msg.senderEmail || msg.sender);
         const isMe = Boolean(
@@ -5127,8 +5160,12 @@ const Casbox = () => {
 
   const filteredIndividualMessages = useMemo(() => {
     if (!individualMessagesList || individualMessagesList.length === 0) return [];
-    return individualMessagesList;
-  }, [individualMessagesList]);
+    if (!isCasboxFiltering) return individualMessagesList;
+    const nowMs = Date.now();
+    return individualMessagesList.filter((item) =>
+      matchesCasboxSearchAndDate(item.msg, { ...casboxFilterOptions, nowMs })
+    );
+  }, [individualMessagesList, isCasboxFiltering, casboxFilterOptions]);
 
   // Individual archived messages list for the Archive tab (every archived message = one row)
   const archivedIndividualMessages = useMemo(() => {
@@ -5140,10 +5177,11 @@ const Casbox = () => {
       const isArchived = isMsgArchived(msg);
       if (!isArchived) return;
 
-      const id = msg.id || msg.uid || `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
-      if (seenIds.has(id)) return;
+      const id = msg.id ?? msg.uid ?? `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
+      const dedupeKey = getCasboxCanonicalMessageKey(msg) || String(id);
+      if (seenIds.has(dedupeKey)) return;
       if (deletedMessageIds.has(id) || deletedMessageIds.has(String(id))) return;
-      seenIds.add(id);
+      seenIds.add(dedupeKey);
 
       const sender = normalizeEmail(msg.senderEmail || msg.sender);
       const isMe = Boolean(
@@ -5176,13 +5214,34 @@ const Casbox = () => {
 
   const filteredArchivedMessages = useMemo(() => {
     if (!archivedIndividualMessages || archivedIndividualMessages.length === 0) return [];
-    return archivedIndividualMessages;
-  }, [archivedIndividualMessages]);
+    if (!isCasboxFiltering) return archivedIndividualMessages;
+    const nowMs = Date.now();
+    return archivedIndividualMessages.filter((item) =>
+      matchesCasboxSearchAndDate(item.msg, { ...casboxFilterOptions, nowMs })
+    );
+  }, [archivedIndividualMessages, isCasboxFiltering, casboxFilterOptions]);
 
   const filteredConversationList = useMemo(() => {
     if (!conversationList || conversationList.length === 0) return [];
-    return conversationList;
-  }, [conversationList]);
+    if (!isCasboxFiltering) return conversationList;
+    const nowMs = Date.now();
+    const next = [];
+    for (const chat of conversationList) {
+      const matchingMsgs = (chat.messages || []).filter((m) =>
+        matchesCasboxSearchAndDate(m, { ...casboxFilterOptions, nowMs })
+      );
+      if (matchingMsgs.length > 0) {
+        next.push({
+          ...chat,
+          messages: matchingMsgs,
+          latestMessage: matchingMsgs[0],
+          latestTimestamp: getTimestampMs(matchingMsgs[0]?.timestamp),
+          unreadCount: matchingMsgs.filter(isMessageUnread).length,
+        });
+      }
+    }
+    return next;
+  }, [conversationList, isCasboxFiltering, casboxFilterOptions, isMessageUnread]);
 
   const handleSendChatMessage = async (e) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
@@ -5613,11 +5672,12 @@ const Casbox = () => {
       const msgs = grp.messages || [];
       for (let i = 0; i < msgs.length; i++) {
         const msg = msgs[i];
-        const id = msg.id || msg.uid || `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
-        if (seenIds.has(id)) continue;
+        const id = msg.id ?? msg.uid ?? `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
+        const dedupeKey = getCasboxCanonicalMessageKey(msg) || String(id);
+        if (seenIds.has(dedupeKey)) continue;
         if (deletedMessageIds.has(id) || deletedMessageIds.has(String(id))) continue;
         if (isMsgArchived(msg)) continue;
-        seenIds.add(id);
+        seenIds.add(dedupeKey);
 
         const sender = normalizeEmail(msg.senderEmail || msg.sender);
         const receiver = normalizeEmail(msg.receiverEmail || msg.receiver);
@@ -5649,8 +5709,13 @@ const Casbox = () => {
   }, [messagesConversations, isCurrentUser, deletedMessageIds, isMsgArchived]);
 
   const filteredCombineMessages = useMemo(() => {
-    return unifiedCombineMessages;
-  }, [unifiedCombineMessages]);
+    if (!unifiedCombineMessages || unifiedCombineMessages.length === 0) return [];
+    if (!isCasboxFiltering) return unifiedCombineMessages;
+    const nowMs = Date.now();
+    return unifiedCombineMessages.filter((item) =>
+      matchesCasboxSearchAndDate(item.msg, { ...casboxFilterOptions, nowMs })
+    );
+  }, [unifiedCombineMessages, isCasboxFiltering, casboxFilterOptions]);
 
   const headerComponent = (
     <div className="flex flex-col shrink-0 w-full max-w-full border-b border-gray-100 dark:border-gray-800/60">
@@ -5916,9 +5981,16 @@ const Casbox = () => {
             <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Loading messages...</p>
           </div>
         ) : filteredCombineMessages.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20">
+          <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20 px-4 text-center">
             <MdSend className="text-4xl mb-3 opacity-30" />
-            <p className="text-sm font-medium">No messages found</p>
+            <p className="text-sm font-medium">
+              {isCasboxFiltering ? "No matching Casbox messages found" : "No messages found"}
+            </p>
+            {isCasboxFiltering && (
+              <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                No messages match the selected date filter or search query.
+              </p>
+            )}
           </div>
         ) : (
           filteredCombineMessages.map((item) => {
@@ -6091,8 +6163,16 @@ const Casbox = () => {
             <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Loading messages...</p>
           </div>
         ) : (activeTab === 'messages' ? filteredIndividualMessages.length === 0 : activeTab === 'archive' ? filteredArchivedMessages.length === 0 : filteredConversationList.length === 0) ? (
-          <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20">
-            {activeTab === 'archive' ? (
+          <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20 px-4 text-center">
+            {isCasboxFiltering ? (
+              <>
+                <MdSearch className="text-4xl mb-3 opacity-30" />
+                <p className="text-sm font-medium">No matching Casbox messages found</p>
+                <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                  No messages match the selected date filter or search query.
+                </p>
+              </>
+            ) : activeTab === 'archive' ? (
               <>
                 <MdArchive className="text-4xl mb-3 opacity-30" />
                 <p className="text-sm font-medium">No archived messages</p>
