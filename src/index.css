@@ -1097,7 +1097,9 @@
 }
 
 .casbox-message-html,
-#casbox-chat-input {
+#casbox-chat-input,
+.colab-comment-text,
+#colab-comment-input {
   font-family: "Outfit", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol";
 }
 

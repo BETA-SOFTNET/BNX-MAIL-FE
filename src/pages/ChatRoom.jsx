@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import {
   MdArrowBack,
@@ -44,12 +44,12 @@ import { DEFAULT_TEMPLATES } from "./Templates";
 
 
 const POPULAR_EMOJIS = [
-  "ðŸ˜€", "ðŸ˜ƒ", "ðŸ˜„", "ðŸ˜", "ðŸ˜†", "ðŸ˜…", "ðŸ˜‚", "ðŸ¤£", "ðŸ˜Š", "ðŸ˜‡", "ðŸ™‚", "ðŸ™ƒ", "ðŸ˜‰", "ðŸ˜Œ", "ðŸ˜", "ðŸ¥°", "ðŸ˜˜", "ðŸ˜—", "ðŸ˜™", "ðŸ˜š",
-  "ðŸ˜‹", "ðŸ˜›", "ðŸ˜", "ðŸ˜œ", "ðŸ¤ª", "ðŸ¤¨", "ðŸ§", "ðŸ¤“", "ðŸ˜Ž", "ðŸ¥¸", "ðŸ¥³", "ðŸ˜", "ðŸ˜’", "ðŸ˜ž", "ðŸ˜”", "ðŸ˜Ÿ", "ðŸ˜•", "ðŸ™", "â˜¹ï¸", "ðŸ˜£",
-  "ðŸ‘", "ðŸ‘Ž", "ðŸ‘Œ", "âœŒï¸", "ðŸ¤ž", "ðŸ¤Ÿ", "ðŸ¤˜", "ðŸ¤™", "ðŸ‘ˆ", "ðŸ‘‰", "ðŸ‘†", "ðŸ–•", "ðŸ‘‡", "â˜ï¸", "✊", "ðŸ‘Š", "ðŸ¤›", "ðŸ¤œ", "ðŸ‘", "ðŸ™Œ",
-  "ðŸ‘", "ðŸ¤²", "ðŸ¤", "ðŸ™", "âœï¸", "ðŸ’…", "ðŸ¤³", "ðŸ’ª", "ðŸ¦¾", "ðŸ¦¿", "ðŸ¦µ", "ðŸ¦¶", "ðŸ‘‚", "ðŸ¦»", "ðŸ‘ƒ", "ðŸ§ ", "ðŸ«€", "ðŸ«", "ðŸ¦·", "ðŸ‘€",
-  "â¤ï¸", "ðŸ©·", "ðŸ§¡", "ðŸ’›", "ðŸ’š", "ðŸ’™", "ðŸ©µ", "ðŸ’œ", "ðŸ–¤", "ðŸ©¶", "ðŸ¤", "ðŸ¤Ž", "ðŸ’”", "â¤ï¸â€ðŸ”¥", "â¤ï¸â€ðŸ©¹", "â£ï¸", "ðŸ’•", "ðŸ’ž", "ðŸ’“", "ðŸ’—",
-  "ðŸŽ‰", "✨", "ðŸ”¥", "💡", "ðŸŒŸ", "ðŸŽˆ", "ðŸŽ", "ðŸ’¬", "âœ‰ï¸", "ðŸ“…", "ðŸ’»", "ðŸ“±", "⌚", "ðŸ“·", "ðŸŽ¨", "🎵", "âœˆï¸", "ðŸš—", "ðŸ ", "ðŸ’¼"
+  "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "😊", "😇", "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😙", "😚",
+  "😋", "😛", "😝", "😜", "🤪", "🤨", "🧐", "🤓", "😎", "🥸", "🥳", "😏", "😒", "😞", "😔", "😟", "😕", "🙁", "☹️", "😣",
+  "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "🖕", "👇", "☝️", "✊", "👊", "🤛", "🤜", "👏", "🙌",
+  "👐", "🤲", "🤝", "🙏", "✍️", "💅", "🤳", "💪", "🦾", "🦿", "🦵", "🦶", "👂", "🦻", "👃", "🧠", "🫀", "🫁", "🦷", "👀",
+  "❤️", "🩷", "🧡", "💛", "💚", "💙", "🩵", "💜", "🖤", "🩶", "🤍", "🤎", "💔", "❤️‍🔥", "❤️‍🩹", "❣️", "💕", "💞", "💓", "💗",
+  "🎉", "✨", "🔥", "💡", "🌟", "🎈", "🎁", "💬", "✉️", "📅", "💻", "📱", "⌚", "📷", "🎨", "🎵", "✈️", "🚗", "🏠", "💼"
 ];
 
 const getFileMeta = (fileName = "", fileType = "") => {
@@ -642,7 +642,7 @@ const CommentMessageItem = React.memo(({
               }`}
             >
               {hasText ? (
-                <p className={`text-[14px] leading-relaxed whitespace-pre-wrap print:text-black ${atts.length > 0 ? 'mb-2.5' : ''}`}>
+                <p className={`text-[14px] leading-relaxed whitespace-pre-wrap colab-comment-text print:text-black ${atts.length > 0 ? 'mb-2.5' : ''}`}>
                   {msgContent}
                 </p>
               ) : null}
@@ -733,6 +733,10 @@ const ChatRoom = () => {
     return [];
   });
   const [newMessage, setNewMessage] = useState("");
+  const newMessageRef = useRef(newMessage);
+  useEffect(() => {
+    newMessageRef.current = newMessage;
+  }, [newMessage]);
   const [loadingComments, setLoadingComments] = useState(() => {
     const cached = chatCache.getMessages(chatId);
     return !(cached && Array.isArray(cached) && cached.length > 0);
@@ -950,9 +954,63 @@ const ChatRoom = () => {
 
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiPickerRef = useRef(null);
+  const commentInputRef = useRef(null);
+  const commentCursorRef = useRef({ start: null, end: null });
+
+  const syncCommentCursorPosition = useCallback(() => {
+    const input = commentInputRef.current;
+    if (!input || typeof input.selectionStart !== 'number') return;
+    commentCursorRef.current = {
+      start: input.selectionStart,
+      end: typeof input.selectionEnd === 'number' ? input.selectionEnd : input.selectionStart,
+    };
+  }, []);
+
+  const handleCommentInputChange = useCallback((e) => {
+    const val = e.target.value;
+    if (typeof e.target.selectionStart === 'number') {
+      commentCursorRef.current = {
+        start: e.target.selectionStart,
+        end: typeof e.target.selectionEnd === 'number' ? e.target.selectionEnd : e.target.selectionStart,
+      };
+    }
+    newMessageRef.current = val;
+    setNewMessage(val);
+  }, []);
 
   const handleEmojiSelect = (emoji) => {
-    setNewMessage(prev => prev + emoji);
+    if (!emoji) return;
+    const currentText = typeof newMessageRef.current === 'string' ? newMessageRef.current : '';
+    const input = commentInputRef.current;
+    const trackedStart = commentCursorRef.current?.start;
+    const trackedEnd = commentCursorRef.current?.end;
+    const rawStart = typeof trackedStart === 'number'
+      ? trackedStart
+      : (typeof input?.selectionStart === 'number' ? input.selectionStart : currentText.length);
+    const rawEnd = typeof trackedEnd === 'number'
+      ? trackedEnd
+      : (typeof input?.selectionEnd === 'number' ? input.selectionEnd : rawStart);
+
+    const start = Math.max(0, Math.min(rawStart, currentText.length));
+    const end = Math.max(start, Math.min(rawEnd, currentText.length));
+    const nextText = `${currentText.slice(0, start)}${emoji}${currentText.slice(end)}`;
+    const nextCursorPos = start + emoji.length;
+
+    newMessageRef.current = nextText;
+    commentCursorRef.current = { start: nextCursorPos, end: nextCursorPos };
+    setNewMessage(nextText);
+
+    requestAnimationFrame(() => {
+      const el = commentInputRef.current;
+      if (el) {
+        el.focus({ preventScroll: true });
+        try {
+          el.setSelectionRange(nextCursorPos, nextCursorPos);
+        } catch {
+          // Ignore selection errors on unsupported input states
+        }
+      }
+    });
   };
 
   useEffect(() => {
@@ -1860,6 +1918,8 @@ const ChatRoom = () => {
     
     setMessages(prev => [...prev, tempMsg]);
     setNewMessage("");
+    newMessageRef.current = "";
+    commentCursorRef.current = { start: 0, end: 0 };
     setSelectedAttachments([]);
     if (fileInputRef.current) fileInputRef.current.value = "";
     setIsSendingComment(true);
@@ -1917,6 +1977,8 @@ const ChatRoom = () => {
       // Restore previous input and remove temporary message
       setMessages(prev => prev.filter(m => m.id !== tempId));
       setNewMessage(savedText);
+      newMessageRef.current = savedText;
+      commentCursorRef.current = { start: savedText.length, end: savedText.length };
       setSelectedAttachments(savedAttachments);
     } finally {
       setIsSendingComment(false);
@@ -2632,19 +2694,21 @@ const ChatRoom = () => {
                 </button>
                 {showEmojiPicker && (
                   <div
-                    className="absolute bottom-14 left-0 z-50 bg-white dark:bg-gray-800 border shadow-2xl rounded-2xl p-3 w-72 max-w-sm"
+                    className="absolute bottom-14 -left-10 sm:left-0 z-50 bg-white dark:bg-gray-800 border shadow-2xl rounded-2xl p-3 w-[min(18rem,calc(100vw-3rem))] sm:w-72 max-w-sm"
                     style={{ borderColor: theme?.border || 'rgba(0,0,0,0.1)' }}
                   >
                     <div className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 px-1 select-none">
                       Popular Emojis
                     </div>
-                    <div className="grid grid-cols-8 gap-1 max-h-48 overflow-y-auto hidden-scrollbar">
+                    <div className="grid grid-cols-8 gap-1 justify-items-center max-h-[min(12rem,30vh)] sm:max-h-48 overflow-y-auto overflow-x-hidden hidden-scrollbar">
                       {POPULAR_EMOJIS.map((emoji, index) => (
                         <button
                           key={index}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => handleEmojiSelect(emoji)}
-                          className="w-7 h-7 flex items-center justify-center text-lg rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer select-none border-0 bg-transparent"
+                          aria-label={`Insert ${emoji}`}
+                          className="w-full h-7 min-w-0 flex items-center justify-center text-lg leading-none casbox-emoji-font rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer select-none border-0 bg-transparent p-0 overflow-hidden"
                         >
                           {emoji}
                         </button>
@@ -2654,9 +2718,14 @@ const ChatRoom = () => {
                 )}
               </div>
               <div className="flex-1 relative">
-                <input 
+                <input
+                  ref={commentInputRef}
+                  id="colab-comment-input"
                   value={newMessage}
-                  onChange={(e) => setNewMessage(e.target.value)}
+                  onChange={handleCommentInputChange}
+                  onClick={syncCommentCursorPosition}
+                  onKeyUp={syncCommentCursorPosition}
+                  onSelect={syncCommentCursorPosition}
                   placeholder={isSendingComment ? "Sending..." : "Type a message..."}
                   disabled={isSendingComment}
                   className="w-full pl-4 pr-12 py-3 rounded-2xl border border-gray-200/50 dark:border-gray-800/50 bg-white/80 dark:bg-gray-800/80 outline-none focus:ring-2 focus:ring-primary/30 transition-all shadow-inner text-sm disabled:opacity-60"
