@@ -1089,6 +1089,18 @@
 /* ==========================================================================
    Casbox Message Hyperlinks & Rich Text Formatting
    ========================================================================== */
+.casbox-emoji-font {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol", sans-serif;
+  font-weight: 400;
+  font-style: normal;
+  font-variant-emoji: emoji;
+}
+
+.casbox-message-html,
+#casbox-chat-input {
+  font-family: "Outfit", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Segoe UI Symbol";
+}
+
 .casbox-message-html p {
   margin-top: 0;
   margin-bottom: 0.45em;

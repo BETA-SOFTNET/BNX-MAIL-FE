@@ -219,12 +219,12 @@ const getFileIcon = (fileName) => {
 };
 
 const POPULAR_EMOJIS = [
-  "ðŸ˜€", "ðŸ˜ƒ", "ðŸ˜„", "ðŸ˜", "ðŸ˜†", "ðŸ˜…", "ðŸ˜‚", "ðŸ¤£", "ðŸ˜Š", "ðŸ˜‡", "ðŸ™‚", "ðŸ™ƒ", "ðŸ˜‰", "ðŸ˜Œ", "ðŸ˜", "ðŸ¥°", "ðŸ˜˜", "ðŸ˜—", "ðŸ˜™", "ðŸ˜š",
-  "ðŸ˜‹", "ðŸ˜›", "ðŸ˜", "ðŸ˜œ", "ðŸ¤ª", "ðŸ¤¨", "ðŸ§", "ðŸ¤“", "ðŸ˜Ž", "ðŸ¥¸", "ðŸ¥³", "ðŸ˜", "ðŸ˜’", "ðŸ˜ž", "ðŸ˜”", "ðŸ˜Ÿ", "ðŸ˜•", "ðŸ™", "â˜¹ï¸", "ðŸ˜£",
-  "ðŸ‘", "ðŸ‘Ž", "ðŸ‘Œ", "âœŒï¸", "ðŸ¤ž", "ðŸ¤Ÿ", "ðŸ¤˜", "ðŸ¤™", "ðŸ‘ˆ", "ðŸ‘‰", "ðŸ‘†", "ðŸ–•", "ðŸ‘‡", "â˜ï¸", "✊", "ðŸ‘Š", "ðŸ¤›", "ðŸ¤œ", "ðŸ‘", "ðŸ™Œ",
-  "ðŸ‘", "ðŸ¤²", "ðŸ¤", "ðŸ™", "âœï¸", "ðŸ’…", "ðŸ¤³", "ðŸ’ª", "ðŸ¦¾", "ðŸ¦¿", "ðŸ¦µ", "ðŸ¦¶", "ðŸ‘‚", "ðŸ¦»", "ðŸ‘ƒ", "ðŸ§ ", "ðŸ«€", "ðŸ«", "ðŸ¦·", "ðŸ‘€",
-  "â¤ï¸", "ðŸ©·", "ðŸ§¡", "ðŸ’›", "ðŸ’š", "ðŸ’™", "ðŸ©µ", "ðŸ’œ", "ðŸ–¤", "ðŸ©¶", "ðŸ¤", "ðŸ¤Ž", "ðŸ’”", "â¤ï¸â€ðŸ”¥", "â¤ï¸â€ðŸ©¹", "â£ï¸", "ðŸ’•", "ðŸ’ž", "ðŸ’“", "ðŸ’—",
-  "ðŸŽ‰", "✨", "ðŸ”¥", "💡", "ðŸŒŸ", "ðŸŽˆ", "ðŸŽ", "ðŸ’¬", "âœ‰ï¸", "ðŸ“…", "ðŸ’»", "ðŸ“±", "⌚", "ðŸ“·", "ðŸŽ¨", "🎵", "âœˆï¸", "ðŸš—", "ðŸ ", "ðŸ’¼"
+  "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "😊", "😇", "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😙", "😚",
+  "😋", "😛", "😝", "😜", "🤪", "🤨", "🧐", "🤓", "😎", "🥸", "🥳", "😏", "😒", "😞", "😔", "😟", "😕", "🙁", "☹️", "😣",
+  "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "🖕", "👇", "☝️", "✊", "👊", "🤛", "🤜", "👏", "🙌",
+  "👐", "🤲", "🤝", "🙏", "✍️", "💅", "🤳", "💪", "🦾", "🦿", "🦵", "🦶", "👂", "🦻", "👃", "🧠", "🫀", "🫁", "🦷", "👀",
+  "❤️", "🩷", "🧡", "💛", "💚", "💙", "🩵", "💜", "🖤", "🩶", "🤍", "🤎", "💔", "❤️‍🔥", "❤️‍🩹", "❣️", "💕", "💞", "💓", "💗",
+  "🎉", "✨", "🔥", "💡", "🌟", "🎈", "🎁", "💬", "✉️", "📅", "💻", "📱", "⌚", "📷", "🎨", "🎵", "✈️", "🚗", "🏠", "💼"
 ];
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -265,60 +265,60 @@ const EMOJI_CATEGORIES = [
   {
     id: 'smileys',
     name: 'Smileys & People',
-    icon: 'ðŸ˜ƒ',
+    icon: '😃',
     emojis: [
-      { emoji: 'ðŸ˜€', name: 'grinning' }, { emoji: 'ðŸ˜ƒ', name: 'smiley' }, { emoji: 'ðŸ˜„', name: 'smile' }, { emoji: 'ðŸ˜', name: 'grin' },
-      { emoji: 'ðŸ˜†', name: 'laughing' }, { emoji: 'ðŸ˜…', name: 'sweat smile' }, { emoji: 'ðŸ˜‚', name: 'joy' }, { emoji: 'ðŸ¤£', name: 'rofl' },
-      { emoji: 'ðŸ˜Š', name: 'blush' }, { emoji: 'ðŸ˜‡', name: 'innocent' }, { emoji: 'ðŸ™‚', name: 'slightly smiling' }, { emoji: 'ðŸ™ƒ', name: 'upside down' },
-      { emoji: 'ðŸ˜‰', name: 'wink' }, { emoji: 'ðŸ˜Œ', name: 'relieved' }, { emoji: 'ðŸ˜', name: 'heart eyes' }, { emoji: 'ðŸ¥°', name: 'smiling with hearts' },
-      { emoji: 'ðŸ˜˜', name: 'kissing heart' }, { emoji: 'ðŸ˜—', name: 'kissing' }, { emoji: 'ðŸ˜™', name: 'kissing smiling eyes' }, { emoji: 'ðŸ˜š', name: 'kissing closed eyes' },
-      { emoji: 'ðŸ˜‹', name: 'yum' }, { emoji: 'ðŸ˜›', name: 'stuck out tongue' }, { emoji: 'ðŸ˜', name: 'stuck out tongue closed eyes' }, { emoji: 'ðŸ˜œ', name: 'stuck out tongue wink' },
-      { emoji: 'ðŸ¤ª', name: 'zany' }, { emoji: 'ðŸ¤¨', name: 'raised eyebrow' }, { emoji: 'ðŸ§', name: 'monocle' }, { emoji: 'ðŸ¤“', name: 'nerd' },
-      { emoji: 'ðŸ˜Ž', name: 'sunglasses' }, { emoji: 'ðŸ¥¸', name: 'disguise' }, { emoji: 'ðŸ¥³', name: 'partying' }, { emoji: 'ðŸ˜', name: 'smirk' },
-      { emoji: 'ðŸ˜’', name: 'unamused' }, { emoji: 'ðŸ˜ž', name: 'disappointed' }, { emoji: 'ðŸ˜”', name: 'pensive' }, { emoji: 'ðŸ˜Ÿ', name: 'worried' },
-      { emoji: 'ðŸ˜•', name: 'confused' }, { emoji: 'ðŸ™', name: 'slightly frowning' }, { emoji: 'â˜¹ï¸', name: 'frowning' }, { emoji: 'ðŸ˜£', name: 'persevere' },
-      { emoji: 'ðŸ˜–', name: 'confounded' }, { emoji: 'ðŸ˜«', name: 'tired' }, { emoji: 'ðŸ˜©', name: 'weary' }, { emoji: 'ðŸ¥º', name: 'pleading' },
-      { emoji: 'ðŸ˜¢', name: 'cry' }, { emoji: 'ðŸ˜­', name: 'sob' }, { emoji: 'ðŸ˜®', name: 'open mouth' }, { emoji: 'ðŸ˜±', name: 'scream' },
-      { emoji: 'ðŸ˜¡', name: 'rage' }, { emoji: 'ðŸ˜ ', name: 'angry' }, { emoji: 'ðŸ˜¤', name: 'triumph' }, { emoji: 'ðŸ¤«', name: 'shushing' },
-      { emoji: 'ðŸ¤—', name: 'hugs' }, { emoji: 'ðŸ¤”', name: 'thinking' }, { emoji: 'ðŸ¤', name: 'zipper mouth' }, { emoji: 'ðŸ˜´', name: 'sleeping' },
-      { emoji: 'ðŸ‘', name: 'thumbs up' }, { emoji: 'ðŸ‘Ž', name: 'thumbs down' }, { emoji: 'ðŸ‘', name: 'clap' }, { emoji: 'ðŸ™Œ', name: 'hooray' },
-      { emoji: 'ðŸ‘', name: 'open hands' }, { emoji: 'ðŸ¤²', name: 'palms up' }, { emoji: 'ðŸ¤', name: 'handshake' }, { emoji: 'ðŸ™', name: 'pray thanks' },
-      { emoji: 'âœŒï¸', name: 'peace' }, { emoji: 'ðŸ¤ž', name: 'crossed fingers' }, { emoji: 'ðŸ¤Ÿ', name: 'love you' }, { emoji: 'ðŸ¤˜', name: 'rock' },
-      { emoji: 'ðŸ¤™', name: 'call me' }, { emoji: 'ðŸ‘Œ', name: 'ok hand' }, { emoji: 'ðŸ¤Œ', name: 'pinched fingers' }, { emoji: 'ðŸ‘Š', name: 'fist' }
+      { emoji: '😀', name: 'grinning' }, { emoji: '😃', name: 'smiley' }, { emoji: '😄', name: 'smile' }, { emoji: '😁', name: 'grin' },
+      { emoji: '😆', name: 'laughing' }, { emoji: '😅', name: 'sweat smile' }, { emoji: '😂', name: 'joy' }, { emoji: '🤣', name: 'rofl' },
+      { emoji: '😊', name: 'blush' }, { emoji: '😇', name: 'innocent' }, { emoji: '🙂', name: 'slightly smiling' }, { emoji: '🙃', name: 'upside down' },
+      { emoji: '😉', name: 'wink' }, { emoji: '😌', name: 'relieved' }, { emoji: '😍', name: 'heart eyes' }, { emoji: '🥰', name: 'smiling with hearts' },
+      { emoji: '😘', name: 'kissing heart' }, { emoji: '😗', name: 'kissing' }, { emoji: '😙', name: 'kissing smiling eyes' }, { emoji: '😚', name: 'kissing closed eyes' },
+      { emoji: '😋', name: 'yum' }, { emoji: '😛', name: 'stuck out tongue' }, { emoji: '😝', name: 'stuck out tongue closed eyes' }, { emoji: '😜', name: 'stuck out tongue wink' },
+      { emoji: '🤪', name: 'zany' }, { emoji: '🤨', name: 'raised eyebrow' }, { emoji: '🧐', name: 'monocle' }, { emoji: '🤓', name: 'nerd' },
+      { emoji: '😎', name: 'sunglasses' }, { emoji: '🥸', name: 'disguise' }, { emoji: '🥳', name: 'partying' }, { emoji: '😏', name: 'smirk' },
+      { emoji: '😒', name: 'unamused' }, { emoji: '😞', name: 'disappointed' }, { emoji: '😔', name: 'pensive' }, { emoji: '😟', name: 'worried' },
+      { emoji: '😕', name: 'confused' }, { emoji: '🙁', name: 'slightly frowning' }, { emoji: '☹️', name: 'frowning' }, { emoji: '😣', name: 'persevere' },
+      { emoji: '😖', name: 'confounded' }, { emoji: '😫', name: 'tired' }, { emoji: '😩', name: 'weary' }, { emoji: '🥺', name: 'pleading' },
+      { emoji: '😢', name: 'cry' }, { emoji: '😭', name: 'sob' }, { emoji: '😮', name: 'open mouth' }, { emoji: '😱', name: 'scream' },
+      { emoji: '😡', name: 'rage' }, { emoji: '😠', name: 'angry' }, { emoji: '😤', name: 'triumph' }, { emoji: '🤫', name: 'shushing' },
+      { emoji: '🤗', name: 'hugs' }, { emoji: '🤔', name: 'thinking' }, { emoji: '🤐', name: 'zipper mouth' }, { emoji: '😴', name: 'sleeping' },
+      { emoji: '👍', name: 'thumbs up' }, { emoji: '👎', name: 'thumbs down' }, { emoji: '👏', name: 'clap' }, { emoji: '🙌', name: 'hooray' },
+      { emoji: '👐', name: 'open hands' }, { emoji: '🤲', name: 'palms up' }, { emoji: '🤝', name: 'handshake' }, { emoji: '🙏', name: 'pray thanks' },
+      { emoji: '✌️', name: 'peace' }, { emoji: '🤞', name: 'crossed fingers' }, { emoji: '🤟', name: 'love you' }, { emoji: '🤘', name: 'rock' },
+      { emoji: '🤙', name: 'call me' }, { emoji: '👌', name: 'ok hand' }, { emoji: '🤌', name: 'pinched fingers' }, { emoji: '👊', name: 'fist' }
     ]
   },
   {
     id: 'animals',
     name: 'Animals & Nature',
-    icon: 'ðŸ»',
+    icon: '🐻',
     emojis: [
-      { emoji: 'ðŸ¶', name: 'dog' }, { emoji: 'ðŸ±', name: 'cat' }, { emoji: 'ðŸ­', name: 'mouse' }, { emoji: 'ðŸ¹', name: 'hamster' },
-      { emoji: 'ðŸ°', name: 'rabbit' }, { emoji: 'ðŸ¦Š', name: 'fox' }, { emoji: 'ðŸ»', name: 'bear' }, { emoji: 'ðŸ¼', name: 'panda' },
-      { emoji: 'ðŸ¨', name: 'koala' }, { emoji: 'ðŸ¯', name: 'tiger' }, { emoji: 'ðŸ¦', name: 'lion' }, { emoji: 'ðŸ®', name: 'cow' },
-      { emoji: 'ðŸ·', name: 'pig' }, { emoji: 'ðŸ¸', name: 'frog' }, { emoji: 'ðŸµ', name: 'monkey' }, { emoji: 'ðŸ”', name: 'chicken' },
-      { emoji: 'ðŸ§', name: 'penguin' }, { emoji: 'ðŸ¦', name: 'bird' }, { emoji: 'ðŸ¤', name: 'chick' }, { emoji: 'ðŸ¦†', name: 'duck' },
-      { emoji: 'ðŸ¦…', name: 'eagle' }, { emoji: 'ðŸ¦‰', name: 'owl' }, { emoji: 'ðŸ¦‡', name: 'bat' }, { emoji: 'ðŸº', name: 'wolf' },
-      { emoji: 'ðŸ—', name: 'boar' }, { emoji: 'ðŸ´', name: 'horse' }, { emoji: 'ðŸ¦„', name: 'unicorn' }, { emoji: 'ðŸ', name: 'bee' },
-      { emoji: 'ðŸ›', name: 'bug' }, { emoji: 'ðŸ¦‹', name: 'butterfly' }, { emoji: 'ðŸŒ', name: 'snail' }, { emoji: 'ðŸž', name: 'ladybug' },
-      { emoji: 'ðŸŒ¸', name: 'cherry blossom' }, { emoji: 'ðŸŒ¹', name: 'rose' }, { emoji: 'ðŸŒº', name: 'hibiscus' }, { emoji: 'ðŸŒ»', name: 'sunflower' },
-      { emoji: 'ðŸŒ¼', name: 'blossom' }, { emoji: 'ðŸŒ·', name: 'tulip' }, { emoji: 'ðŸŒ±', name: 'seedling' }, { emoji: 'ðŸŒ²', name: 'evergreen tree' },
-      { emoji: 'ðŸŒ³', name: 'deciduous tree' }, { emoji: 'ðŸŒ´', name: 'palm tree' }, { emoji: 'ðŸŒµ', name: 'cactus' }, { emoji: 'ðŸ€', name: 'four leaf clover' }
+      { emoji: '🐶', name: 'dog' }, { emoji: '🐱', name: 'cat' }, { emoji: '🐭', name: 'mouse' }, { emoji: '🐹', name: 'hamster' },
+      { emoji: '🐰', name: 'rabbit' }, { emoji: '🦊', name: 'fox' }, { emoji: '🐻', name: 'bear' }, { emoji: '🐼', name: 'panda' },
+      { emoji: '🐨', name: 'koala' }, { emoji: '🐯', name: 'tiger' }, { emoji: '🦁', name: 'lion' }, { emoji: '🐮', name: 'cow' },
+      { emoji: '🐷', name: 'pig' }, { emoji: '🐸', name: 'frog' }, { emoji: '🐵', name: 'monkey' }, { emoji: '🐔', name: 'chicken' },
+      { emoji: '🐧', name: 'penguin' }, { emoji: '🐦', name: 'bird' }, { emoji: '🐤', name: 'chick' }, { emoji: '🦆', name: 'duck' },
+      { emoji: '🦅', name: 'eagle' }, { emoji: '🦉', name: 'owl' }, { emoji: '🦇', name: 'bat' }, { emoji: '🐺', name: 'wolf' },
+      { emoji: '🐗', name: 'boar' }, { emoji: '🐴', name: 'horse' }, { emoji: '🦄', name: 'unicorn' }, { emoji: '🐝', name: 'bee' },
+      { emoji: '🐛', name: 'bug' }, { emoji: '🦋', name: 'butterfly' }, { emoji: '🐌', name: 'snail' }, { emoji: '🐞', name: 'ladybug' },
+      { emoji: '🌸', name: 'cherry blossom' }, { emoji: '🌹', name: 'rose' }, { emoji: '🌺', name: 'hibiscus' }, { emoji: '🌻', name: 'sunflower' },
+      { emoji: '🌼', name: 'blossom' }, { emoji: '🌷', name: 'tulip' }, { emoji: '🌱', name: 'seedling' }, { emoji: '🌲', name: 'evergreen tree' },
+      { emoji: '🌳', name: 'deciduous tree' }, { emoji: '🌴', name: 'palm tree' }, { emoji: '🌵', name: 'cactus' }, { emoji: '🍀', name: 'four leaf clover' }
     ]
   },
   {
     id: 'food',
     name: 'Food & Drink',
-    icon: 'ðŸ”',
+    icon: '🍔',
     emojis: [
-      { emoji: 'ðŸ', name: 'green apple' }, { emoji: 'ðŸŽ', name: 'red apple' }, { emoji: 'ðŸ', name: 'pear' }, { emoji: 'ðŸŠ', name: 'tangerine' },
-      { emoji: 'ðŸ‹', name: 'lemon' }, { emoji: 'ðŸŒ', name: 'banana' }, { emoji: 'ðŸ‰', name: 'watermelon' }, { emoji: 'ðŸ‡', name: 'grapes' },
-      { emoji: 'ðŸ“', name: 'strawberry' }, { emoji: 'ðŸ«', name: 'blueberries' }, { emoji: 'ðŸˆ', name: 'melon' }, { emoji: 'ðŸ’', name: 'cherries' },
-      { emoji: 'ðŸ‘', name: 'peach' }, { emoji: 'ðŸ¥­', name: 'mango' }, { emoji: 'ðŸ', name: 'pineapple' }, { emoji: 'ðŸ¥¥', name: 'coconut' },
-      { emoji: 'ðŸ¥', name: 'kiwi' }, { emoji: 'ðŸ…', name: 'tomato' }, { emoji: 'ðŸ¥‘', name: 'avocado' }, { emoji: 'ðŸ¥¦', name: 'broccoli' },
-      { emoji: 'ðŸ”', name: 'hamburger' }, { emoji: 'ðŸŸ', name: 'french fries' }, { emoji: 'ðŸ•', name: 'pizza' }, { emoji: 'ðŸŒ­', name: 'hot dog' },
-      { emoji: 'ðŸ¥ª', name: 'sandwich' }, { emoji: 'ðŸŒ®', name: 'taco' }, { emoji: 'ðŸŒ¯', name: 'burrito' }, { emoji: 'ðŸœ', name: 'ramen' },
-      { emoji: 'ðŸ£', name: 'sushi' }, { emoji: 'ðŸ¦', name: 'ice cream' }, { emoji: 'ðŸ©', name: 'doughnut' }, { emoji: 'ðŸª', name: 'cookie' },
-      { emoji: 'ðŸŽ‚', name: 'birthday cake' }, { emoji: 'ðŸ°', name: 'shortcake' }, { emoji: 'ðŸ«', name: 'chocolate' }, { emoji: '☕', name: 'coffee' }
+      { emoji: '🍏', name: 'green apple' }, { emoji: '🍎', name: 'red apple' }, { emoji: '🍐', name: 'pear' }, { emoji: '🍊', name: 'tangerine' },
+      { emoji: '🍋', name: 'lemon' }, { emoji: '🍌', name: 'banana' }, { emoji: '🍉', name: 'watermelon' }, { emoji: '🍇', name: 'grapes' },
+      { emoji: '🍓', name: 'strawberry' }, { emoji: '🫐', name: 'blueberries' }, { emoji: '🍈', name: 'melon' }, { emoji: '🍒', name: 'cherries' },
+      { emoji: '🍑', name: 'peach' }, { emoji: '🥭', name: 'mango' }, { emoji: '🍍', name: 'pineapple' }, { emoji: '🥥', name: 'coconut' },
+      { emoji: '🥝', name: 'kiwi' }, { emoji: '🍅', name: 'tomato' }, { emoji: '🥑', name: 'avocado' }, { emoji: '🥦', name: 'broccoli' },
+      { emoji: '🍔', name: 'hamburger' }, { emoji: '🍟', name: 'french fries' }, { emoji: '🍕', name: 'pizza' }, { emoji: '🌭', name: 'hot dog' },
+      { emoji: '🥪', name: 'sandwich' }, { emoji: '🌮', name: 'taco' }, { emoji: '🌯', name: 'burrito' }, { emoji: '🍜', name: 'ramen' },
+      { emoji: '🍣', name: 'sushi' }, { emoji: '🍦', name: 'ice cream' }, { emoji: '🍩', name: 'doughnut' }, { emoji: '🍪', name: 'cookie' },
+      { emoji: '🎂', name: 'birthday cake' }, { emoji: '🍰', name: 'shortcake' }, { emoji: '🍫', name: 'chocolate' }, { emoji: '☕', name: 'coffee' }
     ]
   },
   {
@@ -326,25 +326,25 @@ const EMOJI_CATEGORIES = [
     name: 'Activities',
     icon: '⚽',
     emojis: [
-      { emoji: '⚽', name: 'soccer ball' }, { emoji: 'ðŸ€', name: 'basketball' }, { emoji: 'ðŸˆ', name: 'football' }, { emoji: '⚾', name: 'baseball' },
-      { emoji: 'ðŸ¥Ž', name: 'softball' }, { emoji: 'ðŸŽ¾', name: 'tennis' }, { emoji: 'ðŸ', name: 'volleyball' }, { emoji: 'ðŸ‰', name: 'rugby' },
-      { emoji: 'ðŸ¥', name: 'frisbee' }, { emoji: 'ðŸŽ±', name: '8 ball pool' }, { emoji: 'ðŸ“', name: 'ping pong' }, { emoji: 'ðŸ¸', name: 'badminton' },
-      { emoji: 'ðŸ’', name: 'ice hockey' }, { emoji: 'ðŸ‘', name: 'field hockey' }, { emoji: 'ðŸ¥Š', name: 'boxing glove' }, { emoji: 'ðŸ¥‹', name: 'martial arts' },
-      { emoji: 'ðŸŽ¯', name: 'dart' }, { emoji: '⛳', name: 'golf' }, { emoji: 'ðŸŽ³', name: 'bowling' }, { emoji: 'ðŸŽ®', name: 'video game' },
-      { emoji: 'ðŸŽ²', name: 'game die' }, { emoji: 'ðŸ§©', name: 'puzzle' }, { emoji: 'ðŸŽ¨', name: 'art palette' }, { emoji: 'ðŸŽ¬', name: 'clapper board' }
+      { emoji: '⚽', name: 'soccer ball' }, { emoji: '🏀', name: 'basketball' }, { emoji: '🏈', name: 'football' }, { emoji: '⚾', name: 'baseball' },
+      { emoji: '🥎', name: 'softball' }, { emoji: '🎾', name: 'tennis' }, { emoji: '🏐', name: 'volleyball' }, { emoji: '🏉', name: 'rugby' },
+      { emoji: '🥏', name: 'frisbee' }, { emoji: '🎱', name: '8 ball pool' }, { emoji: '🏓', name: 'ping pong' }, { emoji: '🏸', name: 'badminton' },
+      { emoji: '🏒', name: 'ice hockey' }, { emoji: '🏑', name: 'field hockey' }, { emoji: '🥊', name: 'boxing glove' }, { emoji: '🥋', name: 'martial arts' },
+      { emoji: '🎯', name: 'dart' }, { emoji: '⛳', name: 'golf' }, { emoji: '🎳', name: 'bowling' }, { emoji: '🎮', name: 'video game' },
+      { emoji: '🎲', name: 'game die' }, { emoji: '🧩', name: 'puzzle' }, { emoji: '🎨', name: 'art palette' }, { emoji: '🎬', name: 'clapper board' }
     ]
   },
   {
     id: 'travel',
     name: 'Travel & Places',
-    icon: 'ðŸš—',
+    icon: '🚗',
     emojis: [
-      { emoji: 'ðŸš—', name: 'car' }, { emoji: 'ðŸš•', name: 'taxi' }, { emoji: 'ðŸš™', name: 'suv' }, { emoji: 'ðŸšŒ', name: 'bus' },
-      { emoji: 'ðŸšŽ', name: 'trolleybus' }, { emoji: 'ðŸŽï¸', name: 'race car' }, { emoji: 'ðŸš“', name: 'police car' }, { emoji: 'ðŸš‘', name: 'ambulance' },
-      { emoji: 'ðŸš’', name: 'fire engine' }, { emoji: 'ðŸš', name: 'minibus' }, { emoji: 'ðŸ›»', name: 'pickup truck' }, { emoji: 'ðŸšš', name: 'delivery truck' },
-      { emoji: 'ðŸš›', name: 'semi truck' }, { emoji: 'ðŸšœ', name: 'tractor' }, { emoji: 'ðŸ›µ', name: 'scooter' }, { emoji: 'ðŸï¸', name: 'motorcycle' },
-      { emoji: 'ðŸš²', name: 'bicycle' }, { emoji: 'ðŸ›´', name: 'kick scooter' }, { emoji: 'âœˆï¸', name: 'airplane' }, { emoji: 'ðŸš€', name: 'rocket' },
-      { emoji: 'ðŸ›¸', name: 'ufo' }, { emoji: 'ðŸš', name: 'helicopter' }, { emoji: '⛵', name: 'sailboat' }, { emoji: 'ðŸš¢', name: 'ship' }
+      { emoji: '🚗', name: 'car' }, { emoji: '🚕', name: 'taxi' }, { emoji: '🚙', name: 'suv' }, { emoji: '🚌', name: 'bus' },
+      { emoji: '🚎', name: 'trolleybus' }, { emoji: '🏎️', name: 'race car' }, { emoji: '🚓', name: 'police car' }, { emoji: '🚑', name: 'ambulance' },
+      { emoji: '🚒', name: 'fire engine' }, { emoji: '🚐', name: 'minibus' }, { emoji: '🛻', name: 'pickup truck' }, { emoji: '🚚', name: 'delivery truck' },
+      { emoji: '🚛', name: 'semi truck' }, { emoji: '🚜', name: 'tractor' }, { emoji: '🛵', name: 'scooter' }, { emoji: '🏍️', name: 'motorcycle' },
+      { emoji: '🚲', name: 'bicycle' }, { emoji: '🛴', name: 'kick scooter' }, { emoji: '✈️', name: 'airplane' }, { emoji: '🚀', name: 'rocket' },
+      { emoji: '🛸', name: 'ufo' }, { emoji: '🚁', name: 'helicopter' }, { emoji: '⛵', name: 'sailboat' }, { emoji: '🚢', name: 'ship' }
     ]
   },
   {
@@ -352,26 +352,26 @@ const EMOJI_CATEGORIES = [
     name: 'Objects',
     icon: '💡',
     emojis: [
-      { emoji: '💡', name: 'light bulb' }, { emoji: 'ðŸ”¦', name: 'flashlight' }, { emoji: 'ðŸ•¯ï¸', name: 'candle' }, { emoji: 'ðŸ“±', name: 'mobile phone' },
-      { emoji: 'ðŸ’»', name: 'laptop' }, { emoji: 'ðŸ–¥ï¸', name: 'desktop computer' }, { emoji: 'ðŸ–¨ï¸', name: 'printer' }, { emoji: '❌¨ï¸', name: 'keyboard' },
-      { emoji: 'ðŸ–±ï¸', name: 'computer mouse' }, { emoji: 'ðŸ“·', name: 'camera' }, { emoji: 'ðŸ“¹', name: 'video camera' }, { emoji: 'ðŸ”', name: 'magnifying glass' },
-      { emoji: 'ðŸ”Ž', name: 'magnifying glass right' }, { emoji: 'ðŸ”¬', name: 'microscope' }, { emoji: 'ðŸ”­', name: 'telescope' }, { emoji: 'ðŸ“¡', name: 'satellite antenna' },
-      { emoji: 'ðŸ“º', name: 'tv' }, { emoji: 'ðŸ“»', name: 'radio' }, { emoji: 'â°', name: 'alarm clock' }, { emoji: 'â±ï¸', name: 'stopwatch' },
-      { emoji: 'â³', name: 'hourglass' }, { emoji: 'ðŸ”‘', name: 'key' }, { emoji: 'ðŸ”’', name: 'lock' }, { emoji: 'ðŸ”“', name: 'unlock' }
+      { emoji: '💡', name: 'light bulb' }, { emoji: '🔦', name: 'flashlight' }, { emoji: '🕯️', name: 'candle' }, { emoji: '📱', name: 'mobile phone' },
+      { emoji: '💻', name: 'laptop' }, { emoji: '🖥️', name: 'desktop computer' }, { emoji: '🖨️', name: 'printer' }, { emoji: '⌨️', name: 'keyboard' },
+      { emoji: '🖱️', name: 'computer mouse' }, { emoji: '📷', name: 'camera' }, { emoji: '📹', name: 'video camera' }, { emoji: '🔍', name: 'magnifying glass' },
+      { emoji: '🔎', name: 'magnifying glass right' }, { emoji: '🔬', name: 'microscope' }, { emoji: '🔭', name: 'telescope' }, { emoji: '📡', name: 'satellite antenna' },
+      { emoji: '📺', name: 'tv' }, { emoji: '📻', name: 'radio' }, { emoji: '⏰', name: 'alarm clock' }, { emoji: '⏱️', name: 'stopwatch' },
+      { emoji: '⏳', name: 'hourglass' }, { emoji: '🔑', name: 'key' }, { emoji: '🔒', name: 'lock' }, { emoji: '🔓', name: 'unlock' }
     ]
   },
   {
     id: 'symbols',
     name: 'Symbols & Flags',
-    icon: 'ðŸ³ï¸',
+    icon: '🏳️',
     emojis: [
-      { emoji: 'â¤ï¸', name: 'red heart' }, { emoji: 'ðŸ§¡', name: 'orange heart' }, { emoji: 'ðŸ’›', name: 'yellow heart' }, { emoji: 'ðŸ’š', name: 'green heart' },
-      { emoji: 'ðŸ’™', name: 'blue heart' }, { emoji: 'ðŸ’œ', name: 'purple heart' }, { emoji: 'ðŸ–¤', name: 'black heart' }, { emoji: 'ðŸ¤', name: 'white heart' },
-      { emoji: 'ðŸ’”', name: 'broken heart' }, { emoji: 'â£ï¸', name: 'heart exclamation' }, { emoji: 'ðŸ’•', name: 'two hearts' }, { emoji: 'ðŸ’ž', name: 'revolving hearts' },
-      { emoji: 'ðŸ’“', name: 'beating heart' }, { emoji: 'ðŸ’—', name: 'growing heart' }, { emoji: 'ðŸ’–', name: 'sparkling heart' }, { emoji: 'ðŸ’˜', name: 'heart arrow' },
-      { emoji: '✨', name: 'sparkles' }, { emoji: 'â­', name: 'star' }, { emoji: 'ðŸŒŸ', name: 'glowing star' }, { emoji: 'ðŸ”¥', name: 'fire' },
-      { emoji: 'ðŸ’¯', name: '100' }, { emoji: '✅', name: 'check mark' }, { emoji: 'âŒ', name: 'cross mark' }, { emoji: '⚠️ ï¸', name: 'warning' },
-      { emoji: 'ðŸ³ï¸', name: 'white flag' }, { emoji: 'ðŸš©', name: 'triangular flag' }, { emoji: 'ðŸ', name: 'chequered flag' }, { emoji: 'ðŸŽ‰', name: 'party popper' }
+      { emoji: '❤️', name: 'red heart' }, { emoji: '🧡', name: 'orange heart' }, { emoji: '💛', name: 'yellow heart' }, { emoji: '💚', name: 'green heart' },
+      { emoji: '💙', name: 'blue heart' }, { emoji: '💜', name: 'purple heart' }, { emoji: '🖤', name: 'black heart' }, { emoji: '🤍', name: 'white heart' },
+      { emoji: '💔', name: 'broken heart' }, { emoji: '❣️', name: 'heart exclamation' }, { emoji: '💕', name: 'two hearts' }, { emoji: '💞', name: 'revolving hearts' },
+      { emoji: '💓', name: 'beating heart' }, { emoji: '💗', name: 'growing heart' }, { emoji: '💖', name: 'sparkling heart' }, { emoji: '💘', name: 'heart arrow' },
+      { emoji: '✨', name: 'sparkles' }, { emoji: '⭐', name: 'star' }, { emoji: '🌟', name: 'glowing star' }, { emoji: '🔥', name: 'fire' },
+      { emoji: '💯', name: '100' }, { emoji: '✅', name: 'check mark' }, { emoji: '❌', name: 'cross mark' }, { emoji: '⚠️', name: 'warning' },
+      { emoji: '🏳️', name: 'white flag' }, { emoji: '🚩', name: 'triangular flag' }, { emoji: '🏁', name: 'chequered flag' }, { emoji: '🎉', name: 'party popper' }
     ]
   }
 ];
@@ -1578,6 +1578,12 @@ const Casbox = () => {
 
   const handleChatInputChange = useCallback((e) => {
     const val = e.target.value;
+    if (typeof e.target.selectionStart === 'number') {
+      chatCursorRef.current = {
+        start: e.target.selectionStart,
+        end: typeof e.target.selectionEnd === 'number' ? e.target.selectionEnd : e.target.selectionStart,
+      };
+    }
     setNewChatText(val);
     newChatTextRef.current = val;
 
@@ -1600,25 +1606,62 @@ const Casbox = () => {
 
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const emojiPickerRef = React.useRef(null);
+  const chatCursorRef = React.useRef({ start: null, end: null });
+
+  const syncChatCursorPosition = useCallback(() => {
+    const input = chatInputRef.current;
+    if (!input || typeof input.selectionStart !== 'number') return;
+    chatCursorRef.current = {
+      start: input.selectionStart,
+      end: typeof input.selectionEnd === 'number' ? input.selectionEnd : input.selectionStart,
+    };
+  }, []);
 
   const handleEmojiSelect = (emoji) => {
-    setNewChatText(prev => {
-      const nextText = prev + emoji;
-      newChatTextRef.current = nextText;
-      if (!editingMessageRef.current) {
-        const currentContact = activeDraftContactKeyRef.current;
-        if (currentContact) {
-          if (nextText.trim()) {
-            chatDraftsRef.current[currentContact] = nextText;
-          } else {
-            delete chatDraftsRef.current[currentContact];
-          }
-          saveCasboxDraftsToStorage(user?.email, chatDraftsRef.current);
+    if (!emoji) return;
+    const currentText = typeof newChatTextRef.current === 'string' ? newChatTextRef.current : '';
+    const input = chatInputRef.current;
+    const trackedStart = chatCursorRef.current?.start;
+    const trackedEnd = chatCursorRef.current?.end;
+    const rawStart = typeof trackedStart === 'number'
+      ? trackedStart
+      : (typeof input?.selectionStart === 'number' ? input.selectionStart : currentText.length);
+    const rawEnd = typeof trackedEnd === 'number'
+      ? trackedEnd
+      : (typeof input?.selectionEnd === 'number' ? input.selectionEnd : rawStart);
+
+    const start = Math.max(0, Math.min(rawStart, currentText.length));
+    const end = Math.max(start, Math.min(rawEnd, currentText.length));
+    const nextText = `${currentText.slice(0, start)}${emoji}${currentText.slice(end)}`;
+    const nextCursorPos = start + emoji.length;
+
+    newChatTextRef.current = nextText;
+    chatCursorRef.current = { start: nextCursorPos, end: nextCursorPos };
+    setNewChatText(nextText);
+
+    if (!editingMessageRef.current) {
+      const currentContact = activeDraftContactKeyRef.current;
+      if (currentContact) {
+        if (nextText.trim()) {
+          chatDraftsRef.current[currentContact] = nextText;
+        } else {
+          delete chatDraftsRef.current[currentContact];
+        }
+        saveCasboxDraftsToStorage(user?.email, chatDraftsRef.current);
+      }
+    }
+
+    requestAnimationFrame(() => {
+      const el = chatInputRef.current;
+      if (el) {
+        el.focus({ preventScroll: true });
+        try {
+          el.setSelectionRange(nextCursorPos, nextCursorPos);
+        } catch {
+          // Ignore selection errors on unsupported input states
         }
       }
-      return nextText;
     });
-    chatInputRef.current?.focus();
   };
 
   useEffect(() => {
@@ -3060,6 +3103,8 @@ const Casbox = () => {
     setEditingMessage(msg);
     const text = extractCasboxPlainText(cleanMessageBody(msg.body || ""));
     setNewChatText(text);
+    newChatTextRef.current = text;
+    chatCursorRef.current = { start: text.length, end: text.length };
     setTimeout(() => {
       if (chatInputRef.current) {
         chatInputRef.current.focus();
@@ -3076,6 +3121,7 @@ const Casbox = () => {
     const restoredDraft = (currentContact && chatDraftsRef.current[currentContact]) || "";
     setNewChatText(restoredDraft);
     newChatTextRef.current = restoredDraft;
+    chatCursorRef.current = { start: restoredDraft.length, end: restoredDraft.length };
     chatInputRef.current?.focus();
   }, []);
 
@@ -3170,6 +3216,7 @@ const Casbox = () => {
       const restoredDraft = (currentContact && chatDraftsRef.current[currentContact]) || "";
       setNewChatText(restoredDraft);
       newChatTextRef.current = restoredDraft;
+      chatCursorRef.current = { start: restoredDraft.length, end: restoredDraft.length };
       toast.success("Message edited");
     } catch (err) {
       console.error("Failed to edit message", err);
@@ -3958,6 +4005,7 @@ const Casbox = () => {
         const newContactDraft = (contactKey && chatDraftsRef.current[contactKey]) || "";
         setNewChatText(newContactDraft);
         newChatTextRef.current = newContactDraft;
+        chatCursorRef.current = { start: newContactDraft.length, end: newContactDraft.length };
         activeDraftContactKeyRef.current = contactKey;
 
         // Reset editing/replying states when switching conversations
@@ -3987,6 +4035,7 @@ const Casbox = () => {
       activeDraftContactKeyRef.current = null;
       setNewChatText("");
       newChatTextRef.current = "";
+      chatCursorRef.current = { start: 0, end: 0 };
       setEditingMessage(null);
       setReplyingToMessage(null);
 
@@ -5277,6 +5326,7 @@ const Casbox = () => {
     // Immediately clear input, active contact's draft, and reply preview so user can continue typing next message right away
     setNewChatText("");
     newChatTextRef.current = "";
+    chatCursorRef.current = { start: 0, end: 0 };
     const contactKey = normalizeEmail(otherEmail);
     if (contactKey) {
       delete chatDraftsRef.current[contactKey];
@@ -8224,7 +8274,7 @@ const Casbox = () => {
                                       key={emoji}
                                       type="button"
                                       onClick={() => handleToggleReaction(msgUniqueId, emoji)}
-                                      className={`w-7 h-7 flex items-center justify-center text-lg hover:scale-125 active:scale-95 transition-all cursor-pointer rounded-full ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                                      className={`w-7 h-7 flex items-center justify-center text-lg leading-none casbox-emoji-font hover:scale-125 active:scale-95 transition-all cursor-pointer rounded-full ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
                                         }`}
                                       title={isSelected ? `${emoji} (Click to remove)` : emoji}
                                     >
@@ -8269,7 +8319,7 @@ const Casbox = () => {
                                         key={cat.id}
                                         type="button"
                                         onClick={() => { setActiveEmojiCategory(cat.id); setEmojiSearchTerm(''); }}
-                                        className={`p-1 rounded-lg text-sm hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${activeEmojiCategory === cat.id && !emojiSearchTerm ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 scale-110' : 'text-gray-500 opacity-70 hover:opacity-100'
+                                        className={`p-1 rounded-lg text-sm leading-none casbox-emoji-font hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${activeEmojiCategory === cat.id && !emojiSearchTerm ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 scale-110' : 'text-gray-500 opacity-70 hover:opacity-100'
                                           }`}
                                         title={cat.name}
                                       >
@@ -8284,7 +8334,7 @@ const Casbox = () => {
                                   </div>
 
                                   {/* Emoji Grid */}
-                                  <div className="grid grid-cols-8 gap-1 max-h-48 overflow-y-auto hidden-scrollbar px-0.5">
+                                  <div className="grid grid-cols-8 gap-1 justify-items-center max-h-48 overflow-y-auto overflow-x-hidden hidden-scrollbar px-0.5">
                                     {(() => {
                                       const term = emojiSearchTerm.trim().toLowerCase();
                                       let list = [];
@@ -8316,7 +8366,7 @@ const Casbox = () => {
                                             key={item.emoji + item.name}
                                             type="button"
                                             onClick={() => handleToggleReaction(msgUniqueId, item.emoji)}
-                                            className={`w-8 h-8 flex items-center justify-center text-lg rounded-lg hover:scale-125 transition-all cursor-pointer select-none ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                                            className={`w-full h-8 min-w-0 flex items-center justify-center text-lg leading-none casbox-emoji-font rounded-lg hover:scale-125 transition-all cursor-pointer select-none overflow-hidden p-0 ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
                                               }`}
                                             title={isSelected ? `${item.name} (Click to remove)` : item.name}
                                           >
@@ -8631,7 +8681,7 @@ const Casbox = () => {
                                         }`}
                                       title={`${tooltipText} reacted with ${emoji} (Click to ${hasReacted ? 'remove' : 'add'})`}
                                     >
-                                      <span>{emoji}</span>
+                                      <span className="casbox-emoji-font leading-none">{emoji}</span>
                                       <span className="text-[11px] font-medium leading-none">{reactors.length}</span>
                                     </button>
                                   );
@@ -8830,19 +8880,21 @@ const Casbox = () => {
                   </button>
                   {showEmojiPicker && (
                     <div
-                      className="absolute bottom-14 left-0 z-50 bg-white dark:bg-gray-800 border shadow-2xl rounded-2xl p-3 w-72 max-w-sm"
+                      className="absolute bottom-14 left-0 z-50 bg-white dark:bg-gray-800 border shadow-2xl rounded-2xl p-3 w-72 max-w-[calc(100vw-2rem)] sm:max-w-sm"
                       style={{ borderColor: theme?.border || 'rgba(0,0,0,0.1)' }}
                     >
                       <div className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-2 px-1 select-none">
                         Popular Emojis
                       </div>
-                      <div className="grid grid-cols-8 gap-1 max-h-48 overflow-y-auto hidden-scrollbar">
+                      <div className="grid grid-cols-8 gap-1 justify-items-center max-h-48 overflow-y-auto overflow-x-hidden hidden-scrollbar">
                         {POPULAR_EMOJIS.map((emoji, index) => (
                           <button
                             key={index}
                             type="button"
+                            onMouseDown={(e) => e.preventDefault()}
                             onClick={() => handleEmojiSelect(emoji)}
-                            className="w-7 h-7 flex items-center justify-center text-lg rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer select-none border-0 bg-transparent"
+                            aria-label={`Insert ${emoji}`}
+                            className="w-full h-7 min-w-0 flex items-center justify-center text-lg leading-none casbox-emoji-font rounded-lg hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer select-none border-0 bg-transparent p-0 overflow-hidden"
                           >
                             {emoji}
                           </button>
@@ -8868,6 +8920,9 @@ const Casbox = () => {
                   placeholder={editingMessage ? "Edit message..." : "Type a message..."}
                   value={newChatText}
                   onChange={handleChatInputChange}
+                  onClick={syncChatCursorPosition}
+                  onKeyUp={syncChatCursorPosition}
+                  onSelect={syncChatCursorPosition}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
