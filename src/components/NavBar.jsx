@@ -15,6 +15,18 @@ import logo from "../assets/bnx-remove.png";
 import bitToolLogo from "../assets/BIT-TOOL-2.png";
 import AppLauncher from "./AppLauncher";
 import CustomDateRangeModal from "./CustomDateRangeModal";
+import CasboxFilterDropdown from "./CasboxFilterDropdown";
+import { useCasboxSearch } from "../context/CasboxSearchContext";
+import { parseTimestamp } from "../utils/casboxDateUtils";
+import {
+  DEFAULT_CASBOX_FILTERS,
+  isCasboxMessageSent,
+  matchesCasboxMessage,
+  hasCasboxMessageAttachments,
+  getCasboxCleanSubject,
+  getCasboxCleanBodyText,
+  getCasboxCanonicalMessageKey,
+} from "../utils/casboxSearchUtils";
 import {
   getActiveFolderFromPath,
   getFolderDisplayName,
@@ -53,6 +65,16 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   const { user, logout, logoutAll, switchAccount, getSessions } = useAuth();
   const { theme, currentThemeName, changeTheme, backgroundImage } = useTheme();
   const { openCompose, emails, getFolderEmails, labels, dateFilter, setDateFilter, customDateRange, setCustomDateRange, matchesDateFilter } = useMail();
+  const {
+    casboxSearchQuery,
+    setCasboxSearchQuery,
+    casboxAppliedFilters,
+    hasCasboxActiveFilters,
+    isCasboxFiltering,
+    applyCasboxFilters,
+    clearCasboxFilters,
+    triggerCasboxSearchCommit,
+  } = useCasboxSearch();
   const isPrimary = user?.isPrimary || user?.mailboxes?.find(m => m.email === user.email)?.isPrimary;
 
   const currentTab = location.pathname.startsWith('/colab') || location.pathname.startsWith('/chat') || location.pathname.startsWith('/casbox') ? 'chat'
@@ -70,6 +92,8 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   const dateFilterRef = useRef(null);
 
   const [allCasboxMessages, setAllCasboxMessages] = useState([]);
+  const casboxFetchSeqRef = useRef(0);
+  const [draftCasboxFilters, setDraftCasboxFilters] = useState(DEFAULT_CASBOX_FILTERS);
   const [allChatRooms, setAllChatRooms] = useState([]);
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -79,6 +103,25 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   const mobileSearchInputRef = useRef(null);
   const mobileSearchBtnRef = useRef(null);
   const mobileDateFilterRef = useRef(null);
+
+  const activeFolder = getActiveFolderFromPath(location.pathname);
+  const folderDisplayName = getFolderDisplayName(activeFolder, labels);
+  const isCasboxActive = activeFolder === 'casbox';
+  const isChatScope = activeFolder === 'casbox' || activeFolder === 'chat';
+  const activeSearchValue = isCasboxActive ? casboxSearchQuery : searchQuery;
+  const setActiveSearchValue = isCasboxActive ? setCasboxSearchQuery : setSearchQuery;
+  const isFilterActiveOnCurrentView = isCasboxActive
+    ? hasCasboxActiveFilters
+    : Boolean(dateFilter && dateFilter !== "ALL");
+
+  useEffect(() => {
+    setDraftCasboxFilters(casboxAppliedFilters);
+  }, [casboxAppliedFilters]);
+
+  useEffect(() => {
+    setShowDateFilterDropdown(false);
+    setShowSearchResults(false);
+  }, [isCasboxActive]);
 
   const handleOpenSearch = () => {
     setIsSearchOpen(true);
@@ -104,36 +147,70 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   }, [isSearchOpen]);
 
   useEffect(() => {
-    if (!user?.email || !searchQuery.trim()) return;
+    if (!user?.email) return;
+
+    const shouldFetchCasbox = isCasboxActive && (
+      Boolean(casboxSearchQuery.trim()) ||
+      hasCasboxActiveFilters ||
+      isSearchOpen ||
+      showDateFilterDropdown ||
+      showSearchResults
+    );
+    const shouldFetchChat = activeFolder === 'chat' && Boolean(searchQuery.trim());
+
+    if (!shouldFetchCasbox && !shouldFetchChat) return;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => {
-      casboxAPI.getAllMessages({ signal: controller.signal })
-        .then(res => {
-          if (res.data) setAllCasboxMessages(res.data);
-        })
-        .catch(err => {
-          if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
-            console.error("Search fetch casbox messages error:", err);
-          }
-        });
+    const reqId = ++casboxFetchSeqRef.current;
+    const delayMs = (casboxSearchQuery.trim() || (!isCasboxActive && searchQuery.trim())) ? 200 : 0;
 
-      chatAPI.getUserChats(user.email, { signal: controller.signal })
-        .then(res => {
-          if (res.data) setAllChatRooms(Array.isArray(res.data) ? res.data : (res.data.data || []));
-        })
-        .catch(err => {
-          if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
-            console.error("Search fetch chat rooms error:", err);
-          }
-        });
-    }, 250);
+    const timer = setTimeout(() => {
+      if (shouldFetchCasbox) {
+        casboxAPI.getAllMessages({ signal: controller.signal })
+          .then(res => {
+            if (reqId !== casboxFetchSeqRef.current) return;
+            if (Array.isArray(res.data)) {
+              setAllCasboxMessages(res.data);
+            } else if (Array.isArray(res.data?.data)) {
+              setAllCasboxMessages(res.data.data);
+            }
+          })
+          .catch(err => {
+            if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+              console.error("Search fetch casbox messages error:", err);
+            }
+          });
+      }
+
+      if (shouldFetchChat) {
+        chatAPI.getUserChats(user.email, { signal: controller.signal })
+          .then(res => {
+            if (res.data) setAllChatRooms(Array.isArray(res.data) ? res.data : (res.data.data || []));
+          })
+          .catch(err => {
+            if (err?.name !== 'CanceledError' && err?.code !== 'ERR_CANCELED') {
+              console.error("Search fetch chat rooms error:", err);
+            }
+          });
+      }
+    }, delayMs);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery, user?.email]);
+  }, [
+    user?.email,
+    isCasboxActive,
+    activeFolder,
+    casboxSearchQuery,
+    hasCasboxActiveFilters,
+    casboxAppliedFilters,
+    isSearchOpen,
+    showDateFilterDropdown,
+    showSearchResults,
+    searchQuery,
+  ]);
 
   useEffect(() => {
     const handleClickOutside = (event) => {
@@ -171,11 +248,10 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
     };
   }, []);
 
-  const activeFolder = getActiveFolderFromPath(location.pathname);
-  const folderDisplayName = getFolderDisplayName(activeFolder, labels);
-  const queryVal = searchQuery.trim().toLowerCase();
+  const queryVal = activeSearchValue.trim().toLowerCase();
 
   const candidateEmails = useMemo(() => {
+    if (isCasboxActive) return [];
     const folderList = typeof getFolderEmails === 'function' ? getFolderEmails(activeFolder) : [];
     const map = new Map();
     folderList.forEach(item => {
@@ -187,22 +263,55 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
     });
 
     return Array.from(map.values());
-  }, [getFolderEmails, activeFolder]);
+  }, [getFolderEmails, activeFolder, isCasboxActive]);
 
   const matchingEmails = useMemo(() => {
-    if (!queryVal) return [];
+    if (isCasboxActive || !queryVal) return [];
 
     return candidateEmails
       .filter(e => matchesFolderScope(e, activeFolder, user))
       .filter(e => (typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true))
       .filter(e => matchesEmailQuery(e, queryVal, activeFolder, user));
-  }, [candidateEmails, queryVal, activeFolder, user, matchesDateFilter]);
-
-  const isChatScope = activeFolder === 'casbox' || activeFolder === 'chat';
+  }, [isCasboxActive, candidateEmails, queryVal, activeFolder, user, matchesDateFilter]);
 
   const matchingCasbox = useMemo(() => {
-    // Only search chat messages when the user is explicitly in Casbox or Chat views
-    if (!isChatScope || !queryVal) return [];
+    if (!isChatScope) return [];
+
+    if (isCasboxActive) {
+      if (!isCasboxFiltering) return [];
+      const seen = new Set();
+      const results = [];
+      const nowMs = Date.now();
+      for (const m of allCasboxMessages) {
+        if (!m) continue;
+        const key = getCasboxCanonicalMessageKey(m);
+        if (key && seen.has(key)) continue;
+        if (
+          matchesCasboxMessage(m, {
+            searchQuery: casboxSearchQuery,
+            filters: casboxAppliedFilters,
+            currentUser: user,
+            nowMs,
+          })
+        ) {
+          if (key) seen.add(key);
+          const isSent = isCasboxMessageSent(m, user);
+          const contactEmail = isSent
+            ? (m.receiverEmail || m.receiver || "")
+            : (m.senderEmail || m.sender || "");
+          results.push({ ...m, contactEmail, _isSent: isSent });
+        }
+      }
+      results.sort((a, b) => {
+        const tsA = parseTimestamp(a.timestamp)?.getTime() || 0;
+        const tsB = parseTimestamp(b.timestamp)?.getTime() || 0;
+        return tsB - tsA;
+      });
+      return results;
+    }
+
+    // Colab / Chat route behavior preserved
+    if (!queryVal) return [];
     const seen = new Set();
     const results = [];
     for (const m of allCasboxMessages) {
@@ -221,14 +330,28 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
       if (results.length >= 10) break;
     }
     return results;
-  }, [isChatScope, allCasboxMessages, queryVal, user?.email]);
+  }, [
+    isChatScope,
+    isCasboxActive,
+    isCasboxFiltering,
+    allCasboxMessages,
+    casboxSearchQuery,
+    casboxAppliedFilters,
+    queryVal,
+    user,
+  ]);
 
   const [selectedIndex, setSelectedIndex] = useState(-1);
-  const totalItems = matchingEmails.length + matchingCasbox.length;
+  const dropdownCasboxLimit = isCasboxActive ? 25 : 10;
+  const visibleCasboxSuggestions = useMemo(
+    () => matchingCasbox.slice(0, dropdownCasboxLimit),
+    [matchingCasbox, dropdownCasboxLimit]
+  );
+  const totalItems = matchingEmails.length + visibleCasboxSuggestions.length;
 
   useEffect(() => {
     setSelectedIndex(-1);
-  }, [searchQuery]);
+  }, [activeSearchValue, casboxAppliedFilters, isCasboxActive]);
 
   const handleSelectEmailSuggestion = (email) => {
     if (!email) return;
@@ -254,8 +377,34 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   const handleSelectCasboxSuggestion = (message) => {
     setShowSearchResults(false);
     setIsSearchOpen(false);
-    const contactEmail = message.senderEmail === user?.email ? message.receiverEmail : message.senderEmail;
+    const contactEmail = isCasboxMessageSent(message, user)
+      ? (message.receiverEmail || message.receiver)
+      : (message.senderEmail || message.sender);
     navigate("/casbox", { state: { preselectContact: contactEmail } });
+  };
+
+  const handleApplyCasboxFilters = () => {
+    applyCasboxFilters(draftCasboxFilters, casboxSearchQuery);
+    setShowDateFilterDropdown(false);
+    setShowSearchResults(false);
+  };
+
+  const handleClearCasboxFilters = () => {
+    setDraftCasboxFilters(DEFAULT_CASBOX_FILTERS);
+    clearCasboxFilters(false);
+    setShowSearchResults(false);
+  };
+
+  const handleToggleFilterDropdown = (e) => {
+    e.stopPropagation();
+    setShowDateFilterDropdown((prev) => {
+      const next = !prev;
+      if (next && isCasboxActive) {
+        setDraftCasboxFilters(casboxAppliedFilters);
+        setShowSearchResults(false);
+      }
+      return next;
+    });
   };
 
   const handleKeyDown = (e) => {
@@ -264,11 +413,23 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
       return;
     }
 
-    if (!showSearchResults && searchQuery.trim().length > 0) {
+    if (!showSearchResults && activeSearchValue.trim().length > 0) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         setShowSearchResults(true);
         return;
       }
+    }
+
+    if (e.key === "Enter" && isCasboxActive && selectedIndex < 0) {
+      e.preventDefault();
+      if (showDateFilterDropdown) {
+        applyCasboxFilters(draftCasboxFilters, casboxSearchQuery);
+      } else {
+        triggerCasboxSearchCommit();
+      }
+      setShowSearchResults(false);
+      setShowDateFilterDropdown(false);
+      return;
     }
 
     if (totalItems === 0) return;
@@ -284,8 +445,8 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
       if (selectedIndex >= 0 && selectedIndex < matchingEmails.length) {
         handleSelectEmailSuggestion(matchingEmails[selectedIndex]);
       } else if (selectedIndex >= matchingEmails.length && selectedIndex < totalItems) {
-        handleSelectCasboxSuggestion(matchingCasbox[selectedIndex - matchingEmails.length]);
-      } else if (matchingEmails.length > 0) {
+        handleSelectCasboxSuggestion(visibleCasboxSuggestions[selectedIndex - matchingEmails.length]);
+      } else if (!isCasboxActive && matchingEmails.length > 0) {
         handleSelectEmailSuggestion(matchingEmails[0]);
       }
     }
@@ -346,17 +507,32 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
 
   const handleSearch = (e) => {
     e.preventDefault();
+    if (isCasboxActive) {
+      if (selectedIndex >= 0 && selectedIndex < visibleCasboxSuggestions.length) {
+        handleSelectCasboxSuggestion(visibleCasboxSuggestions[selectedIndex]);
+        return;
+      }
+      if (showDateFilterDropdown) {
+        applyCasboxFilters(draftCasboxFilters, casboxSearchQuery);
+      } else {
+        triggerCasboxSearchCommit();
+      }
+      setShowSearchResults(false);
+      setShowDateFilterDropdown(false);
+      return;
+    }
+
     if (selectedIndex >= 0 && selectedIndex < matchingEmails.length) {
       handleSelectEmailSuggestion(matchingEmails[selectedIndex]);
     } else if (selectedIndex >= matchingEmails.length && selectedIndex < totalItems) {
-      handleSelectCasboxSuggestion(matchingCasbox[selectedIndex - matchingEmails.length]);
+      handleSelectCasboxSuggestion(visibleCasboxSuggestions[selectedIndex - matchingEmails.length]);
     } else if (matchingEmails.length > 0) {
       handleSelectEmailSuggestion(matchingEmails[0]);
     }
   };
 
   const renderSearchResults = (onClose) => {
-    const hasEmails = matchingEmails.length > 0;
+    const hasEmails = !isCasboxActive && matchingEmails.length > 0;
     const hasCasbox = matchingCasbox.length > 0;
 
     if (!hasEmails && !hasCasbox) {
@@ -366,16 +542,23 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
             <Search size={18} />
           </div>
           <p className="text-[10px] font-semibold text-gray-800 dark:text-gray-200">
-            No matching emails found
+            {isCasboxActive ? "No matching Casbox messages found" : "No matching emails found"}
           </p>
           <p className="text-[9px] text-gray-400 dark:text-gray-500 mt-1">
-            No results in <span className="font-semibold text-gray-600 dark:text-gray-300">{folderDisplayName}</span> for &ldquo;{searchQuery}&rdquo;
+            {activeSearchValue.trim() ? (
+              <>
+                No results in <span className="font-semibold text-gray-600 dark:text-gray-300">{folderDisplayName}</span> for &ldquo;{activeSearchValue}&rdquo;
+              </>
+            ) : (
+              <>No results in <span className="font-semibold text-gray-600 dark:text-gray-300">{folderDisplayName}</span> for the selected filters</>
+            )}
           </p>
         </div>
       );
     }
 
     let globalItemIdx = 0;
+    const headerResultCount = isCasboxActive ? matchingCasbox.length : matchingEmails.length;
 
     return (
       <div className="flex flex-col gap-2.5 py-1 animate-fade-in">
@@ -383,7 +566,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
         <div className="flex items-center justify-between px-2 pt-0.5 pb-1 border-b border-gray-100 dark:border-gray-800 text-[9.5px] text-gray-400 dark:text-gray-500">
           <span>Search scope: <strong className="text-blue-600 dark:text-blue-400 uppercase font-bold tracking-wide">{folderDisplayName}</strong></span>
           <span className="text-[9px] bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded-full font-semibold">
-            {matchingEmails.length} {matchingEmails.length === 1 ? 'result' : 'results'}
+            {headerResultCount} {headerResultCount === 1 ? 'result' : 'results'}
           </span>
         </div>
 
@@ -463,21 +646,26 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
 
         {/* Matching Casbox Messages */}
         {hasCasbox && (
-          <div className="mt-1 pt-2 border-t border-gray-100 dark:border-gray-800">
+          <div className={hasEmails ? "mt-1 pt-2 border-t border-gray-100 dark:border-gray-800" : ""}>
             <div className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1.5 px-2 select-none flex items-center justify-between">
               <span>{t('navbar.casbox_chat', 'Casbox Chat')}</span>
               <span className="text-[8.5px] font-semibold text-gray-400">{matchingCasbox.length}</span>
             </div>
             <div className="flex flex-col gap-1">
-              {matchingCasbox.map((m) => {
+              {visibleCasboxSuggestions.map((m) => {
                 const currentIdx = globalItemIdx++;
                 const isSelected = selectedIndex === currentIdx;
                 const contactEmail = m.contactEmail;
-                const contactName = contactEmail?.split('@')[0] || "Contact";
+                const contactName = (m.customName && m.customName.trim()) || (m.contactDisplayName && m.contactDisplayName.trim()) || contactEmail?.split('@')[0] || "Contact";
+                const subjectText = getCasboxCleanSubject(m);
+                const snippetText = getCasboxCleanBodyText(m);
+                const dateDisplay = formatSuggestionDate(m.timestamp);
+                const isSentMsg = m._isSent ?? isCasboxMessageSent(m, user);
+                const hasAtt = hasCasboxMessageAttachments(m);
 
                 return (
                   <div
-                    key={m.id || currentIdx}
+                    key={getCasboxCanonicalMessageKey(m) || currentIdx}
                     onClick={() => handleSelectCasboxSuggestion(m)}
                     className={`flex flex-col p-2.5 rounded-xl cursor-pointer text-left transition-all border ${isSelected
                         ? "bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800 shadow-sm"
@@ -485,15 +673,37 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                       }`}
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0 mb-0.5">
-                      <span className="text-[10px] font-semibold text-gray-900 dark:text-gray-100 truncate">
-                        {contactName}
-                      </span>
-                      <span className="text-[8.5px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-purple-100/60 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 shrink-0">
-                        Chat
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                        <span className="text-[10px] font-semibold text-gray-900 dark:text-gray-100 truncate">
+                          {contactName}
+                        </span>
+                        {isCasboxActive && (
+                          <span className={`text-[8.5px] font-semibold px-1.5 py-0.2 rounded-full shrink-0 ${isSentMsg
+                              ? "bg-green-50 dark:bg-green-950/40 text-green-600 dark:text-green-400"
+                              : "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400"
+                            }`}>
+                            {isSentMsg ? "Sent" : "Received"}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {dateDisplay && (
+                          <span className="text-[9px] text-gray-400 dark:text-gray-500 whitespace-nowrap">
+                            {dateDisplay}
+                          </span>
+                        )}
+                        <span className="text-[8.5px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-purple-100/60 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 shrink-0">
+                          {isCasboxActive ? "Casbox" : "Chat"}
+                        </span>
+                      </div>
                     </div>
+                    {subjectText && (
+                      <div className="text-[9.5px] font-semibold text-gray-700 dark:text-gray-300 truncate">
+                        {subjectText}
+                      </div>
+                    )}
                     <span className="text-[9px] text-gray-500 dark:text-gray-400 truncate italic">
-                      &ldquo;{m.body}&rdquo;
+                      {snippetText ? `“${snippetText}”` : hasAtt ? "Attachment" : ""}
                     </span>
                   </div>
                 );
@@ -501,6 +711,60 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
             </div>
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderActiveFilterDropdown = (mobile = false) => {
+    if (!showDateFilterDropdown) return null;
+    if (isCasboxActive) {
+      return (
+        <CasboxFilterDropdown
+          draftFilters={draftCasboxFilters}
+          setDraftFilters={setDraftCasboxFilters}
+          onApply={handleApplyCasboxFilters}
+          onClear={handleClearCasboxFilters}
+          onClose={() => setShowDateFilterDropdown(false)}
+          mobile={mobile}
+        />
+      );
+    }
+    return (
+      <div
+        className="absolute right-0 top-full mt-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-1.5 z-50 text-[10px] text-gray-700 dark:text-gray-200 animate-fade-in"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="px-3 py-1 text-[9px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
+          {t('navbar.filter_by_date', 'Filter by Date')}
+        </div>
+        {[
+          { label: t('navbar.filter_all_time', 'All time'), value: "ALL" },
+          { label: t('navbar.filter_today', 'Today'), value: "TODAY" },
+          { label: t('navbar.filter_yesterday', 'Yesterday'), value: "YESTERDAY" },
+          { label: t('navbar.filter_last_7_days', 'Last 7 days'), value: "LAST_7_DAYS" },
+          { label: t('navbar.filter_last_30_days', 'Last 30 days'), value: "LAST_30_DAYS" },
+          { label: t('navbar.filter_custom_range', 'Custom range...'), value: "CUSTOM" },
+        ].map((item) => (
+          <button
+            key={item.value}
+            type="button"
+            onClick={() => {
+              if (item.value === "CUSTOM") {
+                setShowCustomCalendar(true);
+              } else {
+                setDateFilter(item.value);
+                setShowDateFilterDropdown(false);
+              }
+            }}
+            className={`w-full text-left px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center justify-between cursor-pointer ${dateFilter === item.value
+                ? "text-blue-600 dark:text-blue-400 font-medium bg-blue-50/50 dark:bg-blue-900/20"
+                : ""
+              }`}
+          >
+            <span>{item.label}</span>
+            {dateFilter === item.value && <Check size={13} className="text-blue-600 dark:text-blue-400" />}
+          </button>
+        ))}
       </div>
     );
   };
@@ -624,25 +888,29 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                     ref={searchInputRef}
                     id="mail-search-input"
                     type="text"
-                    value={searchQuery}
-                    onFocus={() => setShowSearchResults(true)}
+                    value={activeSearchValue}
+                    onFocus={() => {
+                      if (!isCasboxActive || casboxSearchQuery.trim().length > 0 || hasCasboxActiveFilters) {
+                        setShowSearchResults(true);
+                      }
+                    }}
                     onChange={(e) => {
-                      setSearchQuery(e.target.value);
+                      setActiveSearchValue(e.target.value);
                       setShowSearchResults(true);
                     }}
                     onKeyDown={handleKeyDown}
-                    placeholder={`${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
+                    placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
                     className="w-full h-8 sm:h-9 pl-8 sm:pl-9 pr-16 sm:pr-20 rounded-full text-[11px] sm:text-xs placeholder:text-white/60 focus:placeholder:text-white/60 bg-white/15 hover:bg-white/20 focus:bg-white/20 text-white focus:shadow-sm border border-white/25 focus:border-white/40 outline-none transition-all duration-200 truncate"
                   />
 
                   {/* Actions inside search bar: Clear, Advanced Filter, Close */}
                   <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 sm:gap-1">
-                    {searchQuery && (
+                    {activeSearchValue && (
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setSearchQuery("");
+                          setActiveSearchValue("");
                           setShowSearchResults(false);
                           searchInputRef.current?.focus();
                         }}
@@ -654,67 +922,27 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                       </button>
                     )}
 
-                    {/* Date Filter */}
+                    {/* Date / Casbox Filter */}
                     <div className="relative" ref={dateFilterRef}>
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowDateFilterDropdown((prev) => !prev);
-                        }}
-                        className={`p-1 rounded-full flex items-center justify-center transition-all cursor-pointer relative ${showDateFilterDropdown || (dateFilter && dateFilter !== "ALL")
+                        onClick={handleToggleFilterDropdown}
+                        className={`p-1 rounded-full flex items-center justify-center transition-all cursor-pointer relative ${showDateFilterDropdown || isFilterActiveOnCurrentView
                             ? "bg-white/25 text-white shadow-xs"
                             : "text-white/75 hover:text-white hover:bg-white/10"
                           }`}
-                        title={t('navbar.filter_by_date', 'Filter options')}
+                        title={isCasboxActive ? "Casbox filter options" : t('navbar.filter_by_date', 'Filter options')}
                         aria-label="Filter options"
                         aria-expanded={showDateFilterDropdown}
                       >
                         <SlidersHorizontal size={14} className="text-white" />
-                        {dateFilter && dateFilter !== "ALL" && (
+                        {isFilterActiveOnCurrentView && (
                           <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full ring-1 ring-[#195bac]" />
                         )}
                       </button>
 
                       {/* Filter Dropdown */}
-                      {showDateFilterDropdown && (
-                        <div
-                          className="absolute right-0 top-full mt-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-1.5 z-50 text-[10px] text-gray-700 dark:text-gray-200 animate-fade-in"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="px-3 py-1 text-[9px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-                            {t('navbar.filter_by_date', 'Filter by Date')}
-                          </div>
-                          {[
-                            { label: t('navbar.filter_all_time', 'All time'), value: "ALL" },
-                            { label: t('navbar.filter_today', 'Today'), value: "TODAY" },
-                            { label: t('navbar.filter_yesterday', 'Yesterday'), value: "YESTERDAY" },
-                            { label: t('navbar.filter_last_7_days', 'Last 7 days'), value: "LAST_7_DAYS" },
-                            { label: t('navbar.filter_last_30_days', 'Last 30 days'), value: "LAST_30_DAYS" },
-                            { label: t('navbar.filter_custom_range', 'Custom range...'), value: "CUSTOM" },
-                          ].map((item) => (
-                            <button
-                              key={item.value}
-                              type="button"
-                              onClick={() => {
-                                if (item.value === "CUSTOM") {
-                                  setShowCustomCalendar(true);
-                                } else {
-                                  setDateFilter(item.value);
-                                  setShowDateFilterDropdown(false);
-                                }
-                              }}
-                              className={`w-full text-left px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center justify-between cursor-pointer ${dateFilter === item.value
-                                  ? "text-blue-600 dark:text-blue-400 font-medium bg-blue-50/50 dark:bg-blue-900/20"
-                                  : ""
-                                }`}
-                            >
-                              <span>{item.label}</span>
-                              {dateFilter === item.value && <Check size={13} className="text-blue-600 dark:text-blue-400" />}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      {renderActiveFilterDropdown(false)}
                     </div>
 
                     {/* Close Search Button */}
@@ -733,7 +961,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                   </div>
 
                   {/* Suggestions Dropdown */}
-                  {showSearchResults && searchQuery.trim().length > 0 && (
+                  {showSearchResults && (isCasboxActive ? (casboxSearchQuery.trim().length > 0 || hasCasboxActiveFilters) : searchQuery.trim().length > 0) && (
                     <div
                       className="absolute right-0 top-full mt-2 bg-white dark:bg-gray-900 border shadow-2xl rounded-2xl p-2.5 sm:p-3 max-h-[500px] sm:max-h-[540px] overflow-y-auto z-[9999] w-[340px] sm:w-[460px] md:w-[520px] max-w-[95vw] animate-fade-in"
                       style={{ borderColor: theme.border || '#e2e8f0' }}
@@ -998,25 +1226,29 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                 ref={mobileSearchInputRef}
                 id="mobile-mail-search-input"
                 type="text"
-                value={searchQuery}
-                onFocus={() => setShowSearchResults(true)}
+                value={activeSearchValue}
+                onFocus={() => {
+                  if (!isCasboxActive || casboxSearchQuery.trim().length > 0 || hasCasboxActiveFilters) {
+                    setShowSearchResults(true);
+                  }
+                }}
                 onChange={(e) => {
-                  setSearchQuery(e.target.value);
+                  setActiveSearchValue(e.target.value);
                   setShowSearchResults(true);
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder={`${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
+                placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
                 className="w-full h-8.5 pl-8.5 pr-20 rounded-full text-xs placeholder:text-white/60 focus:placeholder:text-white/60 bg-white/15 hover:bg-white/20 focus:bg-white/20 text-white focus:shadow-sm border border-white/25 focus:border-white/40 outline-none transition-all duration-200"
               />
 
               {/* Actions inside mobile search bar: Clear, Date Filter, Close */}
               <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 sm:gap-1">
-                {searchQuery && (
+                {activeSearchValue && (
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      setSearchQuery("");
+                      setActiveSearchValue("");
                       setShowSearchResults(false);
                       mobileSearchInputRef.current?.focus();
                     }}
@@ -1028,67 +1260,27 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                   </button>
                 )}
 
-                {/* Mobile Date Filter */}
+                {/* Mobile Date / Casbox Filter */}
                 <div className="relative" ref={mobileDateFilterRef}>
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setShowDateFilterDropdown((prev) => !prev);
-                    }}
-                    className={`p-1 rounded-full flex items-center justify-center transition-all cursor-pointer relative ${showDateFilterDropdown || (dateFilter && dateFilter !== "ALL")
+                    onClick={handleToggleFilterDropdown}
+                    className={`p-1 rounded-full flex items-center justify-center transition-all cursor-pointer relative ${showDateFilterDropdown || isFilterActiveOnCurrentView
                         ? "bg-white/25 text-white shadow-xs"
                         : "text-white/75 hover:text-white hover:bg-white/10"
                       }`}
-                    title={t('navbar.filter_by_date', 'Filter options')}
+                    title={isCasboxActive ? "Casbox filter options" : t('navbar.filter_by_date', 'Filter options')}
                     aria-label="Filter options"
                     aria-expanded={showDateFilterDropdown}
                   >
                     <SlidersHorizontal size={14} className="text-white" />
-                    {dateFilter && dateFilter !== "ALL" && (
+                    {isFilterActiveOnCurrentView && (
                       <span className="absolute -top-0.5 -right-0.5 w-2 h-2 bg-red-500 rounded-full ring-1 ring-[#195bac]" />
                     )}
                   </button>
 
                   {/* Filter Dropdown */}
-                  {showDateFilterDropdown && (
-                    <div
-                      className="absolute right-0 top-full mt-2 w-48 bg-white dark:bg-gray-800 rounded-xl shadow-xl border border-gray-100 dark:border-gray-700 py-1.5 z-50 text-[10px] text-gray-700 dark:text-gray-200 animate-fade-in"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="px-3 py-1 text-[9px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-                        {t('navbar.filter_by_date', 'Filter by Date')}
-                      </div>
-                      {[
-                        { label: t('navbar.filter_all_time', 'All time'), value: "ALL" },
-                        { label: t('navbar.filter_today', 'Today'), value: "TODAY" },
-                        { label: t('navbar.filter_yesterday', 'Yesterday'), value: "YESTERDAY" },
-                        { label: t('navbar.filter_last_7_days', 'Last 7 days'), value: "LAST_7_DAYS" },
-                        { label: t('navbar.filter_last_30_days', 'Last 30 days'), value: "LAST_30_DAYS" },
-                        { label: t('navbar.filter_custom_range', 'Custom range...'), value: "CUSTOM" },
-                      ].map((item) => (
-                        <button
-                          key={item.value}
-                          type="button"
-                          onClick={() => {
-                            if (item.value === "CUSTOM") {
-                              setShowCustomCalendar(true);
-                            } else {
-                              setDateFilter(item.value);
-                              setShowDateFilterDropdown(false);
-                            }
-                          }}
-                          className={`w-full text-left px-3 py-1.5 hover:bg-gray-50 dark:hover:bg-gray-700/50 flex items-center justify-between cursor-pointer ${dateFilter === item.value
-                              ? "text-blue-600 dark:text-blue-400 font-medium bg-blue-50/50 dark:bg-blue-900/20"
-                              : ""
-                            }`}
-                        >
-                          <span>{item.label}</span>
-                          {dateFilter === item.value && <Check size={13} className="text-blue-600 dark:text-blue-400" />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
+                  {renderActiveFilterDropdown(true)}
                 </div>
 
                 {/* Close Search Button */}
@@ -1107,7 +1299,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
               </div>
 
               {/* Suggestions Dropdown for Mobile */}
-              {showSearchResults && searchQuery.trim().length > 0 && (
+              {showSearchResults && (isCasboxActive ? (casboxSearchQuery.trim().length > 0 || hasCasboxActiveFilters) : searchQuery.trim().length > 0) && (
                 <div
                   className="absolute left-0 right-0 top-full mt-2 bg-white dark:bg-gray-900 border shadow-2xl rounded-2xl p-2.5 max-h-[60vh] overflow-y-auto z-[9999] w-full animate-fade-in"
                   style={{ borderColor: theme.border || '#e2e8f0' }}

@@ -9,6 +9,7 @@ import { SocketProvider } from "./context/SocketContext";
 import { SignupProvider } from "./context/SignupContext";
 import { LanguageProvider } from "./context/LanguageContext";
 import { NotificationPreferenceProvider } from "./context/NotificationPreferenceContext";
+import { CasboxSearchProvider } from "./context/CasboxSearchContext";
 
 /* Layout */
 import NavBar from "./components/NavBar";
@@ -468,7 +469,9 @@ const App = () => (
                       path="/*"
                       element={
                         <ProtectedRoute>
-                          <AppContent />
+                          <CasboxSearchProvider>
+                            <AppContent />
+                          </CasboxSearchProvider>
                         </ProtectedRoute>
                       }
                     />
