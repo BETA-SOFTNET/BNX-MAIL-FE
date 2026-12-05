@@ -1856,3 +1856,48 @@
     flex-wrap: wrap;
   }
 }
+
+/* ==========================================================================
+   Top Navbar Search Bar: Preserve blue-tinted translucent appearance across
+   default, hover, focus, focus-visible, active, and browser autofill states
+   ========================================================================== */
+.navbar-search-input,
+.navbar-search-input:hover,
+.navbar-search-input:focus,
+.navbar-search-input:focus-visible,
+.navbar-search-input:active {
+  background-color: rgba(255, 255, 255, 0.18) !important;
+  background-image: none !important;
+  color: #ffffff !important;
+  caret-color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.navbar-search-input:focus,
+.navbar-search-input:focus-visible {
+  border-color: rgba(255, 255, 255, 0.55) !important;
+}
+
+.navbar-search-input:focus-visible {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.45) !important;
+}
+
+.navbar-search-input::placeholder,
+.navbar-search-input:focus::placeholder {
+  color: rgba(255, 255, 255, 0.7) !important;
+  opacity: 1 !important;
+}
+
+.navbar-search-input:-webkit-autofill,
+.navbar-search-input:-webkit-autofill:hover,
+.navbar-search-input:-webkit-autofill:focus,
+.navbar-search-input:-webkit-autofill:active {
+  -webkit-text-fill-color: #ffffff !important;
+  caret-color: #ffffff !important;
+  -webkit-box-shadow: 0 0 0 1000px rgba(63, 118, 186, 0.96) inset !important;
+  box-shadow: 0 0 0 1000px rgba(63, 118, 186, 0.96) inset !important;
+  transition: background-color 9999s ease-in-out 0s;
+}

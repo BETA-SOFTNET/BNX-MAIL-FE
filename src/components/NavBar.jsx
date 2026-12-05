@@ -871,15 +871,16 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                 <Search size={18} className="text-white" />
               </button>
             ) : (
-              <form onSubmit={handleSearch} className="relative w-full flex items-center animate-fade-in">
-                <div className="relative w-full flex items-center">
+              <form onSubmit={handleSearch} className="relative w-full flex items-center bg-transparent animate-fade-in">
+                <div className="relative w-full flex items-center bg-transparent">
                   <Search
-                    className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-white/70 pointer-events-none"
+                    className="absolute left-2.5 sm:left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-white/80 pointer-events-none"
                   />
                   <input
                     ref={searchInputRef}
                     id="mail-search-input"
                     type="text"
+                    autoComplete="off"
                     value={activeSearchValue}
                     onFocus={() => {
                       if (!isCasboxActive || casboxSearchQuery.trim().length > 0 || casboxDateFilter !== "ALL") {
@@ -892,7 +893,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                     }}
                     onKeyDown={handleKeyDown}
                     placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
-                    className="w-full h-8 sm:h-9 pl-8 sm:pl-9 pr-16 sm:pr-20 rounded-full text-[11px] sm:text-xs placeholder:text-white/60 focus:placeholder:text-white/60 bg-white/15 hover:bg-white/20 focus:bg-white/20 text-white focus:shadow-sm border border-white/25 focus:border-white/40 outline-none transition-all duration-200 truncate"
+                    className="navbar-search-input w-full h-8 sm:h-9 pl-8 sm:pl-9 pr-16 sm:pr-20 rounded-full text-[11px] sm:text-xs placeholder:text-white/70 focus:placeholder:text-white/70 bg-white/[0.18] text-white border border-white/30 focus-visible:ring-2 focus-visible:ring-white/45 outline-none transition-colors duration-200 truncate"
                   />
 
                   {/* Actions inside search bar: Clear, Advanced Filter, Close */}
@@ -1212,15 +1213,16 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
           ref={mobileSearchContainerRef}
           className="w-full px-2.5 sm:px-3 pb-2.5 pt-1 border-t border-white/10 md:hidden animate-fade-in box-border"
         >
-          <form onSubmit={handleSearch} className="relative w-full flex items-center">
-            <div className="relative w-full flex items-center">
+          <form onSubmit={handleSearch} className="relative w-full flex items-center bg-transparent">
+            <div className="relative w-full flex items-center bg-transparent">
               <Search
-                className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-white/70 pointer-events-none"
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-white/80 pointer-events-none"
               />
               <input
                 ref={mobileSearchInputRef}
                 id="mobile-mail-search-input"
                 type="text"
+                autoComplete="off"
                 value={activeSearchValue}
                 onFocus={() => {
                   if (!isCasboxActive || casboxSearchQuery.trim().length > 0 || casboxDateFilter !== "ALL") {
@@ -1233,7 +1235,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                 }}
                 onKeyDown={handleKeyDown}
                 placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
-                className="w-full h-8.5 pl-8.5 pr-20 rounded-full text-xs placeholder:text-white/60 focus:placeholder:text-white/60 bg-white/15 hover:bg-white/20 focus:bg-white/20 text-white focus:shadow-sm border border-white/25 focus:border-white/40 outline-none transition-all duration-200"
+                className="navbar-search-input w-full h-[34px] pl-[34px] pr-20 rounded-full text-xs placeholder:text-white/70 focus:placeholder:text-white/70 bg-white/[0.18] text-white border border-white/30 focus-visible:ring-2 focus-visible:ring-white/45 outline-none transition-colors duration-200"
               />
 
               {/* Actions inside mobile search bar: Clear, Date Filter, Close */}
