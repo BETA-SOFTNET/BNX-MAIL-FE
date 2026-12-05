@@ -3861,9 +3861,9 @@ const Settings = () => {
 
                       <div className="flex flex-col gap-2.5 flex-1">
                         {[
-                          { action: "Compose a new email", desc: "Open message composer", keys: ["Ctrl + C"] },
-                          { action: "Reply to an email", desc: "Reply to active message", keys: ["Ctrl + R"] },
-                          { action: "Forward an email", desc: "Forward active message", keys: ["Ctrl + F"] },
+                          { action: "Compose a new email", desc: "Open message composer", keys: ["Alt + Shift + C"] },
+                          { action: "Reply to an email", desc: "Reply to active message", keys: ["Alt + Shift + R"] },
+                          { action: "Forward an email", desc: "Forward active message", keys: ["Alt + Shift + F"] },
                           { action: "Search emails", desc: "Focus search input field", keys: ["Ctrl + /"] },
                           { action: "Archive selected email", desc: "Move active message to archive", keys: ["Ctrl + E"] },
                           { action: "Delete selected email", desc: "Move message to trash", keys: ["Ctrl + Delete"] },
@@ -3923,8 +3923,7 @@ const Settings = () => {
 
                       <div className="flex flex-col gap-2.5 flex-1">
                         {[
-                          { action: "Close the current popup", desc: "Dismiss compose or modal", keys: ["Esc"] },
-                          { action: "Return to the previous view", desc: "Go back to message list", keys: ["Esc"] },
+                          { action: "Close the current popup", desc: "Dismiss compose, modal, or active email", keys: ["Esc"] },
                           { action: "Open Keyboard Shortcuts help", desc: "Show this help panel", keys: ["?"] },
                         ]
                           .filter(item => !shortcutFilter || item.action.toLowerCase().includes(shortcutFilter.toLowerCase()) || item.desc.toLowerCase().includes(shortcutFilter.toLowerCase()) || item.keys.join(" ").toLowerCase().includes(shortcutFilter.toLowerCase()))

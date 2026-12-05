@@ -13,23 +13,39 @@ import { useMail } from "../context/MailContext";
  *   Ctrl + G, then T, then R -> Navigate to Trash (/trash)
  *
  * 2. Email Actions:
- *   Ctrl + C -> Open Compose window
- *   Ctrl + R -> Reply to currently selected/open email
- *   Ctrl + F -> Forward currently selected/open email
+ *   Alt + Shift + C -> Open Compose window (single window protected)
+ *   Alt + Shift + R -> Reply to currently selected/open email
+ *   Alt + Shift + F -> Forward currently selected/open email
  *   Ctrl + / -> Focus main search input
  *   Ctrl + E -> Archive selected/open email
  *   Ctrl + Delete -> Move selected email to Trash
  *
  * 3. General:
- *   Esc -> Close popup / compose / return to previous view
+ *   Esc -> Close active popup / modal / compose window (never navigates away from page)
  *   ? -> Open Keyboard Shortcuts help panel in Settings
  */
 export function useKeyboardShortcuts() {
   const navigate = useNavigate();
   const location = useLocation();
   const { openCompose, closeCompose, isComposeOpen } = useMail();
+
   const chordRef = useRef(null);
   const chordTimerRef = useRef(null);
+
+  // Refs prevent re-registering global window listeners on route or state changes
+  const navigateRef = useRef(navigate);
+  const locationRef = useRef(location);
+  const openComposeRef = useRef(openCompose);
+  const closeComposeRef = useRef(closeCompose);
+  const isComposeOpenRef = useRef(isComposeOpen);
+
+  useEffect(() => {
+    navigateRef.current = navigate;
+    locationRef.current = location;
+    openComposeRef.current = openCompose;
+    closeComposeRef.current = closeCompose;
+    isComposeOpenRef.current = isComposeOpen;
+  }, [navigate, location, openCompose, closeCompose, isComposeOpen]);
 
   useEffect(() => {
     const isEditingText = (event) => {
@@ -62,6 +78,7 @@ export function useKeyboardShortcuts() {
       const isEditing = isEditingText(event);
       const rawKey = event.key;
       const lowerKey = rawKey?.toLowerCase();
+      const code = event.code;
 
       // Never intercept browser DevTools (Ctrl + Shift + I) or hard refresh (Ctrl + Shift + R)
       if (isCtrlOrMeta && event.shiftKey) {
@@ -73,16 +90,19 @@ export function useKeyboardShortcuts() {
       }
 
       // 1. GENERAL SHORTCUT: ESCAPE
+      // Closes only active chord, Compose window, or active popup/email view — never triggers browser/page navigation
       if (rawKey === "Escape") {
+        if (event.defaultPrevented) return;
+
         if (chordRef.current) {
           chordRef.current = null;
           clearTimeout(chordTimerRef.current);
           return;
         }
 
-        if (isComposeOpen) {
+        if (isComposeOpenRef.current) {
           event.preventDefault();
-          closeCompose();
+          closeComposeRef.current?.();
           return;
         }
 
@@ -91,18 +111,63 @@ export function useKeyboardShortcuts() {
           return;
         }
 
-        if (location.pathname === "/settings") {
-          event.preventDefault();
-          navigate("/inbox");
-          return;
-        }
-
-        // Return / back action (closes open email, clears selection, etc.)
+        // Only close an open email detail or bulk selection within the current view; never navigate away
         dispatchShortcutAction("back");
         return;
       }
 
-      // If user is editing text in any input, textarea, search box, or message composer, do not intercept
+      // 2. SEARCH FOCUS: Ctrl + / (works even when outside search, or when not in Compose/input)
+      if (isCtrlOrMeta && !event.shiftKey && !event.altKey && (rawKey === "/" || code === "Slash")) {
+        if (event.repeat) return;
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent("bnx-focus-search"));
+        const searchInput =
+          document.getElementById("mail-search-input") ||
+          document.getElementById("mobile-mail-search-input") ||
+          document.querySelector('input[type="search"]');
+        if (searchInput) {
+          searchInput.focus();
+          searchInput.select?.();
+        }
+        return;
+      }
+
+      // 3. ALT + SHIFT + C / R / F (non-browser-reserved shortcuts)
+      if (event.altKey && event.shiftKey && !isCtrlOrMeta) {
+        // COMPOSE NEW EMAIL: Alt + Shift + C
+        if (lowerKey === "c" || code === "KeyC") {
+          event.preventDefault();
+          if (event.repeat) return;
+          // Prevent opening duplicate Compose windows or resetting existing draft
+          if (isComposeOpenRef.current) {
+            return;
+          }
+          openComposeRef.current?.({ mode: "mail" });
+          return;
+        }
+
+        // REPLY TO EMAIL: Alt + Shift + R
+        if (lowerKey === "r" || code === "KeyR") {
+          if (event.repeat) return;
+          const handled = dispatchShortcutAction("reply");
+          if (handled) {
+            event.preventDefault();
+          }
+          return;
+        }
+
+        // FORWARD EMAIL: Alt + Shift + F
+        if (lowerKey === "f" || code === "KeyF") {
+          if (event.repeat) return;
+          const handled = dispatchShortcutAction("forward");
+          if (handled) {
+            event.preventDefault();
+          }
+          return;
+        }
+      }
+
+      // If user is editing text in any input, textarea, search box, or message composer, do not intercept remaining shortcuts
       if (isEditing) {
         if (chordRef.current) {
           chordRef.current = null;
@@ -111,66 +176,64 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // 2. SEARCH FOCUS: Ctrl + / (and plain / when not editing)
-      if (
-        (isCtrlOrMeta && !event.shiftKey && !event.altKey && (rawKey === "/" || event.code === "Slash")) ||
-        (!isCtrlOrMeta && !event.shiftKey && !event.altKey && rawKey === "/")
-      ) {
+      // Plain / when not editing focuses search
+      if (!isCtrlOrMeta && !event.shiftKey && !event.altKey && rawKey === "/") {
+        if (event.repeat) return;
+        event.preventDefault();
+        window.dispatchEvent(new CustomEvent("bnx-focus-search"));
         const searchInput =
           document.getElementById("mail-search-input") ||
-          document.querySelector('input[type="search"]') ||
-          document.querySelector('input[placeholder*="Search"]');
+          document.getElementById("mobile-mail-search-input") ||
+          document.querySelector('input[type="search"]');
         if (searchInput) {
-          event.preventDefault();
           searchInput.focus();
           searchInput.select?.();
         }
         return;
       }
 
-      // 3. HELP: ? (or Shift + /) when not typing in an input
+      // 4. HELP: ? (or Shift + /) when not typing in an input
       if (!isCtrlOrMeta && !event.altKey && (rawKey === "?" || (event.shiftKey && rawKey === "/"))) {
         event.preventDefault();
-        if (location.pathname === "/settings") {
+        if (locationRef.current?.pathname === "/settings") {
           window.dispatchEvent(new CustomEvent("bnx-open-shortcuts-tab"));
         } else {
-          navigate("/settings", { state: { tab: "shortcuts" } });
+          navigateRef.current?.("/settings", { state: { tab: "shortcuts" } });
         }
         return;
       }
 
-      // 4. SEQUENTIAL MAIL NAVIGATION: Ctrl + G, then ...
+      // 5. SEQUENTIAL MAIL NAVIGATION: Ctrl + G, then ...
       if (chordRef.current === "ctrl_g") {
         clearTimeout(chordTimerRef.current);
 
         if (!event.shiftKey && !event.altKey && lowerKey === "i") {
           event.preventDefault();
           chordRef.current = null;
-          navigate("/inbox");
+          navigateRef.current?.("/inbox");
           return;
         } else if (!event.shiftKey && !event.altKey && lowerKey === "s") {
           event.preventDefault();
           chordRef.current = null;
-          navigate("/sent");
+          navigateRef.current?.("/sent");
           return;
         } else if (!event.shiftKey && !event.altKey && lowerKey === "d") {
           event.preventDefault();
           chordRef.current = null;
-          navigate("/draft");
+          navigateRef.current?.("/draft");
           return;
         } else if (!event.shiftKey && !event.altKey && lowerKey === "t") {
           event.preventDefault();
-          // User entered 'T'. Could be Starred OR Trash (T then R)
           chordRef.current = "ctrl_g_t";
           chordTimerRef.current = setTimeout(() => {
             chordRef.current = null;
-            navigate("/starred");
+            navigateRef.current?.("/starred");
           }, 700);
           return;
         } else if (!event.shiftKey && !event.altKey && (lowerKey === "r" || lowerKey === "x")) {
           event.preventDefault();
           chordRef.current = null;
-          navigate("/trash");
+          navigateRef.current?.("/trash");
           return;
         }
 
@@ -181,11 +244,10 @@ export function useKeyboardShortcuts() {
 
         if (!event.shiftKey && !event.altKey && lowerKey === "r") {
           event.preventDefault();
-          navigate("/trash");
+          navigateRef.current?.("/trash");
           return;
         } else {
-          // If another key is pressed after T, complete Starred navigation
-          navigate("/starred");
+          navigateRef.current?.("/starred");
         }
       }
 
@@ -203,56 +265,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // 5. EMAIL ACTIONS
-      // COMPOSE: Ctrl + C (or plain C when not editing)
-      if (
-        (isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "c") ||
-        (!isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "c")
-      ) {
-        // If user highlighted text on screen, allow normal copy
-        if (isCtrlOrMeta) {
-          const selectedText = window.getSelection()?.toString();
-          if (selectedText && selectedText.trim().length > 0) {
-            return;
-          }
-        }
-
-        event.preventDefault();
-        openCompose({ mode: "mail" });
-        return;
-      }
-
-      // REPLY: Ctrl + R (or plain R when not editing)
-      // Only prevent browser default when an email action is actually handled
-      if (
-        (isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "r") ||
-        (!isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "r")
-      ) {
-        const handled = dispatchShortcutAction("reply");
-        if (handled) {
-          event.preventDefault();
-        }
-        return;
-      }
-
-      // FORWARD: Ctrl + F (or plain F when not editing)
-      // Only prevent browser find default when an email action is actually handled
-      if (
-        (isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "f") ||
-        (!isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "f")
-      ) {
-        const handled = dispatchShortcutAction("forward");
-        if (handled) {
-          event.preventDefault();
-        }
-        return;
-      }
-
+      // 6. ADDITIONAL EMAIL ACTIONS
       // ARCHIVE: Ctrl + E (or plain E when not editing)
       if (
         (isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "e") ||
         (!isCtrlOrMeta && !event.shiftKey && !event.altKey && lowerKey === "e")
       ) {
+        if (event.repeat) return;
         const handled = dispatchShortcutAction("archive");
         if (handled) {
           event.preventDefault();
@@ -262,9 +281,10 @@ export function useKeyboardShortcuts() {
 
       // DELETE: Ctrl + Delete (or plain Delete / # when not editing)
       if (
-        (isCtrlOrMeta && !event.shiftKey && !event.altKey && (rawKey === "Delete" || event.code === "Delete")) ||
+        (isCtrlOrMeta && !event.shiftKey && !event.altKey && (rawKey === "Delete" || code === "Delete")) ||
         (!isCtrlOrMeta && !event.altKey && (rawKey === "Delete" || rawKey === "#" || (event.shiftKey && rawKey === "3")))
       ) {
+        if (event.repeat) return;
         const handled = dispatchShortcutAction("delete");
         if (handled) {
           event.preventDefault();
@@ -278,7 +298,7 @@ export function useKeyboardShortcuts() {
       window.removeEventListener("keydown", handleKeyDown);
       clearTimeout(chordTimerRef.current);
     };
-  }, [navigate, location, openCompose, closeCompose, isComposeOpen]);
+  }, []);
 }
 
 export default useKeyboardShortcuts;

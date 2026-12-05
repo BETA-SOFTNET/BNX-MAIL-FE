@@ -159,6 +159,21 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   }, [isSearchOpen]);
 
   useEffect(() => {
+    const handleFocusSearch = () => {
+      setIsSearchOpen(true);
+      requestAnimationFrame(() => {
+        if (window.innerWidth < 768) {
+          mobileSearchInputRef.current?.focus();
+        } else {
+          searchInputRef.current?.focus();
+        }
+      });
+    };
+    window.addEventListener("bnx-focus-search", handleFocusSearch);
+    return () => window.removeEventListener("bnx-focus-search", handleFocusSearch);
+  }, []);
+
+  useEffect(() => {
     if (!user?.email) return;
 
     const shouldFetchCasbox =
