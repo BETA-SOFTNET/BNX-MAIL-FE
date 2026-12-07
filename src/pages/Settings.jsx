@@ -411,6 +411,8 @@ const Settings = () => {
     locationHistory: false,
     recoveryMethodsEnabled: true
   });
+  const [securitySettingsLoaded, setSecuritySettingsLoaded] = useState(false);
+  const [updatingLocationHistory, setUpdatingLocationHistory] = useState(false);
   const [connectedServices, setConnectedServices] = useState([
     { id: "google", name: "Google Workspace / Gmail", icon: "ðŸŒ", connected: false },
     { id: "outlook", name: "Microsoft Outlook / Office 365", icon: "📬", connected: false },
@@ -782,6 +784,7 @@ const Settings = () => {
     signaturesLoadedRef.current = false;
     emailsLoadedRef.current = false;
     recoveryLoadedRef.current = false;
+    setSecuritySettingsLoaded(false);
   }, [user]);
 
   const fetchBackendSettings = async () => {
@@ -926,14 +929,32 @@ const Settings = () => {
           if (activeReadingPane) {
             setReadingPaneModeState?.(activeReadingPane);
           }
+
+          const resolvedLocationHistory =
+            d.locationHistory ??
+            d.logLoginIpLocationHistory ??
+            d.loginLocationHistory ??
+            d.logLoginIp;
+
+          setSecurityToggles(prev => ({
+            ...prev,
+            ...(d.loginAlerts !== undefined ? { loginAlerts: Boolean(d.loginAlerts) } : {}),
+            ...(d.reAuthSensitive !== undefined ? { reAuthSensitive: Boolean(d.reAuthSensitive) } : {}),
+            ...(d.idleTimeout !== undefined ? { idleTimeout: d.idleTimeout } : {}),
+            ...(d.recoveryMethodsEnabled !== undefined ? { recoveryMethodsEnabled: Boolean(d.recoveryMethodsEnabled) } : {}),
+            ...(resolvedLocationHistory !== undefined ? { locationHistory: Boolean(resolvedLocationHistory) } : {}),
+          }));
         }
         settingsLoadedRef.current = true;
+        setSecuritySettingsLoaded(true);
       } else {
         console.warn("User settings load notice:", userSettingsSettled.reason?.message);
+        setSecuritySettingsLoaded(true);
         // Preserve existing settings state instead of wiping or resetting to defaults
       }
     } catch (err) {
       console.warn("Settings fetch notice:", err?.message);
+      setSecuritySettingsLoaded(true);
     } finally {
       setLoading(false);
     }
@@ -1563,6 +1584,46 @@ const Settings = () => {
       setWritingSuggestions(prev);
       window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: prev } }));
       toast.error(t("settings.update_smart_compose_failed", "Failed to update writing suggestions setting"), { id: "settings-save-toast" });
+    }
+  };
+
+  const handleToggleLocationHistory = async (newValue) => {
+    if (updatingLocationHistory || !securitySettingsLoaded) return;
+
+    const prev = securityToggles.locationHistory;
+    setSecurityToggles(prevState => ({ ...prevState, locationHistory: newValue }));
+    setUpdatingLocationHistory(true);
+
+    try {
+      const res = await userAPI.updateSettings({ locationHistory: newValue });
+      if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === "success") {
+        const updatedData = res.data?.data || res.data || {};
+        const serverVal =
+          updatedData.locationHistory ??
+          updatedData.logLoginIpLocationHistory ??
+          updatedData.loginLocationHistory ??
+          updatedData.logLoginIp;
+        if (serverVal !== undefined) {
+          setSecurityToggles(prevState => ({ ...prevState, locationHistory: Boolean(serverVal) }));
+        }
+        toast.success(
+          newValue
+            ? t("settings.location_history_enabled", "Login IP & location history enabled")
+            : t("settings.location_history_disabled", "Login IP & location history disabled"),
+          { id: "location-history-toast" }
+        );
+      } else {
+        throw new Error(res.data?.message || "Failed to save preference");
+      }
+    } catch (err) {
+      console.error("Failed to update location history setting:", err);
+      setSecurityToggles(prevState => ({ ...prevState, locationHistory: prev }));
+      toast.error(
+        err.response?.data?.message || t("settings.update_location_history_failed", "Failed to update login IP & location history setting"),
+        { id: "location-history-toast" }
+      );
+    } finally {
+      setUpdatingLocationHistory(false);
     }
   };
 
@@ -2305,12 +2366,22 @@ const Settings = () => {
                     onChange={(val) => setSecurityToggles({ ...securityToggles, reAuthSensitive: val })}
                     theme={theme}
                   />
-                  <ToggleRow
-                    label={t("settings.location_history", "Log Login IP & Location History")}
-                    checked={securityToggles.locationHistory}
-                    onChange={(val) => setSecurityToggles({ ...securityToggles, locationHistory: val })}
-                    theme={theme}
-                  />
+                  {!securitySettingsLoaded ? (
+                    <div className="flex items-center justify-between gap-3 py-3 min-w-0">
+                      <span className="text-sm font-medium min-w-0 flex-1 leading-snug" style={{ color: theme.text }}>
+                        {t("settings.location_history", "Log Login IP & Location History")}
+                      </span>
+                      <span className="w-12 h-6 rounded-full bg-gray-200 dark:bg-gray-700 animate-pulse shrink-0" />
+                    </div>
+                  ) : (
+                    <ToggleRow
+                      label={t("settings.location_history", "Log Login IP & Location History")}
+                      checked={securityToggles.locationHistory}
+                      disabled={updatingLocationHistory}
+                      onChange={handleToggleLocationHistory}
+                      theme={theme}
+                    />
+                  )}
 
                   <div className="flex flex-col gap-1.5 border-t pt-4" style={{ borderColor: theme.border }}>
                     <label className="text-xs font-semibold text-gray-600 dark:text-gray-300">{t("settings.idle_timeout", "Auto Sign-Out Idle Session Timeout")}</label>
