@@ -1169,7 +1169,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                     onClick={() => {
                       setShowDropdown(false);
                       localStorage.removeItem("tempToken");
-                      navigate("/login");
+                      navigate("/login", { state: { addAccount: true } });
                     }}
                     className="w-full text-left px-3 py-2 text-[10.5px] rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors flex items-center gap-3 font-semibold text-gray-600 dark:text-gray-300"
                   >

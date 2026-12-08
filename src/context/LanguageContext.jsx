@@ -6,8 +6,9 @@ import hi from '../locales/hi.json';
 import te from '../locales/te.json';
 import ml from '../locales/ml.json';
 import kn from '../locales/kn.json';
-import { settingsAPI } from '../services/api';
-import { getAccessToken } from '../utils/tokenStorage';
+import { settingsAPI, isSessionInvalidated } from '../services/api';
+import { getAccessToken, isAuthRoute, isJwtExpired } from '../utils/tokenStorage';
+import { useAuth } from './AuthContext';
 
 const translations = { en, ta, hi, te, ml, kn };
 
@@ -25,11 +26,13 @@ export const normalizeLang = (code) => {
 const LanguageContext = createContext();
 
 export const LanguageProvider = ({ children }) => {
+  const { isAuthenticated } = useAuth();
   const [currentLanguage, setCurrentLanguage] = useState('en');
 
   const fetchUserLanguage = async () => {
+    if (isAuthRoute() || isSessionInvalidated()) return;
     const token = getAccessToken();
-    if (!token) return;
+    if (!token || isJwtExpired(token)) return;
 
     try {
       const response = await settingsAPI.getLanguage();
@@ -43,7 +46,9 @@ export const LanguageProvider = ({ children }) => {
   };
 
   useEffect(() => {
-    fetchUserLanguage();
+    if (isAuthenticated) {
+      fetchUserLanguage();
+    }
 
     const handleLangEvent = (e) => {
       if (e.detail?.language) {
@@ -57,7 +62,7 @@ export const LanguageProvider = ({ children }) => {
     return () => {
       window.removeEventListener('bnx_language_changed', handleLangEvent);
     };
-  }, []);
+  }, [isAuthenticated]);
 
   const applyLanguage = (newLang) => {
     const lang = normalizeLang(newLang);

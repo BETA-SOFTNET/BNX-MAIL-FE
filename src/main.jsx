@@ -2,7 +2,14 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
-import './utils/quillPatch';
+
+if (typeof window !== 'undefined') {
+    window.__BNX_BOOT_COMPLETE = true;
+    if (window.__bnxBootTimer) {
+        clearTimeout(window.__bnxBootTimer);
+        window.__bnxBootTimer = null;
+    }
+}
 
 // Automatically reload if Vite dynamic chunk fails to load due to a new deployment
 window.addEventListener('vite:preloadError', (event) => {

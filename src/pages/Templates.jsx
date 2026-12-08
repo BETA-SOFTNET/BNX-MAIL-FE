@@ -17,6 +17,7 @@ import {
 import toast from "react-hot-toast";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
+import "../utils/quillPatch";
 
 // Register Font & Size inline style attributors in Quill
 const Font = Quill.import('attributors/style/font');

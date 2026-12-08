@@ -1,5 +1,5 @@
-import React, { createContext, useState, useContext, useEffect, useRef } from 'react';
-import { authAPI, userAPI, refreshAccessToken, parseJwt, resetRefreshState, clearAllApiCaches, isSessionInvalidated } from '../services/api';
+import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import { authAPI, userAPI, refreshAccessToken, parseJwt, resetRefreshState, clearAllApiCaches, isSessionInvalidated, isTerminalAuthError } from '../services/api';
 import {
     getAccessToken,
     getRefreshToken,
@@ -19,23 +19,61 @@ import {
     isJwtExpired
 } from '../utils/tokenStorage';
 
+const AUTH_INIT_TIMEOUT_MS = 10000;
+
+const withTimeout = (promise, timeoutMs, timeoutMessage) => {
+    let timer = null;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+            const err = new Error(timeoutMessage);
+            err.code = 'ECONNABORTED';
+            err.isAuthInitTimeout = true;
+            reject(err);
+        }, timeoutMs);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+        if (timer) clearTimeout(timer);
+    });
+};
+
 const AuthContext = createContext();
 
 export const AuthProvider = ({ children }) => {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [authStatus, setAuthStatus] = useState('initializing'); // 'initializing' | 'authenticated' | 'unauthenticated' | 'error'
+    const [authError, setAuthError] = useState(null);
+    const [initRevision, setInitRevision] = useState(0);
+
+    const retryAuthInitialization = useCallback(() => {
+        resetRefreshState();
+        setAuthError(null);
+        setAuthStatus('initializing');
+        setLoading(true);
+        setInitRevision((prev) => prev + 1);
+    }, []);
 
     useEffect(() => {
         let cancelled = false;
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
         const verifyActiveSessionWithServer = async (token, expectedEmail, cachedProfile) => {
             const startedGen = getSessionGeneration();
             try {
-                const res = await userAPI.getMe();
-                if (cancelled || getSessionGeneration() !== startedGen) return;
+                const res = await withTimeout(
+                    userAPI.getMe({
+                        timeout: AUTH_INIT_TIMEOUT_MS,
+                        skipRetry: true,
+                        signal: controller?.signal,
+                        headers: token ? { Authorization: `Bearer ${token}` } : undefined
+                    }),
+                    AUTH_INIT_TIMEOUT_MS,
+                    'Session verification timed out'
+                );
+                if (cancelled || getSessionGeneration() !== startedGen) return null;
                 const me = res?.data?.data;
-                if (!me || !me.email) return;
+                if (!me || !me.email) return null;
 
                 // Ensure /api/users/me matches the JWT subject / userId
                 if (!doesTokenMatchProfile(token, me)) {
@@ -44,7 +82,8 @@ export const AuthProvider = ({ children }) => {
                     clearAllApiCaches();
                     setIsAuthenticated(false);
                     setUser(null);
-                    return;
+                    setAuthStatus('unauthenticated');
+                    return null;
                 }
 
                 const mergedProfile = {
@@ -62,99 +101,226 @@ export const AuthProvider = ({ children }) => {
                     saveStoredSession(canonicalEmail, { userProfile: mergedProfile });
                 }
                 setUser(mergedProfile);
+                return mergedProfile;
             } catch (err) {
-                // Keep cached session unless 401 handler already invalidated expired session
+                // Keep cached session unless 401/terminal handler already invalidated expired session
                 console.debug('[AUTH] /api/users/me verification note:', err?.message);
+                return null;
             }
         };
 
-        // 1. Check if the current browser tab already has an active session in sessionStorage
-        const token = getAccessToken();
-        const refreshToken = getRefreshToken();
-        const profile = getUserProfile();
-        const activeEmail = normalizeEmailKey(getActiveEmail());
-
-        const isSessionDead =
-            (refreshToken && isJwtExpired(refreshToken)) ||
-            (token && isJwtExpired(token) && !refreshToken);
-
-        if (isSessionDead) {
-            if (activeEmail) removeStoredSession(activeEmail);
-            clearAuthSession();
-            clearAllApiCaches();
+        const finishUnauthenticated = () => {
+            if (cancelled) return;
             setIsAuthenticated(false);
             setUser(null);
+            setAuthError(null);
+            setAuthStatus('unauthenticated');
             setLoading(false);
-            return () => { cancelled = true; };
-        }
+        };
 
-        if (token && profile && doesTokenMatchProfile(token, profile)) {
+        const finishAuthenticated = (resolvedProfile) => {
+            if (cancelled) return;
             setIsAuthenticated(true);
-            setUser(profile);
+            setUser(resolvedProfile);
+            setAuthError(null);
+            setAuthStatus('authenticated');
             setLoading(false);
-            if (!isAuthRoute()) {
-                verifyActiveSessionWithServer(token, activeEmail, profile);
-            }
-            return () => { cancelled = true; };
-        }
+        };
 
-        // If tab has a token whose cached profile was missing or mismatched, recover profile from /api/users/me
-        if (token && (!profile || !doesTokenMatchProfile(token, profile))) {
-            const payload = parseJwt(token);
-            const jwtEmail = normalizeEmailKey(payload?.sub || activeEmail);
-            if (jwtEmail) {
-                const minimalProfile = { email: jwtEmail, userId: payload?.userId };
+        const finishError = (message) => {
+            if (cancelled) return;
+            setIsAuthenticated(false);
+            setUser(null);
+            setAuthError(message || 'Unable to verify your session right now. Please try again.');
+            setAuthStatus('error');
+            setLoading(false);
+        };
+
+        const initializeAuth = async () => {
+            try {
+                if (!cancelled) {
+                    setAuthStatus('initializing');
+                    setAuthError(null);
+                    setLoading(true);
+                }
+
+                // 1. Check current tab's isolated session in sessionStorage
+                const tabToken = getAccessToken();
+                const tabRefreshToken = getRefreshToken();
+                const tabProfile = getUserProfile();
+                const tabActiveEmail = normalizeEmailKey(getActiveEmail());
+
+                const isTabSessionDead =
+                    (tabRefreshToken && isJwtExpired(tabRefreshToken)) ||
+                    (tabToken && isJwtExpired(tabToken) && !tabRefreshToken);
+
+                if (isTabSessionDead) {
+                    if (tabActiveEmail) removeStoredSession(tabActiveEmail);
+                    clearAuthSession();
+                    clearAllApiCaches();
+                    finishUnauthenticated();
+                    return;
+                }
+
+                let candidate = null;
+                if (tabToken || tabRefreshToken) {
+                    candidate = {
+                        accessToken: tabToken || '',
+                        refreshToken: tabRefreshToken || '',
+                        userProfile: tabProfile || null,
+                        activeEmail: tabActiveEmail,
+                        fromTab: true
+                    };
+                } else if (!isAuthRoute()) {
+                    // 2. Cold-start fallback: only restore stored session automatically on non-auth routes
+                    const sessions = getStoredSessions();
+                    const emails = Object.keys(sessions || {});
+                    if (emails.length > 0) {
+                        const targetEmail = normalizeEmailKey((tabActiveEmail && sessions[tabActiveEmail]) ? tabActiveEmail : emails[0]);
+                        const targetSession = sessions[targetEmail] || sessions[emails[0]];
+                        const targetRefresh = targetSession?.refreshToken || '';
+                        const targetAccess = targetSession?.accessToken || '';
+                        const isTargetDead =
+                            (targetRefresh && isJwtExpired(targetRefresh)) ||
+                            (targetAccess && isJwtExpired(targetAccess) && !targetRefresh);
+
+                        if (isTargetDead) {
+                            if (targetEmail) removeStoredSession(targetEmail);
+                        } else if (targetAccess || targetRefresh) {
+                            candidate = {
+                                accessToken: targetAccess,
+                                refreshToken: targetRefresh,
+                                userProfile: targetSession?.userProfile || null,
+                                activeEmail: targetEmail,
+                                fromTab: false
+                            };
+                        }
+                    }
+                }
+
+                // No active session -> display login form immediately without calling protected APIs
+                if (!candidate || (!candidate.accessToken && !candidate.refreshToken)) {
+                    finishUnauthenticated();
+                    return;
+                }
+
+                let activeAccessToken = candidate.accessToken;
+                let activeRefreshToken = candidate.refreshToken;
+                let activeProfile = candidate.userProfile;
+                let resolvedEmail = normalizeEmailKey(candidate.activeEmail || activeProfile?.email || '');
+
+                // 3. If access token is missing or expired, refresh securely once with bounded timeout
+                const needsRefresh = !activeAccessToken || isJwtExpired(activeAccessToken);
+                if (needsRefresh) {
+                    if (!activeRefreshToken || isJwtExpired(activeRefreshToken)) {
+                        if (resolvedEmail) removeStoredSession(resolvedEmail);
+                        clearAuthSession();
+                        clearAllApiCaches();
+                        finishUnauthenticated();
+                        return;
+                    }
+
+                    // Ensure tab storage holds the candidate session before calling refreshAccessToken
+                    if (!candidate.fromTab) {
+                        const payloadFromOld = activeAccessToken ? parseJwt(activeAccessToken) : null;
+                        const fallbackEmail = resolvedEmail || normalizeEmailKey(payloadFromOld?.sub || '');
+                        const fallbackProfile = activeProfile || (fallbackEmail ? { email: fallbackEmail, userId: payloadFromOld?.userId } : null);
+                        setAuthSession({
+                            accessToken: activeAccessToken || '',
+                            refreshToken: activeRefreshToken,
+                            userProfile: fallbackProfile,
+                            activeEmail: fallbackEmail
+                        });
+                        resolvedEmail = fallbackEmail;
+                        activeProfile = fallbackProfile;
+                    }
+
+                    try {
+                        const freshToken = await withTimeout(
+                            refreshAccessToken(activeAccessToken || null),
+                            AUTH_INIT_TIMEOUT_MS,
+                            'Session refresh timed out. Please check your connection and try again.'
+                        );
+                        if (cancelled) return;
+                        activeAccessToken = freshToken;
+                        activeRefreshToken = getRefreshToken() || activeRefreshToken;
+                    } catch (refreshErr) {
+                        if (cancelled) return;
+                        if (isTerminalAuthError(refreshErr) || isSessionInvalidated()) {
+                            if (resolvedEmail) removeStoredSession(resolvedEmail);
+                            clearAuthSession();
+                            clearAllApiCaches();
+                            finishUnauthenticated();
+                            return;
+                        }
+                        // Preserve valid session on temporary network/backend unavailability
+                        finishError(refreshErr?.message || 'Unable to reach server to refresh your session.');
+                        return;
+                    }
+                }
+
+                // 4. Validate JWT & match or recover user profile
+                const jwtPayload = parseJwt(activeAccessToken);
+                const jwtEmail = normalizeEmailKey(jwtPayload?.sub || resolvedEmail);
+                if (!activeAccessToken || !jwtPayload || !jwtEmail) {
+                    if (resolvedEmail) removeStoredSession(resolvedEmail);
+                    clearAuthSession();
+                    clearAllApiCaches();
+                    finishUnauthenticated();
+                    return;
+                }
+
+                if (activeProfile && doesTokenMatchProfile(activeAccessToken, activeProfile)) {
+                    if (!candidate.fromTab || needsRefresh) {
+                        setAuthSession({
+                            accessToken: activeAccessToken,
+                            refreshToken: activeRefreshToken,
+                            userProfile: activeProfile,
+                            activeEmail: jwtEmail
+                        });
+                    }
+                    finishAuthenticated(activeProfile);
+                    if (!isAuthRoute()) {
+                        verifyActiveSessionWithServer(activeAccessToken, jwtEmail, activeProfile);
+                    }
+                    return;
+                }
+
+                const minimalProfile = { email: jwtEmail, userId: jwtPayload?.userId };
                 setAuthSession({
-                    accessToken: token,
-                    refreshToken: refreshToken || '',
+                    accessToken: activeAccessToken,
+                    refreshToken: activeRefreshToken,
                     userProfile: minimalProfile,
                     activeEmail: jwtEmail
                 });
-                setIsAuthenticated(true);
-                setUser(minimalProfile);
-                setLoading(false);
-                verifyActiveSessionWithServer(token, jwtEmail, minimalProfile);
-                return () => { cancelled = true; };
-            }
-        }
-
-        // 2. Cold-start fallback: only restore stored session automatically on non-auth routes
-        if (!isAuthRoute()) {
-            const sessions = getStoredSessions();
-            const emails = Object.keys(sessions);
-
-            if (emails.length > 0) {
-                const targetEmail = normalizeEmailKey((activeEmail && sessions[activeEmail]) ? activeEmail : emails[0]);
-                const targetSession = sessions[targetEmail] || sessions[emails[0]];
-                const targetRefresh = targetSession?.refreshToken || '';
-                const isTargetDead =
-                    (targetRefresh && isJwtExpired(targetRefresh)) ||
-                    (targetSession?.accessToken && isJwtExpired(targetSession.accessToken) && !targetRefresh);
-
-                if (isTargetDead) {
-                    if (targetEmail) removeStoredSession(targetEmail);
-                } else if (targetSession?.accessToken && targetSession?.userProfile &&
-                    doesTokenMatchProfile(targetSession.accessToken, targetSession.userProfile)) {
-                    setAuthSession({
-                        accessToken: targetSession.accessToken,
-                        refreshToken: targetRefresh,
-                        userProfile: targetSession.userProfile,
-                        activeEmail: targetEmail
-                    });
-                    setIsAuthenticated(true);
-                    setUser(targetSession.userProfile);
+                finishAuthenticated(minimalProfile);
+                if (!isAuthRoute()) {
+                    verifyActiveSessionWithServer(activeAccessToken, jwtEmail, minimalProfile);
+                }
+            } catch (err) {
+                if (cancelled) return;
+                console.error('[AUTH] Initialization failed:', err);
+                if (isTerminalAuthError(err)) {
+                    clearAuthSession();
+                    clearAllApiCaches();
+                    finishUnauthenticated();
+                } else {
+                    finishUnauthenticated();
+                }
+            } finally {
+                if (!cancelled) {
                     setLoading(false);
-                    verifyActiveSessionWithServer(targetSession.accessToken, targetEmail, targetSession.userProfile);
-                    return () => { cancelled = true; };
                 }
             }
-        }
+        };
 
-        setIsAuthenticated(false);
-        setUser(null);
-        setLoading(false);
-        return () => { cancelled = true; };
-    }, []);
+        initializeAuth();
+
+        return () => {
+            cancelled = true;
+            try { controller?.abort(); } catch { }
+        };
+    }, [initRevision]);
 
     // Automatic Proactive Background Token Renewal:
     // Periodically checks JWT access token expiration and silently refreshes before expiry
@@ -239,6 +405,9 @@ export const AuthProvider = ({ children }) => {
         const handleSessionEnded = () => {
             setIsAuthenticated(false);
             setUser(null);
+            setAuthError(null);
+            setAuthStatus('unauthenticated');
+            setLoading(false);
         };
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -309,6 +478,9 @@ export const AuthProvider = ({ children }) => {
             window.dispatchEvent(new CustomEvent('bnx-account-changed', { detail: { email: userEmail } }));
         }
 
+        setAuthError(null);
+        setAuthStatus('authenticated');
+        setLoading(false);
         setIsAuthenticated(true);
         setUser(fullProfile);
     };
@@ -332,6 +504,9 @@ export const AuthProvider = ({ children }) => {
             activeEmail: cleanEmail || email
         });
 
+        setAuthError(null);
+        setAuthStatus('authenticated');
+        setLoading(false);
         setIsAuthenticated(true);
         setUser(targetSession.userProfile);
 
@@ -376,6 +551,9 @@ export const AuthProvider = ({ children }) => {
                     activeEmail: nextEmail
                 });
 
+                setAuthError(null);
+                setAuthStatus('authenticated');
+                setLoading(false);
                 setIsAuthenticated(true);
                 setUser(nextSession.userProfile);
                 window.location.href = "/inbox";
@@ -383,6 +561,9 @@ export const AuthProvider = ({ children }) => {
                 if (typeof window !== 'undefined') {
                     window.dispatchEvent(new CustomEvent('bnx-label-prefs-changed', { detail: { accountChanged: true } }));
                 }
+                setAuthError(null);
+                setAuthStatus('unauthenticated');
+                setLoading(false);
                 setIsAuthenticated(false);
                 setUser(null);
                 window.location.href = "/login";
@@ -410,6 +591,9 @@ export const AuthProvider = ({ children }) => {
         clearAuthSession();
         clearAllStoredSessions();
 
+        setAuthError(null);
+        setAuthStatus('unauthenticated');
+        setLoading(false);
         setIsAuthenticated(false);
         setUser(null);
         window.location.href = "/login";
@@ -437,6 +621,9 @@ export const AuthProvider = ({ children }) => {
             isAuthenticated,
             user,
             loading,
+            authStatus,
+            authError,
+            retryAuthInitialization,
             login,
             logout,
             logoutAll,
@@ -455,6 +642,9 @@ export const useAuth = () => {
             isAuthenticated: false,
             user: null,
             loading: false,
+            authStatus: 'unauthenticated',
+            authError: null,
+            retryAuthInitialization: () => { },
             login: async () => { },
             logout: () => { },
             logoutAll: () => { },

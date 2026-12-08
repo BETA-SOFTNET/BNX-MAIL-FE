@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
-import { authAPI } from '../services/api';
+import { authAPI, isSessionInvalidated } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { isAuthRoute } from '../utils/tokenStorage';
 import { ArrowLeft, Mail, CheckCircle2, Shield, Loader2 } from 'lucide-react';
 import { MdVisibility, MdVisibilityOff } from 'react-icons/md';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -10,7 +11,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import logo from "../assets/bnx-remove.png";
 
 const Login = () => {
-    const { login } = useAuth();
+    const {
+        login,
+        isAuthenticated,
+        user,
+        loading: authLoading,
+        authStatus,
+        authError,
+        retryAuthInitialization
+    } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
     const [loading, setLoading] = useState(false);
@@ -31,10 +40,18 @@ const Login = () => {
     });
     const [showPassword, setShowPassword] = useState(false);
 
+    const queryParams = new URLSearchParams(location.search);
+    const isSuspendedParam = queryParams.get('suspended') === 'true';
+    const isAddAccountFlow = Boolean(
+        location.state?.addAccount ||
+        queryParams.get('addAccount') === 'true' ||
+        queryParams.get('mode') === 'add-account'
+    );
+
     useEffect(() => {
-        const queryParams = new URLSearchParams(location.search);
-        const isSuspended = queryParams.get('suspended');
-        const emailParam = queryParams.get('email');
+        const params = new URLSearchParams(location.search);
+        const isSuspended = params.get('suspended');
+        const emailParam = params.get('email');
 
         if (isSuspended === 'true') {
             setStep('appeal');
@@ -43,6 +60,28 @@ const Login = () => {
             }
         }
     }, [location]);
+
+    useEffect(() => {
+        if (
+            authStatus === 'authenticated' &&
+            isAuthenticated &&
+            user &&
+            !authLoading &&
+            !isSuspendedParam &&
+            !isAddAccountFlow &&
+            !isSessionInvalidated() &&
+            step === 'login'
+        ) {
+            const fromPathname = location.state?.from?.pathname;
+            const safeFrom =
+                fromPathname &&
+                fromPathname !== '/login' &&
+                !isAuthRoute(fromPathname)
+                    ? `${fromPathname}${location.state?.from?.search || ''}`
+                    : '/inbox';
+            navigate(safeFrom, { replace: true });
+        }
+    }, [authStatus, isAuthenticated, user, authLoading, isSuspendedParam, isAddAccountFlow, step, location.state, navigate]);
 
     const handleChange = (e) => {
         setFormData({
@@ -210,6 +249,19 @@ const Login = () => {
                         {step === 'appeal' && 'Your account has been restricted. You can submit an appeal below.'}
                     </p>
                 </div>
+
+                {authStatus === 'error' && authError && (
+                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 px-4 py-3 rounded-xl text-sm flex items-center justify-between gap-3">
+                        <span>{authError}</span>
+                        <button
+                            type="button"
+                            onClick={retryAuthInitialization}
+                            className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                        >
+                            Retry
+                        </button>
+                    </div>
+                )}
 
                 {error && (
                     <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-xl animate-shake text-sm font-medium">

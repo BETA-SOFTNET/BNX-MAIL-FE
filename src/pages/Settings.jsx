@@ -99,6 +99,7 @@ import {
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
+import "../utils/quillPatch";
 import ImageResize from 'quill-image-resize-module-react';
 
 // Make Quill globally available for ImageResize

@@ -36,9 +36,9 @@ export const normalizeEmailKey = (email) => {
     return email.trim().toLowerCase();
 };
 
-export const isAuthRoute = () => {
-    if (!isBrowser) return false;
-    const p = window.location.pathname || '';
+export const isAuthRoute = (pathname = null) => {
+    if (!isBrowser && typeof pathname !== 'string') return false;
+    const p = typeof pathname === 'string' ? pathname : (window.location.pathname || '');
     return (
         ['/login', '/register', '/forgot-password', '/reset-password', '/create-mailbox'].includes(p) ||
         p.startsWith('/signup')
@@ -90,12 +90,14 @@ export const withSessionRefreshLock = async (email, taskFn) => {
     }
     const prev = inTabLocks.get(lockKey) || Promise.resolve();
     const next = prev.catch(() => {}).then(() => taskFn());
-    const wrapped = next.finally(() => {
-        if (inTabLocks.get(lockKey) === wrapped) {
-            inTabLocks.delete(lockKey);
-        }
-    });
-    inTabLocks.set(lockKey, wrapped);
+    const lockChain = next
+        .catch(() => {})
+        .finally(() => {
+            if (inTabLocks.get(lockKey) === lockChain) {
+                inTabLocks.delete(lockKey);
+            }
+        });
+    inTabLocks.set(lockKey, lockChain);
     return next;
 };
 

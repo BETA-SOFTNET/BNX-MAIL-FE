@@ -1,5 +1,5 @@
-import { settingsAPI, mailAPI } from "../services/api";
-import { getAccessToken, getActiveEmail, getUserProfile } from "../utils/tokenStorage";
+import { settingsAPI, mailAPI, isSessionInvalidated } from "../services/api";
+import { getAccessToken, getActiveEmail, getUserProfile, isAuthRoute, isJwtExpired } from "../utils/tokenStorage";
 import {
   normalizeSystemLabelPrefsMap,
   mergeBackendSystemLabelSettings,
@@ -258,9 +258,9 @@ export const ThemeProvider = ({ children }) => {
   }, []);
 
   const syncSystemLabelSettingsFromServer = useCallback(async () => {
-    if (typeof window === "undefined") return null;
+    if (typeof window === "undefined" || isAuthRoute() || isSessionInvalidated()) return null;
     const tokenAtStart = getAccessToken();
-    if (!tokenAtStart) return null;
+    if (!tokenAtStart || isJwtExpired(tokenAtStart)) return null;
 
     const reqSeq = ++syncSeqRef.current;
     try {
@@ -295,8 +295,11 @@ export const ThemeProvider = ({ children }) => {
           setCustomLabelPreferencesState(readStoredCustomPrefs());
           applySidebarVisibilityState(readStoredSidebarVisibilityPrefs());
           setLabelPrefsVersion((v) => v + 1);
-          if (getAccessToken()) {
-            syncSystemLabelSettingsFromServer();
+          if (!isAuthRoute() && !isSessionInvalidated()) {
+            const tok = getAccessToken();
+            if (tok && !isJwtExpired(tok)) {
+              syncSystemLabelSettingsFromServer();
+            }
           }
           return;
         }
@@ -355,8 +358,11 @@ export const ThemeProvider = ({ children }) => {
     setSidebarPreferencesState(readStoredSidebarPrefs());
     setCustomLabelPreferencesState(readStoredCustomPrefs());
     applySidebarVisibilityState(readStoredSidebarVisibilityPrefs());
-    if (getAccessToken()) {
-      syncSystemLabelSettingsFromServer();
+    if (!isAuthRoute() && !isSessionInvalidated()) {
+      const tok = getAccessToken();
+      if (tok && !isJwtExpired(tok)) {
+        syncSystemLabelSettingsFromServer();
+      }
     }
     const savedAccent = localStorage.getItem("bnx_accent_color");
     if (savedAccent) setCustomAccentColor(savedAccent);

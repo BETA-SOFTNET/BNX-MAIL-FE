@@ -717,7 +717,7 @@ api.interceptors.response.use(
             ));
         const isServerUnavailable = status === 502 || status === 503 || status === 504;
 
-        if (originalRequest && isGetRequest && !isAuthReq && !sessionInvalidated && (isTimeout || isNetworkOrHttp2Error || isServerUnavailable)) {
+        if (originalRequest && isGetRequest && !isAuthReq && !originalRequest.skipRetry && !sessionInvalidated && (isTimeout || isNetworkOrHttp2Error || isServerUnavailable)) {
             const retryCount = originalRequest._retryCount || 0;
             const maxRetries = 2; // Bounded to max 2 retries (total 3 attempts)
             if (retryCount < maxRetries) {
@@ -1110,7 +1110,7 @@ export const emailAPI = {
 
 // User APIs
 export const userAPI = {
-    getMe: () => api.get('/api/users/me'),
+    getMe: (config = {}) => api.get('/api/users/me', config),
     getSettings: () => api.get(API_ENDPOINTS.USERS.SETTINGS),
     updateSettings: (data) => api.patch(API_ENDPOINTS.USERS.SETTINGS, data),
     activityLogs: () => api.get(API_ENDPOINTS.USERS.ACTIVITY_LOGS, {

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallba
 import { createPortal } from "react-dom";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
+import "../utils/quillPatch";
 import FontSizeDropdown from "./FontSizeDropdown";
 import {
   getAvailableLabelAsOptions,
