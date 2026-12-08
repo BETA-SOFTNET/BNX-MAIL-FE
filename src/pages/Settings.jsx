@@ -96,6 +96,7 @@ import {
   getNotificationPermission,
   requestDesktopNotificationPermission,
 } from "../utils/desktopNotification";
+import { validateBnxMailAddress } from "../utils/emailDomainValidation";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -404,6 +405,7 @@ const Settings = () => {
   const [accountPassForm, setAccountPassForm] = useState({ oldPassword: "", newPassword: "", confirmPassword: "" });
   const [showAddAccountModal, setShowAddAccountModal] = useState(false);
   const [newAccountInput, setNewAccountInput] = useState({ email: "", accountName: "", provider: "IMAP" });
+  const [addAccountError, setAddAccountError] = useState("");
   const [securityToggles, setSecurityToggles] = useState({
     loginAlerts: true,
     sslEnforced: true,
@@ -2173,7 +2175,10 @@ const Settings = () => {
                   <p className="text-sm text-gray-500">{t("settings.manage_linked_accounts", "Manage and switch between linked email accounts in your current session.")}</p>
                   <button
                     type="button"
-                    onClick={() => setShowAddAccountModal(true)}
+                    onClick={() => {
+                      setAddAccountError("");
+                      setShowAddAccountModal(true);
+                    }}
                     className="px-4 py-2 text-xs font-semibold rounded-xl text-white cursor-pointer hover:opacity-90 transition-opacity shrink-0"
                     style={{ background: theme.accent }}
                   >
@@ -2414,7 +2419,10 @@ const Settings = () => {
                       <h3 className="text-base font-bold">{t("settings.add_other_email_account", "Add Other Email Account")}</h3>
                       <button
                         type="button"
-                        onClick={() => setShowAddAccountModal(false)}
+                        onClick={() => {
+                          setAddAccountError("");
+                          setShowAddAccountModal(false);
+                        }}
                         className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors cursor-pointer"
                         title={t("common.close", "Close")}
                       >
@@ -2423,13 +2431,17 @@ const Settings = () => {
                     </div>
 
                     <form
+                      noValidate
                       onSubmit={(e) => {
                         e.preventDefault();
-                        if (!newAccountInput.email) {
-                          toast.error("Email address is required");
+                        const validation = validateBnxMailAddress(newAccountInput.email);
+                        if (!validation.isValid) {
+                          setAddAccountError(validation.error);
+                          toast.error(validation.error, { id: "settings-save-toast" });
                           return;
                         }
-                        toast.success(`Account ${newAccountInput.email} configured`, { id: "settings-save-toast" });
+                        setAddAccountError("");
+                        toast.success(`Account ${validation.normalizedEmail} configured`, { id: "settings-save-toast" });
                         setShowAddAccountModal(false);
                         setNewAccountInput({ email: "", accountName: "", provider: "IMAP" });
                       }}
@@ -2439,12 +2451,31 @@ const Settings = () => {
                         <label className="text-xs font-semibold text-gray-500">{t("settings.email_address", "Email Address")}</label>
                         <input
                           type="email"
-                          placeholder="user@example.com"
+                          placeholder="user@bnxmail.com"
                           value={newAccountInput.email}
-                          onChange={e => setNewAccountInput({ ...newAccountInput, email: e.target.value })}
+                          onChange={e => {
+                            const val = e.target.value;
+                            setNewAccountInput({ ...newAccountInput, email: val });
+                            if (addAccountError) {
+                              const check = validateBnxMailAddress(val);
+                              if (check.isValid) {
+                                setAddAccountError("");
+                              }
+                            }
+                          }}
                           className="p-3 text-sm rounded-xl border outline-none focus:ring-2 focus:border-transparent transition-all"
-                          style={{ background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)', borderColor: theme.border, color: theme.text }}
+                          style={{
+                            background: theme.mode === 'dark' ? 'rgba(255,255,255,0.02)' : 'rgba(0,0,0,0.02)',
+                            borderColor: addAccountError ? '#ef4444' : theme.border,
+                            color: theme.text
+                          }}
                         />
+                        {addAccountError && (
+                          <p className="text-xs text-red-500 font-medium flex items-center gap-1 mt-0.5">
+                            <MdError size={14} className="shrink-0" />
+                            <span>{addAccountError}</span>
+                          </p>
+                        )}
                       </div>
                       <div className="flex flex-col gap-1.5">
                         <label className="text-xs font-semibold text-gray-500">{t("settings.account_display_name", "Account Display Name")}</label>
@@ -2474,7 +2505,10 @@ const Settings = () => {
                       <div className="flex items-center justify-end gap-3 mt-2">
                         <button
                           type="button"
-                          onClick={() => setShowAddAccountModal(false)}
+                          onClick={() => {
+                            setAddAccountError("");
+                            setShowAddAccountModal(false);
+                          }}
                           className="px-4 py-2 text-xs font-semibold rounded-xl border hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
                           style={{ borderColor: theme.border }}
                         >

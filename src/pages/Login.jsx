@@ -6,6 +6,7 @@ import { isAuthRoute } from '../utils/tokenStorage';
 import { ArrowLeft, Mail, CheckCircle2, Shield, Loader2 } from 'lucide-react';
 import { MdVisibility, MdVisibilityOff } from 'react-icons/md';
 import { motion, AnimatePresence } from 'framer-motion';
+import { validateBnxMailAddress } from '../utils/emailDomainValidation';
 // import logo from '../assets/bnx.jpeg';
 
 import logo from "../assets/bnx-remove.png";
@@ -107,6 +108,16 @@ const Login = () => {
             let loginEmail = formData.email.trim();
             if (!loginEmail.includes('@')) {
                 loginEmail = `${loginEmail}@bnxmail.com`;
+            }
+
+            if (isAddAccountFlow) {
+                const domainCheck = validateBnxMailAddress(loginEmail);
+                if (!domainCheck.isValid) {
+                    setError(domainCheck.error);
+                    setLoading(false);
+                    return;
+                }
+                loginEmail = domainCheck.normalizedEmail;
             }
 
             const response = await authAPI.login({
