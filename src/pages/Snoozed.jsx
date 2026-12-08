@@ -142,10 +142,12 @@ const Snoozed = ({ searchQuery }) => {
       onForward={handleForward}
       onApplyLabel={handleApplyLabel}
       onSnooze={handleSnooze}
-      onUnsnooze={(uid, emailObj) => {
-        handleUnsnooze(uid, emailObj);
-        setSelectedEmailOverride(null);
-        setSelectedEmailUid(null);
+      onUnsnooze={async (uid, emailObj) => {
+        const ok = await handleUnsnooze(uid, emailObj);
+        if (ok) {
+          setSelectedEmailOverride(null);
+          setSelectedEmailUid(null);
+        }
       }}
     />
   ) : null;

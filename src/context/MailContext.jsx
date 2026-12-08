@@ -582,6 +582,7 @@ export const MailProvider = ({ children }) => {
     const archiveOpQueuesRef = useRef(new Map());
     const confirmedServerUidRef = useRef(new Map());
     const reconcileInFlightRef = useRef(new Map());
+    const unsnoozeInFlightRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
 
@@ -3689,83 +3690,144 @@ useEffect(() => {
         }
     };
 
-    const handleUnsnooze = async (uid, emailObj = null, silent = false) => {
-        const strUid = String(uid);
-        const targetEmail = emailObj || emails.find(m => String(m.uid ?? m.id) === strUid);
-
-        // 1. Mark as unsnoozed in storage
-        const unsnoozeRecord = markEmailUnsnoozed(user?.email, strUid);
-
-        // 2. If viewing snoozed folder, immediately remove from active list
-        if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
-            setEmails(prev => prev.filter(m => String(m.uid ?? m.id) !== strUid));
-            setTotalEmails(prev => Math.max(0, prev - 1));
+    const handleUnsnooze = async (uid, emailObj = null, silent = false, options = {}) => {
+        const resolvedUid = uid ?? emailObj?.uid ?? emailObj?.id;
+        if (resolvedUid === undefined || resolvedUid === null || resolvedUid === '') {
+            if (!silent) toast.error('Unable to unsnooze: missing email identifier');
+            return false;
         }
 
-        setUnreadCounts(prev => ({
-            ...prev,
-            snoozed: getActiveSnoozedCount(user?.email)
-        }));
+        const strUid = String(resolvedUid);
+        if (unsnoozeInFlightRef.current.has(strUid)) {
+            return false;
+        }
+        unsnoozeInFlightRef.current.add(strUid);
 
-        // 3. Invalidate affected caches and update All Mail in-place
-        invalidateCache('snoozed');
-        invalidateCache('inbox');
-        invalidateCache('all-inbox');
-        invalidateCache('allinbox');
-        invalidateCache('unread');
+        try {
+            const targetEmail = emailObj || emailsRef.current.find(m => String(m.uid ?? m.id) === strUid);
+            const pastIso = new Date(Date.now() - 60000).toISOString();
+            const preferredFolder = targetEmail?.folderName || (currentFolderRef.current?.toLowerCase() === 'snoozed' ? 'SNOOZED' : 'INBOX');
 
-        const unsnoozeMsgId = normalizeMessageId((targetEmail || unsnoozeRecord?.emailData)?.messageId);
-        patchAllMailState(
-            m => String(m.uid ?? m.id) === strUid || (unsnoozeMsgId && normalizeMessageId(m.messageId) === unsnoozeMsgId),
-            m => ({
-                ...m,
-                folderName: 'INBOX',
-                isSnoozed: false,
-                snoozedUntil: null,
-                wakeUpAt: null,
-                snoozeUntil: null
-            })
-        );
+            // 1. Execute backend unsnooze request (try email's current folder, fallback to INBOX if needed)
+            try {
+                await mailAPI.snooze(resolvedUid, pastIso, preferredFolder);
+            } catch (primaryErr) {
+                if (primaryErr?.response?.status === 401 || preferredFolder.toUpperCase() === 'INBOX') {
+                    throw primaryErr;
+                }
+                await mailAPI.snooze(resolvedUid, pastIso, 'INBOX');
+            }
 
-        // 4. If viewing inbox, immediately add to emails list
-        const itemData = targetEmail || unsnoozeRecord?.emailData;
-        const originalRead = unsnoozeRecord?.isRead !== undefined ? unsnoozeRecord.isRead : Boolean(itemData?.isRead ?? itemData?.read);
+            // 2. Mark as unsnoozed in local snooze tracking after backend confirms success
+            const unsnoozeRecord = markEmailUnsnoozed(user?.email, strUid);
+            const unsnoozeMsgId = normalizeMessageId((targetEmail || unsnoozeRecord?.emailData)?.messageId);
+            if (unsnoozeMsgId) {
+                markEmailUnsnoozed(user?.email, unsnoozeMsgId);
+            }
 
-        if (['inbox', 'all-inbox', 'allinbox'].includes(currentFolderRef.current?.toLowerCase()) && itemData) {
-            setEmails(prev => {
-                const exists = prev.some(m => String(m.uid ?? m.id) === strUid || (itemData.messageId && m.messageId === itemData.messageId));
-                if (exists) return prev;
-                return [{
-                    ...itemData,
+            // 3. Remove from snoozed cache & active list immediately
+            if (pagesCache.current['snoozed']) {
+                Object.keys(pagesCache.current['snoozed']).forEach(pKey => {
+                    if (Array.isArray(pagesCache.current['snoozed'][pKey])) {
+                        pagesCache.current['snoozed'][pKey] = pagesCache.current['snoozed'][pKey].filter(
+                            m => String(m.uid ?? m.id) !== strUid && (!unsnoozeMsgId || normalizeMessageId(m.messageId) !== unsnoozeMsgId)
+                        );
+                    }
+                });
+                if (typeof pagesCache.current['snoozed_total'] === 'number') {
+                    pagesCache.current['snoozed_total'] = Math.max(0, pagesCache.current['snoozed_total'] - 1);
+                }
+            }
+
+            if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
+                setEmails(prev => {
+                    const next = prev.filter(
+                        m => String(m.uid ?? m.id) !== strUid && (!unsnoozeMsgId || normalizeMessageId(m.messageId) !== unsnoozeMsgId)
+                    );
+                    emailsRef.current = next;
+                    return next;
+                });
+                setTotalEmails(prev => Math.max(0, prev - 1));
+            }
+
+            setUnreadCounts(prev => ({
+                ...prev,
+                snoozed: Math.max(0, Math.min(prev.snoozed > 0 ? prev.snoozed - 1 : 0, getActiveSnoozedCount(user?.email)))
+            }));
+
+            // 4. Invalidate affected caches and update All Mail in-place
+            invalidateCache('snoozed');
+            invalidateCache('inbox');
+            invalidateCache('all-inbox');
+            invalidateCache('allinbox');
+            invalidateCache('unread');
+
+            patchAllMailState(
+                m => String(m.uid ?? m.id) === strUid || (unsnoozeMsgId && normalizeMessageId(m.messageId) === unsnoozeMsgId),
+                m => ({
+                    ...m,
                     folderName: 'INBOX',
                     isSnoozed: false,
                     snoozedUntil: null,
                     wakeUpAt: null,
-                    snoozeUntil: null,
-                    isRead: originalRead,
-                    read: originalRead
-                }, ...prev];
-            });
-            setTotalEmails(prev => prev + 1);
+                    snoozeUntil: null
+                })
+            );
+
+            // 5. If viewing inbox, immediately add to emails list
+            const itemData = targetEmail || unsnoozeRecord?.emailData;
+            const originalRead = unsnoozeRecord?.isRead !== undefined ? unsnoozeRecord.isRead : Boolean(itemData?.isRead ?? itemData?.read);
+
+            if (['inbox', 'all-inbox', 'allinbox'].includes(currentFolderRef.current?.toLowerCase()) && itemData) {
+                setEmails(prev => {
+                    const exists = prev.some(m => String(m.uid ?? m.id) === strUid || (itemData.messageId && m.messageId === itemData.messageId));
+                    if (exists) return prev;
+                    const next = [{
+                        ...itemData,
+                        folderName: 'INBOX',
+                        isSnoozed: false,
+                        snoozedUntil: null,
+                        wakeUpAt: null,
+                        snoozeUntil: null,
+                        isRead: originalRead,
+                        read: originalRead
+                    }, ...prev];
+                    emailsRef.current = next;
+                    return next;
+                });
+                setTotalEmails(prev => prev + 1);
+            }
+
+            // 6. Restore unread counts if originally unread
+            if (!originalRead) {
+                setUnreadCounts(c => ({
+                    ...c,
+                    inbox: (c.inbox || 0) + 1,
+                    unread: (c.unread || 0) + 1
+                }));
+            }
+
+            // 7. Synchronize Snoozed & Inbox with latest backend data (unless batched)
+            if (!options?.skipRefresh) {
+                if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
+                    fetchEmails('snoozed', true, currentPageRef.current, true);
+                } else {
+                    fetchEmailsSilently('snoozed');
+                }
+                fetchEmailsSilently('inbox');
+            }
+
+            if (!silent) toast.success('Email unsnoozed and returned to Inbox');
+            return true;
+        } catch (err) {
+            console.error('Failed to unsnooze email:', err);
+            if (!silent) {
+                toast.error(err?.response?.data?.message || 'Failed to unsnooze email');
+            }
+            return false;
+        } finally {
+            unsnoozeInFlightRef.current.delete(strUid);
         }
-
-        // 5. Restore unread counts if originally unread
-        if (!originalRead) {
-            setUnreadCounts(c => ({
-                ...c,
-                inbox: (c.inbox || 0) + 1,
-                unread: (c.unread || 0) + 1
-            }));
-        }
-
-        // 6. Signal backend scheduler to return email to Inbox
-        try {
-            const pastIso = new Date(Date.now() - 60000).toISOString();
-            await mailAPI.snooze(uid, pastIso, 'INBOX').catch(() => { });
-        } catch (e) { }
-
-        if (!silent) toast.success('Email unsnoozed and returned to Inbox');
-        return true;
     };
 
     const handleCreateLabel = async (name, colorHex, parentId = null) => {

@@ -60,6 +60,9 @@ const BulkActionsToolbar = ({
     handleUnsubscribe,
     handleSnooze,
     handleUnsnooze,
+    fetchEmails,
+    fetchEmailsSilently,
+    currentPage,
     handleApplyLabel,
     handleRemoveLabel,
     openCompose,
@@ -77,6 +80,7 @@ const BulkActionsToolbar = ({
   const [showLabelSub, setShowLabelSub] = useState(false);
   const [showCustomSnoozeForm, setShowCustomSnoozeForm] = useState(false);
   const [customSnoozeTime, setCustomSnoozeTime] = useState("");
+  const bulkUnsnoozeInFlightRef = useRef(false);
   const menuRef = useRef(null);
 
   const [prefsTick, setPrefsTick] = useState(0);
@@ -478,19 +482,68 @@ const BulkActionsToolbar = ({
 
   // Bulk Unsnooze
   const handleBulkUnsnooze = useCallback(async () => {
-    if (!uniqueSelectedEmails.length) return;
+    if (!uniqueSelectedEmails.length || bulkUnsnoozeInFlightRef.current) return;
+    bulkUnsnoozeInFlightRef.current = true;
     try {
       toast.loading("Unsnoozing selected emails...", { id: "bulk-unsnooze" });
-      await Promise.all(uniqueSelectedEmails.map((e) => handleUnsnooze(e.uid, e, true)));
-      setSelectedIds(new Set());
+      const results = await Promise.allSettled(
+        uniqueSelectedEmails.map((e) =>
+          handleUnsnooze(e.uid ?? e.id, e, true, { skipRefresh: true })
+        )
+      );
+
+      const succeededIds = new Set();
+      let failedCount = 0;
+
+      results.forEach((result, idx) => {
+        const item = uniqueSelectedEmails[idx];
+        const idStr = String(item?.uid ?? item?.id ?? "");
+        if (result.status === "fulfilled" && result.value === true) {
+          if (idStr) succeededIds.add(idStr);
+        } else {
+          failedCount += 1;
+        }
+      });
+
+      if (succeededIds.size > 0) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          succeededIds.forEach((id) => next.delete(id));
+          return next;
+        });
+        if (typeof fetchEmails === "function") {
+          await fetchEmails(folder || "snoozed", true, currentPage, true);
+        }
+        if (typeof fetchEmailsSilently === "function") {
+          fetchEmailsSilently("inbox");
+        }
+      }
+
       setShowMoreMenu(false);
       setShowSnoozeSub(false);
       setShowCustomSnoozeForm(false);
-      toast.success("Emails unsnoozed", { id: "bulk-unsnooze" });
+
+      if (failedCount === 0) {
+        toast.success(
+          succeededIds.size === 1
+            ? "Email unsnoozed and returned to Inbox"
+            : `${succeededIds.size} emails unsnoozed and returned to Inbox`,
+          { id: "bulk-unsnooze" }
+        );
+      } else if (succeededIds.size > 0) {
+        toast.error(
+          `Unsnoozed ${succeededIds.size} of ${uniqueSelectedEmails.length} emails. ${failedCount} failed.`,
+          { id: "bulk-unsnooze" }
+        );
+      } else {
+        toast.error("Failed to unsnooze selected emails", { id: "bulk-unsnooze" });
+      }
     } catch (err) {
-      toast.error("Failed to unsnooze some emails", { id: "bulk-unsnooze" });
+      toast.error("Failed to unsnooze selected emails", { id: "bulk-unsnooze" });
+    } finally {
+      bulkUnsnoozeInFlightRef.current = false;
     }
-  }, [uniqueSelectedEmails, handleUnsnooze, setSelectedIds]);
+  }, [uniqueSelectedEmails, handleUnsnooze, setSelectedIds, fetchEmails, fetchEmailsSilently, folder, currentPage]);
 
   // Bulk Snooze with custom Date ISO string
   const handleBulkSnoozeWithDate = async (wakeUpAtIso) => {
