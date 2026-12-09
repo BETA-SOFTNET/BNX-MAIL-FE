@@ -11,19 +11,35 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
 
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
-  const [countdown, setCountdown] = useState(() => {
-    if (item.expiresAt) {
-      return Math.max(0, Math.ceil((item.expiresAt - Date.now()) / 1000));
+  const parseExpiresAtMs = (rawExpiresAt, fallbackDelaySeconds) => {
+    if (typeof rawExpiresAt === "number" && !Number.isNaN(rawExpiresAt)) {
+      return rawExpiresAt < 1e12 ? rawExpiresAt * 1000 : rawExpiresAt;
     }
-    return item.delaySeconds || 5;
+    if (typeof rawExpiresAt === "string" && rawExpiresAt.trim()) {
+      const num = Number(rawExpiresAt);
+      if (!Number.isNaN(num)) {
+        return num < 1e12 ? num * 1000 : num;
+      }
+      const parsed = Date.parse(rawExpiresAt);
+      if (!Number.isNaN(parsed)) return parsed;
+    }
+    return Date.now() + (fallbackDelaySeconds || 5) * 1000;
+  };
+
+  const expiresAtMs = useRef(parseExpiresAtMs(item.expiresAt, item.delaySeconds));
+  useEffect(() => {
+    expiresAtMs.current = parseExpiresAtMs(item.expiresAt, item.delaySeconds);
+  }, [item.expiresAt, item.delaySeconds]);
+
+  const [countdown, setCountdown] = useState(() => {
+    return Math.max(0, Math.ceil((expiresAtMs.current - Date.now()) / 1000));
   });
 
   const timerRef = useRef(null);
 
   useEffect(() => {
     const updateCountdown = () => {
-      if (!item.expiresAt) return;
-      const remaining = Math.max(0, Math.ceil((item.expiresAt - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((expiresAtMs.current - Date.now()) / 1000));
       setCountdown(remaining);
       if (remaining <= 0) {
         clearInterval(timerRef.current);
@@ -37,7 +53,7 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
-  }, [item.expiresAt, item.sendId, onDismiss]);
+  }, [item.sendId, onDismiss]);
 
   const handleUndoClick = async () => {
     if (isUndoing) return; // Disable repeated clicks

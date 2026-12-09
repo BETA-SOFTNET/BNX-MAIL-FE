@@ -6236,9 +6236,10 @@ useEffect(() => {
         return list;
     }, [emails]);
 
-    /* ---------------- UNDO SEND SYSTEM (5-SECOND DELAY) ---------------- */
+    /* ---------------- UNDO SEND SYSTEM ---------------- */
     const [pendingUndoSends, setPendingUndoSends] = useState([]);
     const pendingUndoSendsRef = useRef([]);
+    const undoInFlightRef = useRef(new Set());
 
     // Keep pendingUndoSend pointing to the most recent pending email for backwards compatibility
     const pendingUndoSend = pendingUndoSends[pendingUndoSends.length - 1] || null;
@@ -6262,25 +6263,20 @@ useEffect(() => {
             rawComposeSnapshot: details.rawComposeSnapshot || null
         };
 
-        setPendingUndoSends(prev => {
-            const next = [...prev.filter(p => p.sendId !== newPending.sendId), newPending];
-            pendingUndoSendsRef.current = next;
-            return next;
-        });
+        const nextList = [
+            ...(pendingUndoSendsRef.current || []).filter(p => p.sendId !== newPending.sendId),
+            newPending
+        ];
+        pendingUndoSendsRef.current = nextList;
+        setPendingUndoSends(nextList);
     }, []);
 
     const handleDismissUndoSend = useCallback((sendId) => {
-        setPendingUndoSends(prev => {
-            const next = sendId ? prev.filter(p => p.sendId !== sendId) : [];
-            pendingUndoSendsRef.current = next;
-            return next;
-        });
-        try {
-            sessionStorage.removeItem('bnx_pending_undo_sends');
-            sessionStorage.removeItem('bnx_pending_undo_send');
-            localStorage.removeItem('bnx_pending_undo_sends');
-            localStorage.removeItem('bnx_pending_undo_send');
-        } catch (e) {}
+        const nextList = sendId
+            ? (pendingUndoSendsRef.current || []).filter(p => p.sendId !== sendId)
+            : [];
+        pendingUndoSendsRef.current = nextList;
+        setPendingUndoSends(nextList);
 
         // If currently viewing Sent or Outbox folder, refresh to reflect newly delivered message
         if (currentFolderRef.current && (currentFolderRef.current.toLowerCase() === 'sent' || currentFolderRef.current.toLowerCase() === 'outbox')) {
@@ -6296,13 +6292,24 @@ useEffect(() => {
         const targetSendId = targetItem?.sendId || sendId;
         if (!targetSendId) return;
 
+        if (undoInFlightRef.current.has(targetSendId)) {
+            return;
+        }
+
+        if (targetItem?.expiresAt && Date.now() > Number(targetItem.expiresAt) + 1000) {
+            toast.error('Undo window expired. The email has already been sent.', { duration: 4000 });
+            handleDismissUndoSend(targetSendId);
+            return;
+        }
+
+        undoInFlightRef.current.add(targetSendId);
         try {
             const res = await mailAPI.undoSend(targetSendId);
             if (res.data?.success) {
                 // Clear notification for this sendId immediately
                 handleDismissUndoSend(targetSendId);
 
-                toast.success('Sending undone.', { duration: 3000 });
+                toast.success('Sending cancelled', { duration: 3000 });
 
                 // Restore original message exactly into Compose window
                 const backendData = res.data.data || {};
@@ -6335,14 +6342,24 @@ useEffect(() => {
                     });
                 }
             } else {
-                toast.error(res.data?.message || 'Message could not be undone.', { duration: 4000 });
+                const rawMsg = res.data?.message || '';
+                const friendlyMsg = /pending email not found/i.test(rawMsg)
+                    ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
+                    : (rawMsg || 'Message could not be cancelled.');
+                toast.error(friendlyMsg, { duration: 4000 });
                 handleDismissUndoSend(targetSendId);
             }
         } catch (err) {
             console.error('Failed to undo send:', err);
-            const errMsg = err.response?.data?.message || 'Message could not be undone. It may have already been delivered.';
-            toast.error(errMsg, { duration: 4000 });
+            const rawErr = err.response?.data?.message || err.message || '';
+            const friendlyErr =
+                err.response?.status === 404 || /pending email not found/i.test(rawErr)
+                    ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
+                    : (rawErr || 'Unable to cancel sending. Please check your connection.');
+            toast.error(friendlyErr, { duration: 4000 });
             handleDismissUndoSend(targetSendId);
+        } finally {
+            undoInFlightRef.current.delete(targetSendId);
         }
     }, [openCompose, handleDismissUndoSend]);
 

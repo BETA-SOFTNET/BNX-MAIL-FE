@@ -2153,8 +2153,9 @@ const ComposeWindow = ({
       ? crypto.randomUUID()
       : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
 
+    const effectiveUndoDelay = Number.isFinite(delaySeconds) && delaySeconds > 0 ? delaySeconds : 0;
     payload.sendId = sendId;
-    payload.undoDelay = 5;
+    payload.undoDelay = effectiveUndoDelay;
 
     const rawComposeSnapshot = {
       to: cleanTo,
@@ -2193,11 +2194,27 @@ const ComposeWindow = ({
         if (response.data?.success) {
           closeCompose();
 
-          if (typeof startUndoSend === 'function') {
+          const respData = response.data?.data || {};
+          const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
+          const resolvedDelay = Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || 5;
+
+          let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
+          if (respData.expiresAt) {
+            if (typeof respData.expiresAt === 'number') {
+              resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
+            } else {
+              const parsed = Date.parse(respData.expiresAt);
+              if (!Number.isNaN(parsed)) {
+                resolvedExpiresAt = parsed;
+              }
+            }
+          }
+
+          if (resolvedSendId && (effectiveUndoDelay > 0 || respData.sendId || respData.pendingId) && typeof startUndoSend === 'function') {
             startUndoSend({
-              sendId: response.data.data?.sendId || sendId,
-              expiresAt: response.data.data?.expiresAt || (Date.now() + 5000),
-              delaySeconds: 5,
+              sendId: resolvedSendId,
+              expiresAt: resolvedExpiresAt,
+              delaySeconds: resolvedDelay,
               emailData: {
                 to: cleanTo,
                 cc: cleanCc,
@@ -2209,6 +2226,8 @@ const ComposeWindow = ({
               },
               rawComposeSnapshot
             });
+          } else {
+            toast.success("Email sent", { id: "send-email-toast" });
           }
 
           recordSentRecipient(user?.email, cleanTo);
