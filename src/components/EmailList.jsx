@@ -1,5 +1,6 @@
 import { useTranslation } from "../context/LanguageContext";
 import React, { useState, useEffect } from "react";
+import toast from "react-hot-toast";
 import { useLocation } from "react-router-dom";
 import { MdArchive, MdUnarchive, MdDelete, MdStar, MdStarBorder, MdAccessTime, MdWbSunny, MdNightsStay, MdToday, MdEvent, MdUpdate, MdDateRange, MdKeyboardArrowLeft, MdKeyboardArrowRight, MdAttachFile, MdRestore, MdAlarmOff, MdPushPin } from "react-icons/md";
 import { useAuth } from "../context/AuthContext";
@@ -215,16 +216,16 @@ const EmailList = ({
                   <button
                     onClick={() => {
                       if (!customDateTime) {
-                        alert("Please select a valid date and time.");
+                        toast.error("Please select a valid date and time.");
                         return;
                       }
                       const dateObj = parseLocalDatetimeString(customDateTime);
                       if (!dateObj || isNaN(dateObj.getTime())) {
-                        alert("Please select a valid date and time.");
+                        toast.error("Please select a valid date and time.");
                         return;
                       }
                       if (dateObj.getTime() <= Date.now()) {
-                        alert("Please select a future date and time.");
+                        toast.error("Please select a future date and time.");
                         return;
                       }
                       const targetEmail = emails.find((e) => String(e.uid ?? e.id) === String(snoozeOpenUid));
@@ -589,13 +590,13 @@ const EmailList = ({
                   )}
 
                   {/* Date / Hover Actions */}
-                  <div className={`${isSnoozedFolder || isScheduledFolder || isScheduledRow ? 'min-w-[85px] sm:min-w-[130px]' : 'w-14 sm:w-20'} shrink-0 text-right relative flex justify-end items-center h-full ${snoozeOpenUid === email.uid ? 'z-50' : 'z-10'}`}>
+                  <div className={`${isSnoozedFolder || isScheduledFolder || isScheduledRow || email.isSnoozed ? 'min-w-[85px] sm:min-w-[130px]' : 'w-14 sm:w-20'} shrink-0 text-right relative flex justify-end items-center h-full ${snoozeOpenUid === email.uid ? 'z-50' : 'z-10'}`}>
                     <span
                       className={`text-xs whitespace-nowrap transition-opacity duration-100 group-hover:opacity-0 ${isUnread ? "font-bold text-primary" : "text-gray-400 dark:text-gray-500"
                         }`}
                     >
                       {(() => {
-                        const snoozeTarget = isSnoozedFolder && (email.wakeUpAt || email.snoozedUntil || email.snoozeUntil);
+                        const snoozeTarget = (isSnoozedFolder || email.isSnoozed) && (email.wakeUpAt || email.snoozedUntil || email.snoozeUntil);
                         if (snoozeTarget) {
                           const formatted = formatSnoozeSchedule(snoozeTarget);
                           if (formatted) return formatted;
@@ -681,7 +682,9 @@ const EmailList = ({
                             } else {
                               topPosition = rect.bottom + 4;
                             }
-                            setSnoozeCoords({ top: topPosition, right: window.innerWidth - rect.right });
+                            const maxRight = Math.max(8, window.innerWidth - 264);
+                            const safeRight = Math.max(8, Math.min(maxRight, window.innerWidth - rect.right));
+                            setSnoozeCoords({ top: topPosition, right: safeRight });
                             setSnoozeOpenUid(email.uid);
                             setCustomPickerUid(null);
                           }}

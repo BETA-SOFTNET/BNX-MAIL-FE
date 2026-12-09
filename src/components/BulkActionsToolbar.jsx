@@ -550,12 +550,48 @@ const BulkActionsToolbar = ({
     if (!uniqueSelectedEmails.length) return;
     try {
       toast.loading("Snoozing selected emails...", { id: "bulk-snooze" });
-      await Promise.all(uniqueSelectedEmails.map((e) => handleSnooze(e.uid, wakeUpAtIso, e.folderName || folder || 'INBOX', e, true)));
-      setSelectedIds(new Set());
+      const results = await Promise.allSettled(
+        uniqueSelectedEmails.map((e) =>
+          handleSnooze(e.uid, wakeUpAtIso, e.folderName || folder || 'INBOX', e, true)
+        )
+      );
+
+      const succeededIds = new Set();
+      let failedCount = 0;
+      results.forEach((result, idx) => {
+        const item = uniqueSelectedEmails[idx];
+        const idStr = String(item?.uid ?? item?.id ?? "");
+        if (result.status === "fulfilled" && result.value === true) {
+          if (idStr) succeededIds.add(idStr);
+        } else {
+          failedCount += 1;
+        }
+      });
+
+      if (succeededIds.size > 0) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          succeededIds.forEach((id) => next.delete(id));
+          return next;
+        });
+      }
       setShowMoreMenu(false);
       setShowSnoozeSub(false);
       setShowCustomSnoozeForm(false);
-      toast.success("Emails snoozed", { id: "bulk-snooze" });
+
+      if (failedCount === 0) {
+        toast.success(
+          succeededIds.size === 1 ? "Email snoozed" : `${succeededIds.size} emails snoozed`,
+          { id: "bulk-snooze" }
+        );
+      } else if (succeededIds.size > 0) {
+        toast.error(
+          `Snoozed ${succeededIds.size} of ${uniqueSelectedEmails.length} emails. ${failedCount} failed.`,
+          { id: "bulk-snooze" }
+        );
+      } else {
+        toast.error("Failed to snooze selected emails", { id: "bulk-snooze" });
+      }
     } catch (err) {
       toast.error("Failed to snooze emails", { id: "bulk-snooze" });
     }
@@ -837,16 +873,16 @@ const BulkActionsToolbar = ({
                             <button
                               onClick={() => {
                                 if (!customSnoozeTime) {
-                                  alert("Please select a valid date and time.");
+                                  toast.error("Please select a valid date and time.");
                                   return;
                                 }
                                 const dateObj = parseLocalDatetimeString(customSnoozeTime);
                                 if (!dateObj || isNaN(dateObj.getTime())) {
-                                  alert("Please select a valid date and time.");
+                                  toast.error("Please select a valid date and time.");
                                   return;
                                 }
                                 if (dateObj.getTime() <= Date.now()) {
-                                  alert("Please select a future date and time.");
+                                  toast.error("Please select a future date and time.");
                                   return;
                                 }
                                 handleBulkSnoozeWithDate(dateObj.toISOString());

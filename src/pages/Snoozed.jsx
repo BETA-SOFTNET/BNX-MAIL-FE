@@ -22,6 +22,8 @@ const Snoozed = ({ searchQuery }) => {
     emails,
     loading,
     isRefreshing,
+    totalEmails,
+    dateFilter,
     fetchEmails,
     refreshEmails,
     handleToggleStar,
@@ -29,8 +31,10 @@ const Snoozed = ({ searchQuery }) => {
     handleApplyLabel,
     handleArchive,
     handleUnarchive,
+    handleMarkRead,
     handleSnooze,
     handleUnsnooze,
+    isEmailRead,
     openCompose,
     matchesDateFilter
   } = useMail();
@@ -63,11 +67,20 @@ const Snoozed = ({ searchQuery }) => {
       const emailToOpen = event?.detail?.email;
       if (!emailToOpen) return;
       setSelectedEmailOverride(emailToOpen);
-      if (emailToOpen.uid) setSelectedEmailUid(emailToOpen.uid);
+      const targetUid = emailToOpen.uid ?? emailToOpen.id;
+      if (targetUid !== undefined && targetUid !== null) {
+        setSelectedEmailUid(targetUid);
+        const unread = typeof isEmailRead === 'function'
+          ? !isEmailRead(targetUid, emailToOpen)
+          : (!emailToOpen.isRead && !emailToOpen.read);
+        if (unread && handleMarkRead) {
+          handleMarkRead(targetUid, true, emailToOpen);
+        }
+      }
     };
     window.addEventListener("bnx-open-email", handleBnxOpenEmail);
     return () => window.removeEventListener("bnx-open-email", handleBnxOpenEmail);
-  }, []);
+  }, [handleMarkRead, isEmailRead]);
 
   const visibleEmails = useMemo(() => {
     // 1. Ensure only genuinely snoozed emails are displayed
@@ -80,11 +93,23 @@ const Snoozed = ({ searchQuery }) => {
     );
   }, [emails, user?.email, matchesDateFilter]);
 
-  const selectedEmail = selectedEmailOverride || visibleEmails.find((e) => String(e.uid) === String(selectedEmailUid));
+  const baseSelectedEmail = selectedEmailOverride || visibleEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid));
+  const selectedEmail = baseSelectedEmail ? {
+    ...baseSelectedEmail,
+    isRead: typeof isEmailRead === 'function' ? isEmailRead(baseSelectedEmail.uid ?? baseSelectedEmail.id, baseSelectedEmail) : Boolean(baseSelectedEmail.isRead ?? baseSelectedEmail.read),
+    read: typeof isEmailRead === 'function' ? isEmailRead(baseSelectedEmail.uid ?? baseSelectedEmail.id, baseSelectedEmail) : Boolean(baseSelectedEmail.isRead ?? baseSelectedEmail.read)
+  } : null;
 
   const handleSelectEmail = (email) => {
+    const targetUid = email?.uid ?? email?.id;
     setSelectedEmailOverride(null);
-    setSelectedEmailUid(email.uid);
+    setSelectedEmailUid(targetUid);
+    const unread = typeof isEmailRead === 'function'
+      ? !isEmailRead(targetUid, email)
+      : (!email?.isRead && !email?.read);
+    if (unread && handleMarkRead && targetUid !== undefined && targetUid !== null) {
+      handleMarkRead(targetUid, true, email);
+    }
   };
 
 
@@ -110,8 +135,15 @@ const Snoozed = ({ searchQuery }) => {
     <EmailDetails
       emailList={visibleEmails}
       onNavigate={(email) => {
+        const targetUid = email?.uid ?? email?.id;
         setSelectedEmailOverride(null);
-        setSelectedEmailUid(email.uid);
+        setSelectedEmailUid(targetUid);
+        const unread = typeof isEmailRead === 'function'
+          ? !isEmailRead(targetUid, email)
+          : (!email?.isRead && !email?.read);
+        if (unread && handleMarkRead && targetUid !== undefined && targetUid !== null) {
+          handleMarkRead(targetUid, true, email);
+        }
       }}
       email={selectedEmail}
       onBack={() => {
@@ -176,7 +208,7 @@ const Snoozed = ({ searchQuery }) => {
           className="ml-2 text-xs font-normal"
           style={{ color: theme.subText }}
         >
-          ({visibleEmails.length})
+          ({dateFilter && dateFilter !== 'ALL' ? visibleEmails.length : Math.max(totalEmails || 0, visibleEmails.length)})
         </span>
       </h2>
       <button

@@ -7,6 +7,18 @@
 
 const SNOOZE_STORAGE_KEY = 'bnx_snoozed_emails';
 
+const normalizeSnoozeMsgId = (val) => (
+  val ? String(val).replace(/^<|>$/g, '').trim().toLowerCase() : ''
+);
+
+const emitSnoozeStorageChange = () => {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent('bnx_snoozed_changed'));
+    } catch { }
+  }
+};
+
 /**
  * Generates a clean user-scoped key for localStorage.
  */
@@ -64,14 +76,21 @@ export const parseLocalDatetimeString = (dtStr) => {
 export const getSnoozeOptions = (baseDate = new Date()) => {
   const now = new Date(baseDate);
 
-  // 1. Later today:
-  const laterToday = new Date(now);
+  // 1. Later today: stay strictly within the user's current local calendar day
+  let laterToday = new Date(now);
   if (now.getHours() < 17) {
     laterToday.setHours(18, 0, 0, 0);
-  } else if (now.getHours() < 21) {
-    laterToday.setHours(now.getHours() + 3, 0, 0, 0);
   } else {
-    laterToday.setHours(now.getHours() + 2, 0, 0, 0);
+    laterToday.setHours(now.getHours() + 3, 0, 0, 0);
+    if (laterToday.toDateString() !== now.toDateString()) {
+      const lateTodayCutoff = new Date(now);
+      lateTodayCutoff.setHours(23, 30, 0, 0);
+      if (lateTodayCutoff.getTime() > now.getTime() + 15 * 60 * 1000) {
+        laterToday = lateTodayCutoff;
+      } else {
+        laterToday = null;
+      }
+    }
   }
 
   // 2. Tomorrow: 8:00 AM
@@ -93,12 +112,9 @@ export const getSnoozeOptions = (baseDate = new Date()) => {
   thisWeekend.setDate(now.getDate() + daysToSaturday);
   thisWeekend.setHours(8, 0, 0, 0);
 
-  // 4. Next week: Next Monday 8:00 AM
+  // 4. Next week: Next Monday 8:00 AM (never today even on Monday before 8 AM)
   const nextWeek = new Date(now);
-  let daysToMonday = (1 - currentDay + 7) % 7;
-  if (daysToMonday === 0) {
-    daysToMonday = now.getHours() < 8 ? 0 : 7;
-  }
+  const daysToMonday = ((1 - currentDay + 7) % 7) || 7;
   nextWeek.setDate(now.getDate() + daysToMonday);
   nextWeek.setHours(8, 0, 0, 0);
 
@@ -111,15 +127,18 @@ export const getSnoozeOptions = (baseDate = new Date()) => {
     return `${weekday}, ${hours}:${minutes} ${ampm}`;
   };
 
-  return [
-    {
+  const options = [];
+  if (laterToday && laterToday.getTime() > now.getTime()) {
+    options.push({
       id: "later_today",
       key: "later_today",
       label: "Later today",
       time: laterToday,
       date: laterToday,
       display: formatDisplay(laterToday),
-    },
+    });
+  }
+  options.push(
     {
       id: "tomorrow",
       key: "tomorrow",
@@ -143,8 +162,9 @@ export const getSnoozeOptions = (baseDate = new Date()) => {
       time: nextWeek,
       date: nextWeek,
       display: formatDisplay(nextWeek),
-    },
-  ];
+    }
+  );
+  return options;
 };
 
 /**
@@ -203,8 +223,9 @@ export const getStoredSnoozedList = (userEmail) => {
  */
 export const getEmailCanonicalId = (email) => {
   if (!email) return '';
-  if (email.messageId && String(email.messageId).trim()) {
-    return `msg:${String(email.messageId).trim()}`;
+  const msgId = normalizeSnoozeMsgId(email.messageId);
+  if (msgId) {
+    return `msg:${msgId}`;
   }
   if (email.originalUid && String(email.originalUid).trim()) {
     return `uid:${String(email.originalUid).trim()}`;
@@ -233,7 +254,7 @@ export const deduplicateSnoozedEmails = (emails = []) => {
 
   for (const email of emails) {
     if (!email) continue;
-    const msgId = email.messageId ? String(email.messageId).trim() : '';
+    const msgId = normalizeSnoozeMsgId(email.messageId);
     const origUid = email.originalUid ? String(email.originalUid).trim() : '';
     const uid = (email.uid ?? email.id) !== undefined && (email.uid ?? email.id) !== null ? String(email.uid ?? email.id).trim() : '';
     const canon = getEmailCanonicalId(email);
@@ -277,13 +298,13 @@ export const isEmailCurrentlySnoozed = (email, userEmail) => {
 
   const now = Date.now();
   const uidStr = String(email.uid ?? email.id ?? '');
-  const msgId = email.messageId ? String(email.messageId).trim() : '';
+  const msgId = normalizeSnoozeMsgId(email.messageId);
 
   // 3. Check storage for active record
   const list = getStoredSnoozedList(userEmail);
   const stored = list.find(item => {
     if (uidStr && (String(item.uid) === uidStr || String(item.originalUid) === uidStr)) return true;
-    if (msgId && item.messageId && item.messageId === msgId) return true;
+    if (msgId && normalizeSnoozeMsgId(item.messageId) === msgId) return true;
     if (item.subject && email.subject && item.subject.trim() === email.subject.trim()) {
       const itemSender = (item.from || '').toLowerCase();
       const emailSender = (email.from || email.senderEmail || '').toLowerCase();
@@ -373,9 +394,10 @@ export const saveSnoozedEmail = (userEmail, { email, wakeUpAt, originalFolderNam
   };
 
   // Remove any previous record matching this email by UID, originalUid, messageId, or subject+sender
+  const normMsgId = normalizeSnoozeMsgId(messageId);
   const filtered = existing.filter(item => {
     if (uid && (String(item.uid) === uid || String(item.originalUid) === uid)) return false;
-    if (messageId && item.messageId && item.messageId === messageId) return false;
+    if (normMsgId && normalizeSnoozeMsgId(item.messageId) === normMsgId) return false;
     if (item.subject && email.subject && item.subject.trim() === email.subject.trim()) {
       const itemSender = (item.from || '').toLowerCase();
       const emailSender = (email.from || email.senderEmail || '').toLowerCase();
@@ -389,6 +411,7 @@ export const saveSnoozedEmail = (userEmail, { email, wakeUpAt, originalFolderNam
   filtered.push(record);
   try {
     localStorage.setItem(userKey, JSON.stringify(filtered));
+    emitSnoozeStorageChange();
   } catch (e) {
     console.error('Failed to save snoozed email to localStorage:', e);
   }
@@ -397,11 +420,49 @@ export const saveSnoozedEmail = (userEmail, { email, wakeUpAt, originalFolderNam
 };
 
 /**
+ * Updates persisted read/unread status inside snooze records without overwriting snooze schedule.
+ */
+export const updateSnoozedEmailReadState = (userEmail, identifier, isRead, messageId = '') => {
+  if ((identifier === undefined || identifier === null || identifier === '') && !messageId) return;
+  const strId = identifier !== undefined && identifier !== null ? String(identifier).trim() : '';
+  const normMsgId = normalizeSnoozeMsgId(messageId || (strId.includes('@') ? strId : ''));
+  const userKey = getUserSnoozeKey(userEmail);
+  const list = getStoredSnoozedList(userEmail);
+  if (!list.length) return;
+
+  let changed = false;
+  const updated = list.map(item => {
+    const match = (
+      (strId && (String(item.uid) === strId || String(item.originalUid) === strId)) ||
+      (normMsgId && normalizeSnoozeMsgId(item.messageId) === normMsgId)
+    );
+    if (!match) return item;
+    changed = true;
+    const nextRead = Boolean(isRead);
+    return {
+      ...item,
+      isRead: nextRead,
+      emailData: item.emailData
+        ? { ...item.emailData, isRead: nextRead, read: nextRead }
+        : item.emailData
+    };
+  });
+
+  if (changed) {
+    try {
+      localStorage.setItem(userKey, JSON.stringify(updated));
+      emitSnoozeStorageChange();
+    } catch (e) {}
+  }
+};
+
+/**
  * Marks a snoozed email as unsnoozed in localStorage.
  */
 export const markEmailUnsnoozed = (userEmail, identifier) => {
   if (!identifier && identifier !== 0) return null;
   const strId = String(identifier).trim();
+  const normId = normalizeSnoozeMsgId(strId);
   const userKey = getUserSnoozeKey(userEmail);
   const list = getStoredSnoozedList(userEmail);
 
@@ -410,7 +471,7 @@ export const markEmailUnsnoozed = (userEmail, identifier) => {
     const match = (
       String(item.uid) === strId ||
       String(item.originalUid) === strId ||
-      (item.messageId && item.messageId === strId)
+      (normId && normalizeSnoozeMsgId(item.messageId) === normId)
     );
     if (match) {
       target = { ...item, status: 'unsnoozed', unsnoozedAt: new Date().toISOString() };
@@ -421,6 +482,7 @@ export const markEmailUnsnoozed = (userEmail, identifier) => {
 
   try {
     localStorage.setItem(userKey, JSON.stringify(updated));
+    emitSnoozeStorageChange();
   } catch (e) {}
 
   return target;
@@ -432,6 +494,7 @@ export const markEmailUnsnoozed = (userEmail, identifier) => {
 export const markEmailReturned = (userEmail, identifier) => {
   if (!identifier && identifier !== 0) return null;
   const strId = String(identifier).trim();
+  const normId = normalizeSnoozeMsgId(strId);
   const userKey = getUserSnoozeKey(userEmail);
   const list = getStoredSnoozedList(userEmail);
 
@@ -440,7 +503,7 @@ export const markEmailReturned = (userEmail, identifier) => {
     const match = (
       String(item.uid) === strId ||
       String(item.originalUid) === strId ||
-      (item.messageId && item.messageId === strId)
+      (normId && normalizeSnoozeMsgId(item.messageId) === normId)
     );
     if (match) {
       target = { ...item, status: 'returned', returnedAt: new Date().toISOString() };
@@ -451,6 +514,7 @@ export const markEmailReturned = (userEmail, identifier) => {
 
   try {
     localStorage.setItem(userKey, JSON.stringify(updated));
+    emitSnoozeStorageChange();
   } catch (e) {}
 
   return target;
@@ -462,6 +526,7 @@ export const markEmailReturned = (userEmail, identifier) => {
 export const removeSnoozedEmail = (userEmail, identifier) => {
   if (!identifier && identifier !== 0) return;
   const strId = String(identifier).trim();
+  const normId = normalizeSnoozeMsgId(strId);
   const userKey = getUserSnoozeKey(userEmail);
   const list = getStoredSnoozedList(userEmail);
 
@@ -469,12 +534,13 @@ export const removeSnoozedEmail = (userEmail, identifier) => {
     return !(
       String(item.uid) === strId ||
       String(item.originalUid) === strId ||
-      (item.messageId && item.messageId === strId)
+      (normId && normalizeSnoozeMsgId(item.messageId) === normId)
     );
   });
 
   try {
     localStorage.setItem(userKey, JSON.stringify(filtered));
+    emitSnoozeStorageChange();
   } catch (e) {}
 };
 
@@ -492,11 +558,11 @@ export const isEmailReturnedOrUnsnoozed = (email, userEmail) => {
   if (!email) return false;
   const list = getStoredSnoozedList(userEmail);
   const uid = String(email.uid ?? email.id ?? '');
-  const messageId = email.messageId || '';
+  const messageId = normalizeSnoozeMsgId(email.messageId);
 
   const found = list.find(item => {
     if (uid && (String(item.uid) === uid || String(item.originalUid) === uid)) return true;
-    if (messageId && item.messageId && item.messageId === messageId) return true;
+    if (messageId && normalizeSnoozeMsgId(item.messageId) === messageId) return true;
     return false;
   });
 
@@ -514,11 +580,11 @@ export const getSnoozeMetadata = (email, userEmail) => {
   if (!email) return null;
   const list = getStoredSnoozedList(userEmail);
   const uid = String(email.uid ?? email.id ?? '');
-  const messageId = email.messageId || '';
+  const messageId = normalizeSnoozeMsgId(email.messageId);
 
   return list.find(item => {
     if (uid && (String(item.uid) === uid || String(item.originalUid) === uid)) return true;
-    if (messageId && item.messageId && item.messageId === messageId) return true;
+    if (messageId && normalizeSnoozeMsgId(item.messageId) === messageId) return true;
     return false;
   }) || null;
 };
@@ -549,6 +615,81 @@ export const getDueSnoozedEmails = (userEmail) => {
  * 4. Deduplicates strictly by messageId or UID.
  * 5. Orders by scheduled return date/time ascending.
  */
+/**
+ * Reconciles locally cached snooze entries against authoritative server Snoozed list.
+ * Keeps UIDs & read status accurate and drops stale records removed on other devices/tabs.
+ */
+export const reconcileSnoozedWithServer = (apiEmails = [], userEmail, options = {}) => {
+  const { pruneMissing = false } = options || {};
+  const userKey = getUserSnoozeKey(userEmail);
+  const list = getStoredSnoozedList(userEmail);
+  if (!list.length) return;
+
+  const now = Date.now();
+  const findMatch = (item) => {
+    const iUid = String(item.uid ?? '');
+    const iOrig = String(item.originalUid ?? '');
+    const iMsgId = normalizeSnoozeMsgId(item.messageId);
+    return (apiEmails || []).find(apiEmail => {
+      if (!apiEmail) return false;
+      const aUid = String(apiEmail.uid ?? apiEmail.id ?? '');
+      const aMsgId = normalizeSnoozeMsgId(apiEmail.messageId);
+      if (aUid && (aUid === iUid || aUid === iOrig)) return true;
+      if (iMsgId && aMsgId && iMsgId === aMsgId) return true;
+      if (item.subject && apiEmail.subject && item.subject.trim() === apiEmail.subject.trim()) {
+        const iFrom = (item.from || '').toLowerCase();
+        const aFrom = (apiEmail.from || apiEmail.senderEmail || '').toLowerCase();
+        if (iFrom && aFrom && (iFrom.includes(aFrom) || aFrom.includes(iFrom))) return true;
+      }
+      return false;
+    });
+  };
+
+  let changed = false;
+  const nextList = [];
+  for (const item of list) {
+    const matched = findMatch(item);
+    if (matched) {
+      const apiUid = String(matched.uid ?? matched.id ?? item.uid ?? '');
+      const apiRead = matched.isRead !== undefined ? Boolean(matched.isRead) : (matched.read !== undefined ? Boolean(matched.read) : item.isRead);
+      const nextUid = apiUid || item.uid;
+      if (nextUid !== item.uid || apiRead !== item.isRead) {
+        changed = true;
+        nextList.push({
+          ...item,
+          uid: nextUid,
+          isRead: apiRead,
+          emailData: item.emailData ? { ...item.emailData, uid: nextUid, isRead: apiRead, read: apiRead } : item.emailData
+        });
+      } else {
+        nextList.push(item);
+      }
+    } else if (pruneMissing && item.status === 'snoozed') {
+      const snoozedAtMs = item.snoozedAt ? new Date(item.snoozedAt).getTime() : 0;
+      if (snoozedAtMs && (now - snoozedAtMs) < 15000) {
+        nextList.push(item);
+      } else {
+        changed = true;
+      }
+    } else if (pruneMissing && (item.status === 'returned' || item.status === 'unsnoozed')) {
+      const actionAtMs = new Date(item.returnedAt || item.unsnoozedAt || 0).getTime();
+      if (actionAtMs && (now - actionAtMs) < 120000) {
+        nextList.push(item);
+      } else {
+        changed = true;
+      }
+    } else {
+      nextList.push(item);
+    }
+  }
+
+  if (changed) {
+    try {
+      localStorage.setItem(userKey, JSON.stringify(nextList));
+    } catch (e) {}
+  }
+};
+
 export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
   const { includeLocalAdditions = true } = options || {};
   const list = getStoredSnoozedList(userEmail);
@@ -574,12 +715,12 @@ export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
     if (isEmailReturnedOrUnsnoozed(apiEmail, userEmail)) return;
 
     const uidStr = String(apiEmail.uid ?? apiEmail.id ?? '');
-    const msgId = apiEmail.messageId ? String(apiEmail.messageId).trim() : '';
+    const msgId = normalizeSnoozeMsgId(apiEmail.messageId);
 
     // Match with storage
     const stored = list.find(item => {
       if (uidStr && (String(item.uid) === uidStr || String(item.originalUid) === uidStr)) return true;
-      if (msgId && item.messageId && item.messageId === msgId) return true;
+      if (msgId && normalizeSnoozeMsgId(item.messageId) === msgId) return true;
       if (item.subject && apiEmail.subject && item.subject.trim() === apiEmail.subject.trim()) {
         const itemSender = (item.from || '').toLowerCase();
         const apiSender = (apiEmail.from || apiEmail.senderEmail || '').toLowerCase();
@@ -597,19 +738,29 @@ export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
       }
       if (stored.uid) matchedStoredKeys.add(String(stored.uid));
       if (stored.originalUid) matchedStoredKeys.add(String(stored.originalUid));
-      if (stored.messageId) matchedStoredKeys.add(stored.messageId);
+      if (stored.messageId) matchedStoredKeys.add(normalizeSnoozeMsgId(stored.messageId));
       if (uidStr) matchedStoredKeys.add(uidStr);
       if (msgId) matchedStoredKeys.add(msgId);
 
+      const apiHasRead = apiEmail.isRead !== undefined || apiEmail.read !== undefined;
+      const resolvedRead = apiHasRead
+        ? Boolean(apiEmail.isRead ?? apiEmail.read)
+        : (stored.isRead !== undefined ? Boolean(stored.isRead) : Boolean(stored.emailData?.isRead ?? stored.emailData?.read));
+      const mergedLabels = Array.isArray(apiEmail.labels) && apiEmail.labels.length > 0
+        ? apiEmail.labels
+        : (stored.emailData?.labels || []);
       const merged = {
-        ...apiEmail,
         ...stored.emailData,
+        ...apiEmail,
         uid: apiEmail.uid || stored.uid,
         originalUid: stored.originalUid || stored.uid,
+        labels: mergedLabels,
+        isRead: resolvedRead,
+        read: resolvedRead,
         wakeUpAt: stored.wakeUpAt,
         snoozedUntil: stored.wakeUpAt,
         snoozeUntil: stored.wakeUpAt,
-        originalFolderName: stored.originalFolderName || 'INBOX',
+        originalFolderName: apiEmail.originalFolderName || stored.originalFolderName || 'INBOX',
         isSnoozed: true,
         folderName: 'Snoozed',
       };
@@ -641,15 +792,16 @@ export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
 
   // 2. Add active snoozed emails from storage not yet reflected in backend response
   activeRecords.forEach(stored => {
+    const normStoredMsg = normalizeSnoozeMsgId(stored.messageId);
     const isAlreadyMatched = (
       (stored.uid && matchedStoredKeys.has(String(stored.uid))) ||
       (stored.originalUid && matchedStoredKeys.has(String(stored.originalUid))) ||
-      (stored.messageId && matchedStoredKeys.has(stored.messageId))
+      (normStoredMsg && matchedStoredKeys.has(normStoredMsg))
     );
     if (!isAlreadyMatched) {
       if (stored.uid) matchedStoredKeys.add(String(stored.uid));
       if (stored.originalUid) matchedStoredKeys.add(String(stored.originalUid));
-      if (stored.messageId) matchedStoredKeys.add(stored.messageId);
+      if (normStoredMsg) matchedStoredKeys.add(normStoredMsg);
       result.push({
         ...stored.emailData,
         uid: stored.uid || stored.originalUid,
@@ -702,7 +854,7 @@ export const syncInboxList = (apiEmails = [], userEmail, options = {}) => {
     }
 
     const uidStr = String(apiEmail.uid ?? apiEmail.id ?? '');
-    const msgId = apiEmail.messageId ? String(apiEmail.messageId).trim() : '';
+    const msgId = normalizeSnoozeMsgId(apiEmail.messageId);
     const canon = getEmailCanonicalId(apiEmail);
 
     const isSeen = (
@@ -719,15 +871,21 @@ export const syncInboxList = (apiEmails = [], userEmail, options = {}) => {
     }
   });
 
-  // 2. Re-insert returned or unsnoozed emails only on page 1 so older pages are never polluted
+  // 2. Re-insert recently returned or unsnoozed emails only on page 1 so older pages/deleted items are never polluted
+  const RECENT_RETURN_WINDOW_MS = 120000;
   const returnedOrUnsnoozed = includeReturned ? list.filter(item => {
-    if (item.status === 'snoozed' && item.wakeUpTime <= now) return true;
-    if (item.status === 'returned' || item.status === 'unsnoozed') return true;
+    if (item.status === 'snoozed' && item.wakeUpTime <= now) {
+      return (now - item.wakeUpTime) <= RECENT_RETURN_WINDOW_MS;
+    }
+    if (item.status === 'returned' || item.status === 'unsnoozed') {
+      const actionTs = new Date(item.returnedAt || item.unsnoozedAt || item.wakeUpAt || 0).getTime();
+      return actionTs > 0 && (now - actionTs) <= RECENT_RETURN_WINDOW_MS;
+    }
     return false;
   }) : [];
 
   returnedOrUnsnoozed.forEach(item => {
-    const msgId = item.messageId ? String(item.messageId).trim() : '';
+    const msgId = normalizeSnoozeMsgId(item.messageId);
     const origUid = item.originalUid ? String(item.originalUid).trim() : '';
     const uid = item.uid ? String(item.uid).trim() : '';
 

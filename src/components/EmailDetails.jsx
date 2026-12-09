@@ -1124,7 +1124,8 @@ const EmailDetails = ({
         } else {
           topPosition = rect.bottom + 6;
         }
-        const rightPosition = Math.max(12, window.innerWidth - rect.right);
+        const maxRight = Math.max(8, window.innerWidth - 264);
+        const rightPosition = Math.max(8, Math.min(maxRight, window.innerWidth - rect.right));
         setLabelsCoords({ top: topPosition, right: rightPosition });
       }
     };
@@ -1149,7 +1150,8 @@ const EmailDetails = ({
         } else {
           topPosition = rect.bottom + 6;
         }
-        const rightPosition = Math.max(12, window.innerWidth - rect.right);
+        const maxRight = Math.max(8, window.innerWidth - 264);
+        const rightPosition = Math.max(8, Math.min(maxRight, window.innerWidth - rect.right));
         setSnoozeCoords({ top: topPosition, right: rightPosition });
       }
     };
@@ -1181,7 +1183,8 @@ const EmailDetails = ({
       } else {
         topPosition = rect.bottom + 6;
       }
-      const rightPosition = Math.max(12, window.innerWidth - rect.right);
+      const maxRight = Math.max(8, window.innerWidth - 264);
+      const rightPosition = Math.max(8, Math.min(maxRight, window.innerWidth - rect.right));
       setSnoozeCoords({ top: topPosition, right: rightPosition });
     }
     setShowSnooze(true);
@@ -1190,40 +1193,60 @@ const EmailDetails = ({
 
   const handleSnoozeOption = async (targetUid, isoDate) => {
     if (isSnoozing) return;
+    const prevSnoozed = isLocallySnoozed;
+    const prevUntil = localSnoozeUntil;
     setIsSnoozing(true);
     try {
       setIsLocallySnoozed(true);
       setLocalSnoozeUntil(isoDate);
       setShowSnooze(false);
       setCustomSnooze(false);
+      let ok = true;
       if (snoozeAction) {
         const targetFolder = email?.folderName || currentFolder || 'INBOX';
-        await snoozeAction(targetUid || email?.uid || email?.id, isoDate, targetFolder, email);
+        ok = await snoozeAction(targetUid || email?.uid || email?.id, isoDate, targetFolder, email);
+      }
+      if (ok === false) {
+        setIsLocallySnoozed(prevSnoozed);
+        setLocalSnoozeUntil(prevUntil);
+        return;
       }
       if (handleClose) {
         handleClose();
       }
     } catch (err) {
       console.error("Snooze error:", err);
+      setIsLocallySnoozed(prevSnoozed);
+      setLocalSnoozeUntil(prevUntil);
     } finally {
       setIsSnoozing(false);
     }
   };
 
   const handleUnsnoozeOption = async () => {
+    const prevSnoozed = isLocallySnoozed;
+    const prevUntil = localSnoozeUntil;
     try {
       setIsLocallySnoozed(false);
       setLocalSnoozeUntil(null);
       setShowSnooze(false);
       setCustomSnooze(false);
+      let ok = true;
       if (unsnoozeAction) {
-        await unsnoozeAction(email?.uid || email?.id, email);
+        ok = await unsnoozeAction(email?.uid || email?.id, email);
+      }
+      if (ok === false) {
+        setIsLocallySnoozed(prevSnoozed);
+        setLocalSnoozeUntil(prevUntil);
+        return;
       }
       if (handleClose) {
         handleClose();
       }
     } catch (err) {
       console.error("Unsnooze error:", err);
+      setIsLocallySnoozed(prevSnoozed);
+      setLocalSnoozeUntil(prevUntil);
     }
   };
 
