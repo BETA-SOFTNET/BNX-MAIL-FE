@@ -628,21 +628,21 @@ const CommentMessageItem = React.memo(({
 
   return (
     <div className="flex justify-start animate-in fade-in slide-in-from-bottom-2 duration-300 comment-card printable-item print:mb-3">
-      <div className="max-w-[85%] sm:max-w-[75%] print:max-w-full flex flex-col items-start">
+      <div className="max-w-[85%] sm:max-w-[75%] print:max-w-full flex flex-col items-start min-w-0">
         <span className="text-[10px] font-bold mb-1 ml-2 opacity-60 print:opacity-100 print:text-gray-700 print:text-[11px]" style={{ color: theme.subText }}>
           {senderName}
         </span>
-        <div className="flex flex-col w-fit print:w-full">
-          <div className="flex items-center gap-1.5 group/comment">
+        <div className="flex flex-col w-fit max-w-full min-w-0 print:w-full">
+          <div className="flex items-center gap-1.5 group/comment max-w-full min-w-0">
             <div 
-              className={`px-4 py-2.5 rounded-2xl shadow-sm relative print:rounded-xl print:border print:border-gray-300 print:bg-white print:text-black print:shadow-none ${
+              className={`px-4 py-2.5 rounded-2xl shadow-sm relative min-w-0 max-w-full overflow-hidden print:rounded-xl print:border print:border-gray-300 print:bg-white print:text-black print:shadow-none ${
                 isMe 
                   ? 'bg-primary text-white rounded-tr-sm' 
                   : 'bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-200 border border-gray-100 dark:border-gray-700 rounded-tl-sm'
               }`}
             >
               {hasText ? (
-                <p className={`text-[14px] leading-relaxed whitespace-pre-wrap colab-comment-text print:text-black ${atts.length > 0 ? 'mb-2.5' : ''}`}>
+                <p className={`text-[14px] leading-relaxed whitespace-pre-wrap break-words colab-comment-text print:text-black ${atts.length > 0 ? 'mb-2.5' : ''}`}>
                   {msgContent}
                 </p>
               ) : null}
@@ -666,13 +666,13 @@ const CommentMessageItem = React.memo(({
 
             {/* Action buttons (Delete) for sender or admin */}
             {canDelete && (
-              <div className="opacity-0 group-hover/comment:opacity-100 focus-within:opacity-100 transition-opacity flex items-center shrink-0 printable-conversation-no-print">
+              <div className="opacity-100 md:opacity-0 md:group-hover/comment:opacity-100 md:focus-within:opacity-100 casbox-action-icon transition-opacity flex items-center shrink-0 printable-conversation-no-print">
                 <button
                   type="button"
                   onClick={() => onDelete && onDelete(msg)}
                   title="Delete message"
                   aria-label="Delete message"
-                  className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  className="p-1.5 min-w-[28px] min-h-[28px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-lg text-gray-400 hover:text-red-500 hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
                 >
                   <MdDeleteOutline size={16} />
                 </button>

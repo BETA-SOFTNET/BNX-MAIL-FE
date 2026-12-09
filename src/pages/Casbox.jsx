@@ -1,5 +1,5 @@
 import { useTranslation } from "../context/LanguageContext";
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 import { useTheme } from "../context/ThemeContext";
@@ -1020,7 +1020,7 @@ const Casbox = () => {
   const [showFullEmojiPicker, setShowFullEmojiPicker] = useState(false);
   const [emojiSearchTerm, setEmojiSearchTerm] = useState("");
   const [activeEmojiCategory, setActiveEmojiCategory] = useState("smileys");
-  const [reactionPickerPlacement, setReactionPickerPlacement] = useState({ placement: 'above', align: 'left' });
+  const [reactionPickerPlacement, setReactionPickerPlacement] = useState({ placement: 'above', align: 'left', portalStyle: null });
   const [reactionsMap, setReactionsMap] = useState(() => {
     try {
       const saved = localStorage.getItem('bnx_casbox_reactions');
@@ -1030,8 +1030,8 @@ const Casbox = () => {
     }
   });
 
-  // Calculate emoji reaction picker placement (above vs below, left vs right) to avoid clipping and viewport overflow
-  useEffect(() => {
+  // Calculate emoji reaction picker placement (above vs below, left vs right, plus viewport-clamped portal on mobile)
+  useLayoutEffect(() => {
     if (!activeReactionMsgId) return;
 
     const updatePlacement = () => {
@@ -1051,7 +1051,25 @@ const Casbox = () => {
       const placement = spaceAbove >= requiredHeight || spaceAbove >= spaceBelow ? 'above' : 'below';
       const align = spaceRight >= requiredWidth ? 'left' : 'right';
 
-      setReactionPickerPlacement({ placement, align });
+      let portalStyle = null;
+      if (typeof window !== 'undefined' && window.innerWidth < 768) {
+        const margin = 8;
+        const maxAvailableW = Math.max(200, window.innerWidth - margin * 2);
+        const estimatedWidth = Math.min(showFullEmojiPicker ? 288 : 260, maxAvailableW);
+        const clampedLeft = Math.max(
+          margin,
+          Math.min(Math.round(msgRect.left), window.innerWidth - estimatedWidth - margin)
+        );
+        if (placement === 'below') {
+          const top = Math.max(margin, Math.min(window.innerHeight - 60, Math.round(msgRect.bottom + 6)));
+          portalStyle = { top, left: clampedLeft, maxWidth: maxAvailableW };
+        } else {
+          const bottom = Math.max(margin, Math.min(window.innerHeight - 60, Math.round(window.innerHeight - msgRect.top + 6)));
+          portalStyle = { bottom, left: clampedLeft, maxWidth: maxAvailableW };
+        }
+      }
+
+      setReactionPickerPlacement({ placement, align, portalStyle });
     };
 
     updatePlacement();
@@ -8142,7 +8160,7 @@ const Casbox = () => {
                                 e.stopPropagation();
                                 handleToggleStarMessage(msg);
                               }}
-                              className="p-1 rounded-full text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/10 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+                              className="p-1 rounded-full text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/10 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity cursor-pointer shrink-0 casbox-action-icon"
                               title="Unstar message"
                             >
                               <MdClose size={14} />
@@ -8249,140 +8267,172 @@ const Casbox = () => {
                       <div className="flex-1 flex flex-col items-start min-w-0">
                         <div
                           id={`casbox-msg-${msgUniqueId}`}
-                          className={`max-w-[92%] sm:max-w-[85%] flex flex-col items-start min-w-0 rounded-2xl transition-all duration-500 relative ${highlightedMessageId === msgUniqueId ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-white dark:ring-offset-[#121212] bg-blue-100/60 dark:bg-blue-900/40 p-1 -m-1 shadow-md scale-[1.01]' : ''
+                          className={`max-w-full sm:max-w-[85%] flex flex-col items-start min-w-0 rounded-2xl transition-all duration-500 relative ${highlightedMessageId === msgUniqueId ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-white dark:ring-offset-[#121212] bg-blue-100/60 dark:bg-blue-900/40 p-1 -m-1 shadow-md scale-[1.01]' : ''
                             }`}
                         >
-                          {/* Quick Reaction Floating Bar & Full Picker Anchored Directly Above/Below Message */}
-                          {activeReactionMsgId === msgUniqueId && (
-                            <div
-                              ref={reactionBarRef}
-                              className={`absolute z-50 flex flex-col ${reactionPickerPlacement.placement === 'below'
-                                ? 'top-full mt-1.5'
-                                : 'bottom-full mb-1.5'
-                                } ${reactionPickerPlacement.align === 'right'
-                                  ? 'right-0 items-end'
-                                  : 'left-0 items-start'
-                                }`}
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {/* Quick Reactions Pill */}
-                              <div className="bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-700 rounded-full shadow-lg px-2 sm:px-2.5 py-1 flex items-center gap-1 sm:gap-1.5 select-none animate-in fade-in zoom-in-95 duration-150 max-w-[calc(100vw-3.5rem)] overflow-x-auto hidden-scrollbar">
-                                {QUICK_REACTIONS.map((emoji) => {
-                                  const isSelected = (reactionsMap[msgUniqueId]?.[emoji] || []).some(u => typeof u === 'string' && u.trim() === currentUserId);
-                                  return (
-                                    <button
-                                      key={emoji}
-                                      type="button"
-                                      onClick={() => handleToggleReaction(msgUniqueId, emoji)}
-                                      className={`w-7 h-7 flex items-center justify-center text-lg leading-none casbox-emoji-font hover:scale-125 active:scale-95 transition-all cursor-pointer rounded-full ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
-                                        }`}
-                                      title={isSelected ? `${emoji} (Click to remove)` : emoji}
-                                    >
-                                      {emoji}
-                                    </button>
-                                  );
-                                })}
-                                <button
-                                  type="button"
-                                  onClick={() => setShowFullEmojiPicker(prev => !prev)}
-                                  className={`w-6 h-6 flex items-center justify-center rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer text-sm font-bold ${showFullEmojiPicker ? 'bg-black/10 dark:bg-white/20 text-gray-900 dark:text-white' : ''
-                                    }`}
-                                  title="More emojis"
-                                >
-                                  <MdAdd size={16} />
-                                </button>
-                              </div>
-
-                              {/* Full Emoji Picker */}
-                              {showFullEmojiPicker && (
-                                <div
-                                  className={`w-72 sm:w-80 max-w-[calc(100vw-3.5rem)] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-700 rounded-2xl shadow-2xl p-2.5 sm:p-3 z-50 flex flex-col animate-in fade-in duration-200 ${reactionPickerPlacement.placement === 'below' ? 'mt-1.5' : 'mb-1.5 order-first'
-                                    }`}
-                                  style={{ borderColor: theme?.border || '#e2e8f0' }}
-                                >
-                                  {/* Search bar */}
-                                  <div className="relative mb-2">
-                                    <input
-                                      type="text"
-                                      placeholder="Search emoji..."
-                                      value={emojiSearchTerm}
-                                      onChange={(e) => setEmojiSearchTerm(e.target.value)}
-                                      className="w-full pl-3 pr-8 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/50 focus:outline-none focus:ring-1 focus:ring-blue-500 text-gray-800 dark:text-gray-200"
-                                    />
-                                    <MdSearch className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
-                                  </div>
-
-                                  {/* Category Tabs */}
-                                  <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-1.5 mb-2 px-1">
-                                    {EMOJI_CATEGORIES.map(cat => (
+                          {/* Quick Reaction Floating Bar & Full Picker Anchored Directly Above/Below Message (Portaled on mobile to prevent viewport clipping) */}
+                          {activeReactionMsgId === msgUniqueId && (() => {
+                            const reactionBarInner = (
+                              <>
+                                {/* Quick Reactions Pill */}
+                                <div className="bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-700 rounded-full shadow-lg px-2 sm:px-2.5 py-1 flex items-center gap-1 sm:gap-1.5 select-none animate-in fade-in zoom-in-95 duration-150 max-w-[calc(100vw-16px)] sm:max-w-[calc(100vw-3.5rem)] overflow-x-auto hidden-scrollbar">
+                                  {QUICK_REACTIONS.map((emoji) => {
+                                    const isSelected = (reactionsMap[msgUniqueId]?.[emoji] || []).some(u => typeof u === 'string' && u.trim() === currentUserId);
+                                    return (
                                       <button
-                                        key={cat.id}
+                                        key={emoji}
                                         type="button"
-                                        onClick={() => { setActiveEmojiCategory(cat.id); setEmojiSearchTerm(''); }}
-                                        className={`p-1 rounded-lg text-sm leading-none casbox-emoji-font hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${activeEmojiCategory === cat.id && !emojiSearchTerm ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 scale-110' : 'text-gray-500 opacity-70 hover:opacity-100'
+                                        onClick={() => handleToggleReaction(msgUniqueId, emoji)}
+                                        className={`w-7 h-7 flex items-center justify-center text-lg leading-none casbox-emoji-font hover:scale-125 active:scale-95 transition-all cursor-pointer rounded-full ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
                                           }`}
-                                        title={cat.name}
+                                        title={isSelected ? `${emoji} (Click to remove)` : emoji}
                                       >
-                                        {cat.icon}
+                                        {emoji}
                                       </button>
-                                    ))}
-                                  </div>
-
-                                  {/* Category Title */}
-                                  <div className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-2 px-1">
-                                    {emojiSearchTerm ? `Search results for "${emojiSearchTerm}"` : (EMOJI_CATEGORIES.find(c => c.id === activeEmojiCategory)?.name || 'Smileys & People')}
-                                  </div>
-
-                                  {/* Emoji Grid */}
-                                  <div className="grid grid-cols-8 gap-1 justify-items-center max-h-48 overflow-y-auto overflow-x-hidden hidden-scrollbar px-0.5">
-                                    {(() => {
-                                      const term = emojiSearchTerm.trim().toLowerCase();
-                                      let list = [];
-                                      if (term) {
-                                        EMOJI_CATEGORIES.forEach(c => {
-                                          c.emojis.forEach(e => {
-                                            if (e.name.toLowerCase().includes(term) && !list.some(x => x.emoji === e.emoji)) {
-                                              list.push(e);
-                                            }
-                                          });
-                                        });
-                                      } else {
-                                        const cat = EMOJI_CATEGORIES.find(c => c.id === activeEmojiCategory) || EMOJI_CATEGORIES[0];
-                                        list = cat.emojis;
-                                      }
-
-                                      if (list.length === 0) {
-                                        return (
-                                          <div className="col-span-8 py-6 text-center text-xs text-gray-400">
-                                            No emojis found
-                                          </div>
-                                        );
-                                      }
-
-                                      return list.map(item => {
-                                        const isSelected = (reactionsMap[msgUniqueId]?.[item.emoji] || []).some(u => typeof u === 'string' && u.trim() === currentUserId);
-                                        return (
-                                          <button
-                                            key={item.emoji + item.name}
-                                            type="button"
-                                            onClick={() => handleToggleReaction(msgUniqueId, item.emoji)}
-                                            className={`w-full h-8 min-w-0 flex items-center justify-center text-lg leading-none casbox-emoji-font rounded-lg hover:scale-125 transition-all cursor-pointer select-none overflow-hidden p-0 ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
-                                              }`}
-                                            title={isSelected ? `${item.name} (Click to remove)` : item.name}
-                                          >
-                                            {item.emoji}
-                                          </button>
-                                        );
-                                      });
-                                    })()}
-                                  </div>
+                                    );
+                                  })}
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowFullEmojiPicker(prev => !prev)}
+                                    className={`w-6 h-6 flex items-center justify-center rounded-full text-gray-500 hover:text-gray-900 dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer text-sm font-bold ${showFullEmojiPicker ? 'bg-black/10 dark:bg-white/20 text-gray-900 dark:text-white' : ''
+                                      }`}
+                                    title="More emojis"
+                                  >
+                                    <MdAdd size={16} />
+                                  </button>
                                 </div>
-                              )}
-                            </div>
-                          )}
+
+                                {/* Full Emoji Picker */}
+                                {showFullEmojiPicker && (
+                                  <div
+                                    className={`w-72 sm:w-80 max-w-[calc(100vw-16px)] sm:max-w-[calc(100vw-3.5rem)] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-700 rounded-2xl shadow-2xl p-2.5 sm:p-3 z-50 flex flex-col animate-in fade-in duration-200 ${reactionPickerPlacement.placement === 'below' ? 'mt-1.5' : 'mb-1.5 order-first'
+                                      }`}
+                                    style={{ borderColor: theme?.border || '#e2e8f0' }}
+                                  >
+                                    {/* Search bar */}
+                                    <div className="relative mb-2">
+                                      <input
+                                        type="text"
+                                        placeholder="Search emoji..."
+                                        value={emojiSearchTerm}
+                                        onChange={(e) => setEmojiSearchTerm(e.target.value)}
+                                        className="w-full pl-3 pr-8 py-1.5 text-xs rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/50 focus:outline-none focus:ring-1 focus:ring-blue-500 text-gray-800 dark:text-gray-200"
+                                      />
+                                      <MdSearch className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
+                                    </div>
+
+                                    {/* Category Tabs */}
+                                    <div className="flex items-center justify-between border-b border-gray-100 dark:border-gray-800 pb-1.5 mb-2 px-1">
+                                      {EMOJI_CATEGORIES.map(cat => (
+                                        <button
+                                          key={cat.id}
+                                          type="button"
+                                          onClick={() => { setActiveEmojiCategory(cat.id); setEmojiSearchTerm(''); }}
+                                          className={`p-1 rounded-lg text-sm leading-none casbox-emoji-font hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer ${activeEmojiCategory === cat.id && !emojiSearchTerm ? 'bg-blue-50 dark:bg-blue-900/30 text-blue-600 scale-110' : 'text-gray-500 opacity-70 hover:opacity-100'
+                                            }`}
+                                          title={cat.name}
+                                        >
+                                          {cat.icon}
+                                        </button>
+                                      ))}
+                                    </div>
+
+                                    {/* Category Title */}
+                                    <div className="text-xs font-semibold text-gray-700 dark:text-gray-300 mb-2 px-1">
+                                      {emojiSearchTerm ? `Search results for "${emojiSearchTerm}"` : (EMOJI_CATEGORIES.find(c => c.id === activeEmojiCategory)?.name || 'Smileys & People')}
+                                    </div>
+
+                                    {/* Emoji Grid */}
+                                    <div className="grid grid-cols-8 gap-1 justify-items-center max-h-48 overflow-y-auto overflow-x-hidden hidden-scrollbar px-0.5">
+                                      {(() => {
+                                        const term = emojiSearchTerm.trim().toLowerCase();
+                                        let list = [];
+                                        if (term) {
+                                          EMOJI_CATEGORIES.forEach(c => {
+                                            c.emojis.forEach(e => {
+                                              if (e.name.toLowerCase().includes(term) && !list.some(x => x.emoji === e.emoji)) {
+                                                list.push(e);
+                                              }
+                                            });
+                                          });
+                                        } else {
+                                          const cat = EMOJI_CATEGORIES.find(c => c.id === activeEmojiCategory) || EMOJI_CATEGORIES[0];
+                                          list = cat.emojis;
+                                        }
+
+                                        if (list.length === 0) {
+                                          return (
+                                            <div className="col-span-8 py-6 text-center text-xs text-gray-400">
+                                              No emojis found
+                                            </div>
+                                          );
+                                        }
+
+                                        return list.map(item => {
+                                          const isSelected = (reactionsMap[msgUniqueId]?.[item.emoji] || []).some(u => typeof u === 'string' && u.trim() === currentUserId);
+                                          return (
+                                            <button
+                                              key={item.emoji + item.name}
+                                              type="button"
+                                              onClick={() => handleToggleReaction(msgUniqueId, item.emoji)}
+                                              className={`w-full h-8 min-w-0 flex items-center justify-center text-lg leading-none casbox-emoji-font rounded-lg hover:scale-125 transition-all cursor-pointer select-none overflow-hidden p-0 ${isSelected ? 'bg-blue-100 dark:bg-blue-900/40 ring-1 ring-blue-500 scale-110' : 'hover:bg-black/5 dark:hover:bg-white/10'
+                                                }`}
+                                              title={isSelected ? `${item.name} (Click to remove)` : item.name}
+                                            >
+                                              {item.emoji}
+                                            </button>
+                                          );
+                                        });
+                                      })()}
+                                    </div>
+                                  </div>
+                                )}
+                              </>
+                            );
+
+                            if (reactionPickerPlacement.portalStyle && typeof document !== "undefined") {
+                              return createPortal(
+                                <>
+                                  <div
+                                    className="fixed inset-0 z-[99998]"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveReactionMsgId(null);
+                                      setShowFullEmojiPicker(false);
+                                    }}
+                                  />
+                                  <div
+                                    ref={reactionBarRef}
+                                    className="fixed z-[99999] flex flex-col items-start"
+                                    style={reactionPickerPlacement.portalStyle}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {reactionBarInner}
+                                  </div>
+                                </>,
+                                document.body
+                              );
+                            }
+
+                            return (
+                              <div
+                                ref={reactionBarRef}
+                                className={`absolute z-50 flex flex-col ${reactionPickerPlacement.placement === 'below'
+                                  ? 'top-full mt-1.5'
+                                  : 'bottom-full mb-1.5'
+                                  } ${reactionPickerPlacement.align === 'right'
+                                    ? 'right-0 items-end'
+                                    : 'left-0 items-start'
+                                  }`}
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {reactionBarInner}
+                              </div>
+                            );
+                          })()}
 
                           {/* Bubble + Three Dot Action Container */}
-                          <div className="flex items-center gap-1.5 sm:gap-2 relative group max-w-full">
+                          <div className="flex items-center gap-1 sm:gap-2 relative group max-w-full min-w-0">
                             {isMessageSelectionMode && (
                               <div
                                 onClick={(e) => e.stopPropagation()}
@@ -8404,7 +8454,7 @@ const Casbox = () => {
 
                             {/* Bubble */}
                             <div
-                              className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs sm:text-sm flex flex-col gap-1 max-w-full overflow-hidden transition-all duration-150 ${isMe ? 'rounded-tr-none text-white shadow-sm font-medium' : 'rounded-tl-none border shadow-sm font-medium'
+                              className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs sm:text-sm flex flex-col gap-1 min-w-0 max-w-full overflow-hidden break-words transition-all duration-150 ${isMe ? 'rounded-tr-none text-white shadow-sm font-medium' : 'rounded-tl-none border shadow-sm font-medium'
                                 } ${selectedMessageItemIds.has(msgUniqueId)
                                   ? 'ring-2 ring-blue-500 ring-offset-1 border-blue-400 dark:border-blue-500 shadow-sm'
                                   : ''
@@ -8441,7 +8491,7 @@ const Casbox = () => {
 
                             {/* Action Trigger Buttons: Smiley Icon + Forward + Three-Dot Menu */}
                             {!isMessageSelectionMode && (
-                              <div className="relative shrink-0 flex items-center gap-0.5">
+                              <div className="relative shrink-0 flex items-center gap-0 sm:gap-0.5">
                                 {/* Smiley Icon Button for Emoji Reactions */}
                                 <button
                                   type="button"
@@ -8452,7 +8502,7 @@ const Casbox = () => {
                                     setShowFullEmojiPicker(false);
                                     setEmojiSearchTerm("");
                                   }}
-                                  className={`p-1 sm:p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer ${activeReactionMsgId === msgUniqueId ? 'opacity-100 text-gray-700 dark:text-gray-200' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  className={`p-1 sm:p-1.5 min-w-[26px] min-h-[26px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer casbox-action-icon ${activeReactionMsgId === msgUniqueId ? 'opacity-100 text-gray-700 dark:text-gray-200' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'
                                     }`}
                                   title="Add reaction"
                                 >
@@ -8469,7 +8519,7 @@ const Casbox = () => {
                                     setShowFullEmojiPicker(false);
                                     handleInitiateForward(msg, senderLabel);
                                   }}
-                                  className="p-1 sm:p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer opacity-0 group-hover:opacity-100 focus:opacity-100"
+                                  className="p-1 sm:p-1.5 min-w-[26px] min-h-[26px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100 casbox-action-icon"
                                   title="Forward message"
                                   aria-label="Forward message"
                                 >
@@ -8492,7 +8542,7 @@ const Casbox = () => {
                                       setActiveMessageMenuId(msgUniqueId);
                                     }
                                   }}
-                                  className={`p-1 sm:p-1.5 rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer ${activeMessageMenuId === msgUniqueId ? 'opacity-100 text-gray-700 dark:text-gray-200' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                                  className={`p-1 sm:p-1.5 min-w-[26px] min-h-[26px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 hover:bg-black/5 dark:hover:bg-white/10 transition-all cursor-pointer casbox-action-icon ${activeMessageMenuId === msgUniqueId ? 'opacity-100 text-gray-700 dark:text-gray-200' : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100'
                                     }`}
                                   title="Message actions"
                                   aria-label="Message actions"
