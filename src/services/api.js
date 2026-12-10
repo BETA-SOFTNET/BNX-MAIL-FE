@@ -197,41 +197,41 @@ const hasExplicitAuthHeader = (config) => {
     return Boolean(config.headers['Authorization'] || config.headers['authorization']);
 };
 
-    const extractPathname = (url) => {
-        if (!url || typeof url !== 'string') return '';
-        try {
-            if (/^https?:\/\//i.test(url)) {
-                return new URL(url).pathname || '';
-            }
-        } catch { }
-        return url.split('?')[0].split('#')[0];
-    };
+const extractPathname = (url) => {
+    if (!url || typeof url !== 'string') return '';
+    try {
+        if (/^https?:\/\//i.test(url)) {
+            return new URL(url).pathname || '';
+        }
+    } catch { }
+    return url.split('?')[0].split('#')[0];
+};
 
-    export const isAuthEndpoint = (url) => {
-        const pathname = extractPathname(url);
-        if (!pathname) return false;
-        return (
+export const isAuthEndpoint = (url) => {
+    const pathname = extractPathname(url);
+    if (!pathname) return false;
+    return (
         pathname.startsWith('/api/auth/login') ||
-            pathname.startsWith('/api/auth/refresh') ||
-            pathname.startsWith('/api/auth/register') ||
-            pathname.startsWith('/api/auth/forgot-password') ||
-            pathname === '/api/auth/reset-password' ||
-            pathname === '/api/auth/username-suggestions' ||
-            pathname.startsWith('/api/auth/child/') ||
-            pathname === '/api/auth/system-status' ||
-            pathname === '/api/auth/appeal' ||
-            pathname === '/api/auth/verify-business' ||
-            pathname === '/api/auth/send-mobile-otp' ||
-            pathname === '/api/auth/verify-mobile-otp' ||
-            pathname === '/api/auth/fetch-gstins' ||
-            pathname.startsWith('/api/verification/status') ||
-            pathname === '/api/verification/webhook' ||
-            pathname === '/api/oauth/token' ||
-            pathname === '/api/oauth/check-session' ||
-            pathname === '/api/oauth/introspect' ||
-            pathname === '/api/oauth/revoke' ||
-            pathname.startsWith('/api/users/profile-picture/') ||
-            pathname.startsWith('/api/mail/public/')
+        pathname.startsWith('/api/auth/refresh') ||
+        pathname.startsWith('/api/auth/register') ||
+        pathname.startsWith('/api/auth/forgot-password') ||
+        pathname === '/api/auth/reset-password' ||
+        pathname === '/api/auth/username-suggestions' ||
+        pathname.startsWith('/api/auth/child/') ||
+        pathname === '/api/auth/system-status' ||
+        pathname === '/api/auth/appeal' ||
+        pathname === '/api/auth/verify-business' ||
+        pathname === '/api/auth/send-mobile-otp' ||
+        pathname === '/api/auth/verify-mobile-otp' ||
+        pathname === '/api/auth/fetch-gstins' ||
+        pathname.startsWith('/api/verification/status') ||
+        pathname === '/api/verification/webhook' ||
+        pathname === '/api/oauth/token' ||
+        pathname === '/api/oauth/check-session' ||
+        pathname === '/api/oauth/introspect' ||
+        pathname === '/api/oauth/revoke' ||
+        pathname.startsWith('/api/users/profile-picture/') ||
+        pathname.startsWith('/api/mail/public/')
     );
 };
 
