@@ -3673,7 +3673,7 @@ const Casbox = () => {
     const spaceAbove = btnRect.top - visibleTop;
 
     const estimatedMenuHeight = 330;
-    const menuWidth = 145;
+    const menuWidth = 168;
 
     let placement = 'below';
     let maxHeight = 340;
@@ -8118,12 +8118,12 @@ const Casbox = () => {
 
                       {/* Right Column: Chat Message */}
                       <div className="flex-1 flex flex-col items-start min-w-0">
-                        <div className="max-w-[92%] sm:max-w-[85%] flex flex-col items-start min-w-0 rounded-2xl">
-                          <div className="flex items-center gap-1.5 sm:gap-2 relative group max-w-full">
+                        <div className="max-w-full sm:max-w-[85%] flex flex-col items-start min-w-0 rounded-2xl">
+                          <div className="flex items-center gap-1 sm:gap-2 relative group max-w-full min-w-0">
                             {/* Bubble */}
                             <div
                               onClick={() => handleOpenOriginalConversation(msg)}
-                              className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs sm:text-sm flex flex-col gap-1 max-w-full overflow-hidden cursor-pointer hover:opacity-95 transition-opacity ${isMe ? 'rounded-tr-none text-white shadow-sm font-medium' : 'rounded-tl-none border shadow-sm font-medium'
+                              className={`px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl text-xs sm:text-sm flex flex-col gap-1 min-w-0 max-w-full overflow-hidden break-words cursor-pointer hover:opacity-95 transition-opacity ${isMe ? 'rounded-tr-none text-white shadow-sm font-medium' : 'rounded-tl-none border shadow-sm font-medium'
                                 }`}
                               style={{
                                 backgroundColor: isMe ? (theme?.accent || '#135bec') : (theme?.mode === 'dark' ? '#1e1e1e' : '#f3f4f6'),
@@ -8160,7 +8160,7 @@ const Casbox = () => {
                                 e.stopPropagation();
                                 handleToggleStarMessage(msg);
                               }}
-                              className="p-1 rounded-full text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/10 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity cursor-pointer shrink-0 casbox-action-icon"
+                              className="p-1 min-w-[26px] min-h-[26px] sm:min-w-0 sm:min-h-0 flex items-center justify-center rounded-full text-gray-400 hover:text-red-600 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/10 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus:opacity-100 transition-opacity cursor-pointer shrink-0 casbox-action-icon"
                               title="Unstar message"
                             >
                               <MdClose size={14} />
@@ -8569,7 +8569,7 @@ const Casbox = () => {
                                     />
                                     <div
                                       ref={messageMenuRef}
-                                      className="fixed z-[99999] min-w-[130px] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 rounded-2xl shadow-xl py-1.5 px-1 animate-in fade-in zoom-in-95 duration-150 select-none overflow-y-auto hidden-scrollbar"
+                                      className="fixed z-[99999] min-w-[130px] max-w-[calc(100vw-16px)] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 rounded-2xl shadow-xl py-1.5 px-1 animate-in fade-in zoom-in-95 duration-150 select-none overflow-y-auto hidden-scrollbar"
                                       style={{
                                         ...messageMenuPosition,
                                         borderColor: theme?.border || '#e2e8f0',

@@ -1916,8 +1916,8 @@
   transition: background-color 9999s ease-in-out 0s;
 }
 
-/* Keep message action icons visible on touch devices without requiring hover */
-@media (hover: none) and (pointer: coarse) {
+/* Keep message action icons visible on touchscreens (mobile and tablets) without requiring hover */
+@media (hover: none), (pointer: coarse) {
   .casbox-action-icon {
     opacity: 1 !important;
   }
