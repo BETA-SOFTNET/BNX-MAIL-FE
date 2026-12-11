@@ -23,10 +23,10 @@ function CalcInner() {
   const [currentInput, setCurrentInput] = useState('');
   const [runningTotal, setRunningTotal] = useState(0);
   const [pendingOperator, setPendingOperator] = useState(null);
-  
+
   // Modes: 'tape', 'compare', 'history'
   const [activeView, setActiveView] = useState('tape');
-  
+
   // Currency
   const [usdToInr, setUsdToInr] = useState(83.5);
   const [inrToUsd, setInrToUsd] = useState(0.012);
@@ -97,13 +97,13 @@ function CalcInner() {
       const activeTape = Array.isArray(tapeOverride) ? tapeOverride : tape;
       if (activeTape.length === 0) throw new Error('Tape is empty');
       const token = getAccessToken();
-      
+
       // 1. Create Session
       const sessionRes = await fetch(`${API_BASE}/sessions`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: `Tape - ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`,
+          title: `Tape - ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
           mode: 'business',
           currency: currency
         })
@@ -152,13 +152,13 @@ function CalcInner() {
     mutationFn: async () => {
       if (compareItems.length === 0) throw new Error('Compare is empty');
       const token = getAccessToken();
-      
+
       // 1. Create Compare Session
       const sessionRes = await fetch(`${API_BASE}/compare/sessions`, {
         method: 'POST',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          title: `Comparison - ${new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`
+          title: `Comparison - ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
         })
       });
       if (!sessionRes.ok) {
@@ -216,14 +216,14 @@ function CalcInner() {
         case '-': newTotal -= val; break;
         case '*': newTotal *= val; break;
         case '/': newTotal = val !== 0 ? newTotal / val : newTotal; break;
-        case 'gst': 
+        case 'gst':
           const gstAmt = (newTotal * val) / 100;
-          newTotal += gstAmt; 
+          newTotal += gstAmt;
           label = `+${val}% GST`;
           break;
-        case 'discount': 
+        case 'discount':
           const discAmt = (newTotal * val) / 100;
-          newTotal -= discAmt; 
+          newTotal -= discAmt;
           label = `-${val}% Discount`;
           break;
       }
@@ -240,7 +240,7 @@ function CalcInner() {
     setTape(newTape);
     setRunningTotal(newTotal);
     setCurrentInput('');
-    
+
     return newTape;
   };
 
@@ -283,10 +283,10 @@ function CalcInner() {
       }
       setPendingOperator(null);
       setCurrentInput('');
-      
+
       // Auto-save the history
       if (finalTape && finalTape.length > 0) {
-          saveTapeMutation.mutate(finalTape);
+        saveTapeMutation.mutate(finalTape);
       }
     } else if (val === 'gst') {
       if (currentInput && pendingOperator) {
@@ -324,11 +324,11 @@ function CalcInner() {
     if (!compareInput.label) return;
     const vA = parseFloat(compareInput.vendorA_Value) || 0;
     const vB = parseFloat(compareInput.vendorB_Value) || 0;
-    
+
     setCompareItems([...compareItems, { ...compareInput, vendorA_Value: vA, vendorB_Value: vB }]);
     setVendorA(prev => ({ ...prev, total: prev.total + vA }));
     setVendorB(prev => ({ ...prev, total: prev.total + vB }));
-    
+
     setCompareInput({ label: '', vendorA_Value: '', vendorB_Value: '' });
   };
 
@@ -414,12 +414,12 @@ function CalcInner() {
           </button>
           <button onClick={() => handleKeypad('/')} className="bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 font-black text-lg rounded-xl flex items-center justify-center hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors">/</button>
           <button onClick={() => handleKeypad('*')} className="bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 font-black text-lg rounded-xl flex items-center justify-center hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors">x</button>
-          
+
           {/* Numbers Area */}
           <div className="col-span-3 grid grid-cols-3 gap-1.5">
             {[7, 8, 9, 4, 5, 6, 1, 2, 3, 'SCI', 0, '.'].map(btn => (
-              <button 
-                key={btn} 
+              <button
+                key={btn}
                 onClick={() => {
                   if (btn !== 'SCI') handleKeypad(btn.toString());
                 }}
@@ -485,26 +485,26 @@ function CalcInner() {
 
         {/* Input Form */}
         <div className="mt-auto bg-white dark:bg-gray-800 p-2.5 rounded-xl shadow border border-gray-100 dark:border-gray-700 flex flex-col gap-2">
-          <input 
-            type="text" 
+          <input
+            type="text"
             placeholder="Item Label (e.g. Server Cost)"
             value={compareInput.label}
-            onChange={e => setCompareInput({...compareInput, label: e.target.value})}
+            onChange={e => setCompareInput({ ...compareInput, label: e.target.value })}
             className="w-full text-xs px-2 py-1.5 border border-gray-200 dark:border-gray-600 rounded outline-none bg-gray-50 dark:bg-gray-900 focus:border-indigo-500"
           />
           <div className="grid grid-cols-2 gap-2">
-            <input 
-              type="number" 
+            <input
+              type="number"
               placeholder={`${vendorA.name} Value`}
               value={compareInput.vendorA_Value}
-              onChange={e => setCompareInput({...compareInput, vendorA_Value: e.target.value})}
+              onChange={e => setCompareInput({ ...compareInput, vendorA_Value: e.target.value })}
               className="w-full text-xs px-2 py-1.5 border border-gray-200 dark:border-gray-600 rounded outline-none bg-gray-50 dark:bg-gray-900 focus:border-indigo-500"
             />
-            <input 
-              type="number" 
+            <input
+              type="number"
               placeholder={`${vendorB.name} Value`}
               value={compareInput.vendorB_Value}
-              onChange={e => setCompareInput({...compareInput, vendorB_Value: e.target.value})}
+              onChange={e => setCompareInput({ ...compareInput, vendorB_Value: e.target.value })}
               className="w-full text-xs px-2 py-1.5 border border-gray-200 dark:border-gray-600 rounded outline-none bg-gray-50 dark:bg-gray-900 focus:border-indigo-500"
             />
           </div>
