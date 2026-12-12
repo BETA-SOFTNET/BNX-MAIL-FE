@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: ghcr.io/betasoftnet-png/bnx-mail-fe
+  IMAGE_NAME: ghcr.io/beta-softnet/bnx-mail-fe
 
 jobs:
   build-and-deploy:
