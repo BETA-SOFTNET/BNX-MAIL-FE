@@ -589,6 +589,7 @@ export const MailProvider = ({ children }) => {
     const unsnoozeInFlightRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
+    const folderFetchSeqRef = useRef(new Map());
 
     const getFolderMutationVersion = useCallback((folder) => {
         const key = normalizeFolderKey(folder);
@@ -675,6 +676,7 @@ export const MailProvider = ({ children }) => {
         reconcileInFlightRef.current.clear();
         silentFetchInFlight.current.clear();
         activeFetchInFlight.current.clear();
+        folderFetchSeqRef.current.clear();
         if (typeof window !== 'undefined') {
             delete window.__bnx_scheduled_cache;
         }
@@ -1073,6 +1075,8 @@ export const MailProvider = ({ children }) => {
             : (page !== null && page !== undefined ? page : currentPageRef.current);
 
         updateCurrentPage(targetPage);
+        const fetchSeq = (folderFetchSeqRef.current.get(folderKey) || 0) + 1;
+        folderFetchSeqRef.current.set(folderKey, fetchSeq);
         const activeUser = userRef.current;
         if (!activeUser || isAuthRoute() || isSessionInvalidated()) return;
         const startedGen = getSessionGeneration();
@@ -2082,6 +2086,7 @@ export const MailProvider = ({ children }) => {
         const folderKey = folder.toLowerCase();
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
         const startMutVer = getFolderMutationVersion(folderKey);
+        const startedSeq = folderFetchSeqRef.current.get(folderKey) || 0;
         const reqKey = `${startedEmail}_${folderKey}_${targetPage}`;
 
         // Avoid duplicate concurrent silent refreshes for same folder & page
@@ -2206,8 +2211,12 @@ export const MailProvider = ({ children }) => {
                     }));
                 }
 
-                // Only update active screen if it matches the current folder
-                if (currentFolderRef.current.toLowerCase() === folderKey) {
+                // Only update active screen if it matches the current folder, page, and latest fetch sequence
+                if (
+                    currentFolderRef.current.toLowerCase() === folderKey &&
+                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
+                    (folderFetchSeqRef.current.get(folderKey) || 0) === startedSeq
+                ) {
                     setTotalEmails(calculatedTotal);
                     const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
                     const filteredScreen = pendingUids.size > 0
@@ -2246,6 +2255,8 @@ export const MailProvider = ({ children }) => {
             : (page !== null && page !== undefined ? page : currentPageRef.current);
 
         updateCurrentPage(targetPage);
+        const fetchSeq = (folderFetchSeqRef.current.get(folderKey) || 0) + 1;
+        folderFetchSeqRef.current.set(folderKey, fetchSeq);
 
         const activeUser = userRef.current;
         if (!activeUser || isAuthRoute() || isSessionInvalidated()) {
@@ -2373,7 +2384,12 @@ export const MailProvider = ({ children }) => {
             }
             if (getFolderMutationVersion(folderKey) !== startMutVer) {
                 const latestCached = pagesCache.current[folderKey]?.[targetPage];
-                if (latestCached && currentFolderRef.current.toLowerCase() === folderKey) {
+                if (
+                    latestCached &&
+                    currentFolderRef.current.toLowerCase() === folderKey &&
+                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
+                    folderFetchSeqRef.current.get(folderKey) === fetchSeq
+                ) {
                     const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? latestCached.length;
                     emailsRef.current = latestCached;
                     setEmails(latestCached);
@@ -2416,8 +2432,12 @@ export const MailProvider = ({ children }) => {
                     });
                 }
 
-                // Only update active screen if it matches the current folder
-                if (currentFolderRef.current.toLowerCase() === folderKey) {
+                // Only update active screen if it matches the current folder, page, and latest fetch sequence
+                if (
+                    currentFolderRef.current.toLowerCase() === folderKey &&
+                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
+                    folderFetchSeqRef.current.get(folderKey) === fetchSeq
+                ) {
                     setTotalEmails(calculatedTotal);
 
                     const totalPages = Math.max(1, Math.ceil(calculatedTotal / limit));

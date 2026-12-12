@@ -120,10 +120,10 @@ const EmailList = ({
     : emails;
 
   useEffect(() => {
-    if (!loading && currentPage > totalPages && typeof handlePageChange === 'function') {
+    if (!loading && effectiveTotal > 0 && currentPage > totalPages && typeof handlePageChange === 'function') {
       handlePageChange(totalPages);
     }
-  }, [loading, currentPage, totalPages, handlePageChange]);
+  }, [loading, effectiveTotal, currentPage, totalPages, handlePageChange]);
 
   const getRenderSnoozeOptions = () => {
     const iconMap = {
@@ -138,13 +138,18 @@ const EmailList = ({
     }));
   };
 
+  const displayStart = effectiveTotal > 0 && displayedEmails.length > 0 ? startIndex + 1 : 0;
+  const displayEnd = displayedEmails.length > 0
+    ? Math.min(startIndex + displayedEmails.length, effectiveTotal)
+    : 0;
+
   const paginationControls = effectiveTotal > 0 && (
     <div className="flex items-center justify-between gap-2 pl-4 pr-4 lg:px-6 py-4 border-t border-gray-100 dark:border-gray-800/60 bg-transparent shrink-0">
       <div className="text-[11px] sm:text-sm text-gray-500 dark:text-gray-400 shrink-0">
         Showing{' '}
-        <span className="font-medium text-gray-700 dark:text-gray-300">{effectiveTotal > 0 ? startIndex + 1 : 0}</span>
+        <span className="font-medium text-gray-700 dark:text-gray-300">{displayStart}</span>
         {' '}to{' '}
-        <span className="font-medium text-gray-700 dark:text-gray-300">{Math.min(startIndex + emailsPerPage, effectiveTotal)}</span>
+        <span className="font-medium text-gray-700 dark:text-gray-300">{displayEnd}</span>
         {' '}of <span className="font-medium text-gray-700 dark:text-gray-300">{effectiveTotal}</span>
         {' '}emails
       </div>

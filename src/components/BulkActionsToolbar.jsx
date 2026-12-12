@@ -694,7 +694,7 @@ const BulkActionsToolbar = ({
         className="w-4 h-4 rounded border-gray-300 dark:border-gray-700 text-primary focus:ring-primary focus:ring-offset-0 cursor-pointer shrink-0"
       />
 
-      <span className="text-xs font-bold shrink-0 whitespace-nowrap">{selectedIds.size} {t("bulk_actions.selected", "selected")}</span>
+      <span className="text-xs font-bold shrink-0 whitespace-nowrap">{uniqueSelectedEmails.length} {t("bulk_actions.selected", "selected")}</span>
 
       <button 
         onClick={() => setSelectedIds(new Set())}
