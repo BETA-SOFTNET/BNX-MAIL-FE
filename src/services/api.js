@@ -89,6 +89,48 @@ export const invalidateInFlightRequests = (urlPattern) => {
 
 const rawApiRequest = api.request.bind(api);
 
+const subscribeWithCallerSignal = (entry, callerSignal) => {
+    if (!entry) return Promise.reject(new axios.CanceledError('canceled'));
+    if (!callerSignal) {
+        entry.activeSubscribers += 1;
+        return entry.promise.finally(() => {
+            entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+        });
+    }
+    if (callerSignal.aborted) {
+        return Promise.reject(new axios.CanceledError('canceled'));
+    }
+    entry.activeSubscribers += 1;
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+            if (entry.activeSubscribers === 0) {
+                try { entry.controller?.abort(); } catch { }
+            }
+            reject(new axios.CanceledError('canceled'));
+        };
+        callerSignal.addEventListener('abort', onAbort, { once: true });
+        entry.promise
+            .then((res) => {
+                if (settled) return;
+                settled = true;
+                entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+                callerSignal.removeEventListener('abort', onAbort);
+                resolve(res);
+            })
+            .catch((err) => {
+                if (settled) return;
+                settled = true;
+                entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+                callerSignal.removeEventListener('abort', onAbort);
+                reject(err);
+            });
+    });
+};
+
 api.request = function (configOrUrl, maybeConfig) {
     let config = {};
     if (typeof configOrUrl === 'string') {
@@ -119,60 +161,60 @@ api.request = function (configOrUrl, maybeConfig) {
             paramStr = config.params ? JSON.stringify(config.params) : '';
         } catch { }
         const dedupeKey = `GET:${config.url || ''}?${paramStr}#${activeEmail}`;
+        const callerSignal = config.signal || null;
 
         if (inFlightGetRequests.has(dedupeKey)) {
-            const sharedPromise = inFlightGetRequests.get(dedupeKey);
-            if (config.signal) {
-                if (config.signal.aborted) {
-                    return Promise.reject(new axios.CanceledError('canceled'));
-                }
-                return new Promise((resolve, reject) => {
-                    const onAbort = () => reject(new axios.CanceledError('canceled'));
-                    config.signal.addEventListener('abort', onAbort, { once: true });
-                    sharedPromise
-                        .then((res) => {
-                            config.signal.removeEventListener('abort', onAbort);
-                            resolve(res);
-                        })
-                        .catch((err) => {
-                            config.signal.removeEventListener('abort', onAbort);
-                            reject(err);
-                        });
-                });
-            }
-            return sharedPromise;
+            return subscribeWithCallerSignal(inFlightGetRequests.get(dedupeKey), callerSignal);
         }
 
-        const promise = rawApiRequest(config).finally(() => {
-            inFlightGetRequests.delete(dedupeKey);
+        const sharedController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const sessionSignal = sessionAbortController?.signal;
+        const onSessionAbort = () => {
+            try { sharedController?.abort(); } catch { }
+        };
+        if (sessionSignal) {
+            if (sessionSignal.aborted) {
+                try { sharedController?.abort(); } catch { }
+            } else {
+                sessionSignal.addEventListener('abort', onSessionAbort, { once: true });
+            }
+        }
+
+        const sharedConfig = {
+            ...config,
+            signal: sharedController ? sharedController.signal : sessionSignal,
+        };
+
+        const entry = {
+            controller: sharedController,
+            activeSubscribers: 0,
+            promise: null,
+        };
+
+        entry.promise = rawApiRequest(sharedConfig).finally(() => {
+            if (sessionSignal) {
+                try { sessionSignal.removeEventListener('abort', onSessionAbort); } catch { }
+            }
+            if (inFlightGetRequests.get(dedupeKey) === entry) {
+                inFlightGetRequests.delete(dedupeKey);
+            }
         });
 
-        inFlightGetRequests.set(dedupeKey, promise);
-
-        if (config.signal) {
-            if (config.signal.aborted) {
-                return Promise.reject(new axios.CanceledError('canceled'));
-            }
-            return new Promise((resolve, reject) => {
-                const onAbort = () => reject(new axios.CanceledError('canceled'));
-                config.signal.addEventListener('abort', onAbort, { once: true });
-                promise
-                    .then((res) => {
-                        config.signal.removeEventListener('abort', onAbort);
-                        resolve(res);
-                    })
-                    .catch((err) => {
-                        config.signal.removeEventListener('abort', onAbort);
-                        reject(err);
-                    });
-            });
-        }
-
-        return promise;
+        inFlightGetRequests.set(dedupeKey, entry);
+        return subscribeWithCallerSignal(entry, callerSignal);
     }
 
     return rawApiRequest(config);
 };
+
+// Axios binds method shorthands (`api.get`, `api.post`, etc.) to internal `context.request`, bypassing overrides on `api.request`.
+// Route shorthands explicitly through `api.request` so GET deduplication, caller AbortSignal ref-counting, and mutation invalidation apply everywhere.
+['get', 'delete', 'head', 'options'].forEach((m) => {
+    api[m] = (url, config = {}) => api.request({ ...config, method: m, url });
+});
+['post', 'put', 'patch'].forEach((m) => {
+    api[m] = (url, data, config = {}) => api.request({ ...config, method: m, url, data });
+});
 
 // Helper to set Authorization header cleanly across AxiosHeaders or standard objects
 export const setAuthHeader = (config, token) => {
@@ -264,6 +306,7 @@ let isRefreshing = false;
 let failedQueue = [];
 let isHandlingExpiry = false;
 let sessionInvalidated = false;
+let activeRefreshController = null;
 let sessionAbortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
 
 export const isSessionInvalidated = () => sessionInvalidated;
@@ -343,6 +386,8 @@ const processQueue = (error, token = null) => {
 };
 
 export const resetRefreshState = () => {
+    try { activeRefreshController?.abort(); } catch { }
+    activeRefreshController = null;
     abortPendingSessionRequests();
     inFlightGetRequests.clear();
     const cancelErr = new axios.CanceledError('Account session changed');
@@ -413,7 +458,7 @@ const handleSessionExpiry = () => {
     }
 };
 
-export const refreshAccessToken = async (staleAccessToken = null) => {
+export const refreshAccessToken = async (staleAccessToken = null, options = {}) => {
     if (sessionInvalidated && !isAuthRoute()) {
         const expiredErr = new Error('Session expired');
         expiredErr.isTerminalAuthFailure = true;
@@ -421,18 +466,47 @@ export const refreshAccessToken = async (staleAccessToken = null) => {
         return Promise.reject(expiredErr);
     }
 
+    const wrapCallerWait = (promise) => {
+        const callerSignal = options?.signal;
+        if (!callerSignal) return promise;
+        if (callerSignal.aborted) {
+            return Promise.reject(new axios.CanceledError('canceled'));
+        }
+        return new Promise((resolve, reject) => {
+            const onAbort = () => reject(new axios.CanceledError('canceled'));
+            callerSignal.addEventListener('abort', onAbort, { once: true });
+            promise.then(
+                (val) => {
+                    callerSignal.removeEventListener('abort', onAbort);
+                    resolve(val);
+                },
+                (err) => {
+                    callerSignal.removeEventListener('abort', onAbort);
+                    reject(err);
+                }
+            );
+        });
+    };
+
     if (refreshPromise) {
-        return refreshPromise;
+        return wrapCallerWait(refreshPromise);
     }
 
     const startedGen = getSessionGeneration();
     const startedEmail = normalizeEmailKey(getActiveEmail());
     const initialAccess = staleAccessToken || getAccessToken();
+    const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeRefreshController = controller;
 
     isRefreshing = true;
-    refreshPromise = withSessionRefreshLock(startedEmail, async () => {
+    let currentRefreshPromise = null;
+
+    currentRefreshPromise = withSessionRefreshLock(startedEmail, async () => {
+        let timeoutId = null;
+        let timedOut = false;
         try {
-            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+            if (controller?.signal?.aborted || getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
                 throw new axios.CanceledError('Stale token refresh ignored after account change');
             }
 
@@ -475,14 +549,64 @@ export const refreshAccessToken = async (staleAccessToken = null) => {
                 throw expRefreshErr;
             }
 
-            const refreshTimeout = new Promise((_, reject) =>
-                setTimeout(() => reject(new Error('Token refresh timeout after 15s')), 15000)
-            );
+            const refreshTimeout = new Promise((_, reject) => {
+                timeoutId = setTimeout(() => {
+                    timedOut = true;
+                    try { controller?.abort(); } catch { }
+                    const tErr = new Error('Session refresh timed out. Please check your connection and try again.');
+                    tErr.code = 'ECONNABORTED';
+                    tErr.isTimeout = true;
+                    reject(tErr);
+                }, timeoutMs);
+            });
 
-            const res = await Promise.race([
-                authClient.post(API_ENDPOINTS.AUTH.REFRESH, { refreshToken }, { skipAuthInterceptor: true }),
-                refreshTimeout
-            ]);
+            const invokeRefreshPost = async () => {
+                const startedAt = Date.now();
+                try {
+                    return await Promise.race([
+                        authClient.post(
+                            API_ENDPOINTS.AUTH.REFRESH,
+                            { refreshToken },
+                            {
+                                skipAuthInterceptor: true,
+                                timeout: timeoutMs,
+                                signal: controller?.signal,
+                            }
+                        ),
+                        refreshTimeout
+                    ]);
+                } catch (postErr) {
+                    const elapsedMs = Date.now() - startedAt;
+                    const status = postErr?.response?.status;
+                    const isQuickTransient =
+                        !timedOut &&
+                        !controller?.signal?.aborted &&
+                        !isExplicitRefreshRejectionError(postErr) &&
+                        (status === 502 || status === 503 || status === 504 || !postErr?.response) &&
+                        elapsedMs < Math.max(1000, timeoutMs - 2500);
+                    if (!isQuickTransient) {
+                        throw postErr;
+                    }
+                    await new Promise((resolve) => setTimeout(resolve, 450));
+                    if (timedOut || controller?.signal?.aborted || getSessionGeneration() !== startedGen) {
+                        throw postErr;
+                    }
+                    return await Promise.race([
+                        authClient.post(
+                            API_ENDPOINTS.AUTH.REFRESH,
+                            { refreshToken },
+                            {
+                                skipAuthInterceptor: true,
+                                timeout: Math.max(2000, timeoutMs - elapsedMs - 450),
+                                signal: controller?.signal,
+                            }
+                        ),
+                        refreshTimeout
+                    ]);
+                }
+            };
+
+            const res = await invokeRefreshPost();
 
             // Abort updating storage if the active account or session changed while refresh was in flight
             if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
@@ -540,6 +664,13 @@ export const refreshAccessToken = async (staleAccessToken = null) => {
 
             return newAccessToken;
         } catch (error) {
+            if (timedOut && (axios.isCancel(error) || error?.name === 'AbortError' || error?.name === 'CanceledError')) {
+                const tErr = new Error('Session refresh timed out. Please check your connection and try again.');
+                tErr.code = 'ECONNABORTED';
+                tErr.isTimeout = true;
+                processQueue(tErr, null);
+                throw tErr;
+            }
             if (isExplicitRefreshRejectionError(error)) {
                 error.isTerminalAuthFailure = true;
                 error.isSessionExpired = true;
@@ -552,12 +683,19 @@ export const refreshAccessToken = async (staleAccessToken = null) => {
             }
             throw error;
         } finally {
-            refreshPromise = null;
-            isRefreshing = false;
+            if (timeoutId) clearTimeout(timeoutId);
+            if (refreshPromise === currentRefreshPromise) {
+                refreshPromise = null;
+                isRefreshing = false;
+            }
+            if (activeRefreshController === controller) {
+                activeRefreshController = null;
+            }
         }
-    });
+    }, { signal: controller?.signal });
 
-    return refreshPromise;
+    refreshPromise = currentRefreshPromise;
+    return wrapCallerWait(currentRefreshPromise);
 };
 
 // Request Interceptor
@@ -595,7 +733,10 @@ api.interceptors.request.use(
         }
 
         // If a token refresh is currently in flight, wait for it so pending requests use the fresh token
+        let waitedOnRefresh = false;
+        let lastRefreshWaitError = null;
         if (refreshPromise) {
+            waitedOnRefresh = true;
             try {
                 const freshToken = await refreshPromise;
                 if (getSessionGeneration() !== reqGen || sessionInvalidated) {
@@ -603,10 +744,12 @@ api.interceptors.request.use(
                 }
                 if (freshToken) {
                     config._sentToken = freshToken;
+                    config._requestStartedAt = Date.now();
                     setAuthHeader(config, freshToken);
                     return config;
                 }
             } catch (e) {
+                lastRefreshWaitError = e;
                 if (getSessionGeneration() !== reqGen || sessionInvalidated || isTerminalAuthError(e)) {
                     const cancelOrAuthErr = new axios.CanceledError('Session expired before request dispatch');
                     cancelOrAuthErr.isSessionExpired = true;
@@ -634,7 +777,12 @@ api.interceptors.request.use(
 
                 // If token expires within 60 seconds or is already expired, proactively refresh
                 if (nowMs >= expiryMs - 60000) {
-                    if (!refreshToken) {
+                    if (waitedOnRefresh && lastRefreshWaitError) {
+                        if (isAlreadyExpired) {
+                            return Promise.reject(lastRefreshWaitError);
+                        }
+                        // Token has not expired yet; proceed with it instead of spawning a second refresh burst
+                    } else if (!refreshToken) {
                         if (isAlreadyExpired) {
                             handleSessionExpiry();
                             const err = new axios.CanceledError('Session expired');
@@ -655,6 +803,9 @@ api.interceptors.request.use(
                 }
             }
         } else if (refreshToken) {
+            if (waitedOnRefresh && lastRefreshWaitError) {
+                return Promise.reject(lastRefreshWaitError);
+            }
             try {
                 token = await refreshAccessToken();
             } catch (e) {
@@ -672,6 +823,7 @@ api.interceptors.request.use(
             config._sentToken = token;
             setAuthHeader(config, token);
         }
+        config._requestStartedAt = Date.now();
 
         return config;
     },
@@ -707,7 +859,7 @@ api.interceptors.response.use(
         // Bounded retries with exponential backoff for eligible GET requests encountering timeouts, HTTP/2 drops, network resets, or 502/503/504
         const status = error.response?.status;
         const isTimeout = error.code === 'ECONNABORTED' || (typeof error.message === 'string' && error.message.toLowerCase().includes('timeout'));
-        const isNetworkOrHttp2Error = !error.response ||
+        const isNetworkOrHttp2Error = (!isTimeout && !error.response) ||
             error.code === 'ERR_NETWORK' ||
             (typeof error.message === 'string' && (
                 error.message.includes('Network Error') ||
@@ -717,19 +869,22 @@ api.interceptors.response.use(
             ));
         const isServerUnavailable = status === 502 || status === 503 || status === 504;
 
-        if (originalRequest && isGetRequest && !isAuthReq && !originalRequest.skipRetry && !sessionInvalidated && (isTimeout || isNetworkOrHttp2Error || isServerUnavailable)) {
+        const elapsedMs = originalRequest?._requestStartedAt ? (Date.now() - originalRequest._requestStartedAt) : 0;
+        const canRetryThisError = isNetworkOrHttp2Error || isServerUnavailable || (isTimeout && elapsedMs < 25000);
+
+        if (originalRequest && isGetRequest && !isAuthReq && !originalRequest.skipRetry && !sessionInvalidated && !originalRequest.signal?.aborted && canRetryThisError) {
             const retryCount = originalRequest._retryCount || 0;
             const maxRetries = 2; // Bounded to max 2 retries (total 3 attempts)
             if (retryCount < maxRetries) {
                 originalRequest._retryCount = retryCount + 1;
                 originalRequest.skipDeduplication = true;
-                const baseDelay = 400 * Math.pow(3, retryCount);
+                const baseDelay = 500 * Math.pow(3, retryCount);
                 const jitter = Math.floor(Math.random() * 200);
                 const delayMs = Math.min(baseDelay + jitter, 2500);
                 await new Promise(resolve => setTimeout(resolve, delayMs));
 
-                if (sessionInvalidated || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
-                    return Promise.reject(new axios.CanceledError('Session invalidated during retry backoff'));
+                if (sessionInvalidated || originalRequest.signal?.aborted || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
+                    return Promise.reject(new axios.CanceledError('Session invalidated or canceled during retry backoff'));
                 }
 
                 const freshToken = getAccessToken();
@@ -961,9 +1116,9 @@ export const invalidateStorageQuotaCache = () => {
 
 // Mail APIs
 export const mailAPI = {
-    getInbox: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.INBOX}?page=${page}&limit=${limit}`),
-    getSent: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.SENT}?page=${page}&limit=${limit}`),
-    getDrafts: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.DRAFTS}?page=${page}&limit=${limit}`),
+    getInbox: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.INBOX}?page=${page}&limit=${limit}`, config),
+    getSent: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.SENT}?page=${page}&limit=${limit}`, config),
+    getDrafts: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.DRAFTS}?page=${page}&limit=${limit}`, config),
     getStorageQuota: (forceRefresh = false) => {
         const now = Date.now();
         const currentEmail = normalizeEmailKey(getActiveEmail());
@@ -1010,12 +1165,12 @@ export const mailAPI = {
     }),
     removeDraftAttachment: (id, fileName) => api.delete(`/api/mail/drafts/${id}/attachments/${encodeURIComponent(fileName)}`),
     sendDbDraft: (id) => api.post(`/api/mail/drafts/${id}/send`),
-    getStarred: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.STARRED}?page=${page}&limit=${limit}`),
-    getImportant: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.IMPORTANT}?page=${page}&limit=${limit}`),
-    getUnread: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.UNREAD}?page=${page}&limit=${limit}`),
-    getTrash: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.TRASH}?page=${page}&limit=${limit}`),
-    getSpam: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.SPAM}?page=${page}&limit=${limit}`),
-    getSnoozed: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.SNOOZED}?page=${page}&limit=${limit}`),
+    getStarred: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.STARRED}?page=${page}&limit=${limit}`, config),
+    getImportant: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.IMPORTANT}?page=${page}&limit=${limit}`, config),
+    getUnread: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.UNREAD}?page=${page}&limit=${limit}`, config),
+    getTrash: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.TRASH}?page=${page}&limit=${limit}`, config),
+    getSpam: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.SPAM}?page=${page}&limit=${limit}`, config),
+    getSnoozed: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.SNOOZED}?page=${page}&limit=${limit}`, config),
     send: (data) => {
         invalidateStorageQuotaCache();
         return api.post(API_ENDPOINTS.MAIL.SEND, data);
@@ -1024,7 +1179,7 @@ export const mailAPI = {
     getPendingEmail: (sendId) => api.get(`/api/mail/pending/${sendId}`),
     getActivePendingEmails: () => api.get('/api/mail/pending'),
     scheduleEmail: (data, sendAt) => api.post(`/api/mail/schedule?sendAt=${sendAt}`, data),
-    getScheduled: () => api.get('/api/mail/scheduled'),
+    getScheduled: (config = {}) => api.get('/api/mail/scheduled', config),
     cancelScheduled: (id) => api.delete(`/api/mail/scheduled/${id}`),
     getEmail: (uid) => api.get(`${API_ENDPOINTS.MAIL.EMAIL}/${uid}`),
     toggleStar: (uid, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.STAR}/${uid}?folder=${folder}`),
@@ -1038,8 +1193,8 @@ export const mailAPI = {
         return api.delete(`${API_ENDPOINTS.MAIL.PERMANENT}/${uid}`);
     },
     snooze: (uid, wakeUpAt, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.SNOOZE}/${uid}?wakeUpAt=${encodeURIComponent(wakeUpAt)}&folder=${encodeURIComponent(folder)}`),
-    getArchive: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.ARCHIVE}?page=${page}&limit=${limit}`),
-    getAllMail: (page = 1, limit = 50) => api.get(`/api/mail/all-mail?page=${page}&limit=${limit}`),
+    getArchive: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.ARCHIVE}?page=${page}&limit=${limit}`, config),
+    getAllMail: (page = 1, limit = 50, config = {}) => api.get(`/api/mail/all-mail?page=${page}&limit=${limit}`, config),
     archive: (uid, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.MOVE_ARCHIVE}/${uid}?folder=${folder}`),
     unarchive: (uid) => api.post(`${API_ENDPOINTS.MAIL.UNARCHIVE}/${uid}`),
     markSpam: (uid, folder = 'INBOX') => api.post(`${API_ENDPOINTS.MAIL.SPAM}/${uid}?folder=${folder}`),
@@ -1076,7 +1231,7 @@ export const mailAPI = {
         api.get(`/api/mail/recipients/lookup-user?email=${encodeURIComponent(email || '')}`),
 
     // Labels
-    getLabels: () => api.get(API_ENDPOINTS.MAIL.LABELS),
+    getLabels: (config = {}) => api.get(API_ENDPOINTS.MAIL.LABELS, config),
     createLabel: (data) => api.post(API_ENDPOINTS.MAIL.LABELS, data),
     updateLabel: (id, data) => api.put(`${API_ENDPOINTS.MAIL.LABELS}/${id}`, data),
     deleteLabel: (id) => api.delete(`${API_ENDPOINTS.MAIL.LABELS}/${id}`),

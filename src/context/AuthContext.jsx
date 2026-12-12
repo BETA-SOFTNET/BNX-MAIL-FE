@@ -19,7 +19,7 @@ import {
     isJwtExpired
 } from '../utils/tokenStorage';
 
-const AUTH_INIT_TIMEOUT_MS = 10000;
+const AUTH_INIT_TIMEOUT_MS = 15000;
 
 const withTimeout = (promise, timeoutMs, timeoutMessage) => {
     let timer = null;
@@ -105,6 +105,13 @@ export const AuthProvider = ({ children }) => {
             } catch (err) {
                 // Keep cached session unless 401/terminal handler already invalidated expired session
                 console.debug('[AUTH] /api/users/me verification note:', err?.message);
+                if (!cancelled && (isTerminalAuthError(err) || isSessionInvalidated())) {
+                    clearAuthSession();
+                    clearAllApiCaches();
+                    setIsAuthenticated(false);
+                    setUser(null);
+                    setAuthStatus('unauthenticated');
+                }
                 return null;
             }
         };
@@ -237,8 +244,11 @@ export const AuthProvider = ({ children }) => {
 
                     try {
                         const freshToken = await withTimeout(
-                            refreshAccessToken(activeAccessToken || null),
-                            AUTH_INIT_TIMEOUT_MS,
+                            refreshAccessToken(activeAccessToken || null, {
+                                timeoutMs: AUTH_INIT_TIMEOUT_MS,
+                                signal: controller?.signal
+                            }),
+                            AUTH_INIT_TIMEOUT_MS + 1000,
                             'Session refresh timed out. Please check your connection and try again.'
                         );
                         if (cancelled) return;

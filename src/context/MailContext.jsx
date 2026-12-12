@@ -589,7 +589,9 @@ export const MailProvider = ({ children }) => {
     const unsnoozeInFlightRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
-    const folderFetchSeqRef = useRef(new Map());
+    const activeFolderAbortControllerRef = useRef(null);
+    const silentFetchAbortControllersRef = useRef(new Map());
+    const activeExplicitFetchIdRef = useRef(0);
 
     const getFolderMutationVersion = useCallback((folder) => {
         const key = normalizeFolderKey(folder);
@@ -612,7 +614,7 @@ export const MailProvider = ({ children }) => {
     const enqueueEmailArchiveOp = useCallback((stableKey, taskFn) => {
         if (!stableKey) return taskFn();
         const prev = archiveOpQueuesRef.current.get(stableKey) || Promise.resolve();
-        const next = prev.catch(() => {}).then(taskFn);
+        const next = prev.catch(() => { }).then(taskFn);
         let cleanup;
         cleanup = next.finally(() => {
             if (archiveOpQueuesRef.current.get(stableKey) === cleanup) {
@@ -676,7 +678,15 @@ export const MailProvider = ({ children }) => {
         reconcileInFlightRef.current.clear();
         silentFetchInFlight.current.clear();
         activeFetchInFlight.current.clear();
-        folderFetchSeqRef.current.clear();
+        activeExplicitFetchIdRef.current += 1;
+        if (activeFolderAbortControllerRef.current) {
+            try { activeFolderAbortControllerRef.current.abort(); } catch { }
+            activeFolderAbortControllerRef.current = null;
+        }
+        silentFetchAbortControllersRef.current.forEach((ctrl) => {
+            try { ctrl.abort(); } catch { }
+        });
+        silentFetchAbortControllersRef.current.clear();
         if (typeof window !== 'undefined') {
             delete window.__bnx_scheduled_cache;
         }
@@ -704,6 +714,17 @@ export const MailProvider = ({ children }) => {
             important: 0,
             snoozed: getActiveSnoozedCount(userRef.current?.email)
         });
+
+        return () => {
+            if (activeFolderAbortControllerRef.current) {
+                try { activeFolderAbortControllerRef.current.abort(); } catch { }
+                activeFolderAbortControllerRef.current = null;
+            }
+            silentFetchAbortControllersRef.current.forEach((ctrl) => {
+                try { ctrl.abort(); } catch { }
+            });
+            silentFetchAbortControllersRef.current.clear();
+        };
     }, [activeUserKey, invalidateCache]);
 
     // Invalidate cached pages whenever items-per-page limit changes so page sizes remain consistent
@@ -1069,19 +1090,33 @@ export const MailProvider = ({ children }) => {
     }, [currentFolder]);
 
     const fetchLabelEmails = useCallback(async (labelId, silent = false, page = null, force = false) => {
+        const folderKey = `label-${String(labelId).toLowerCase()}`;
         const isFolderChange = currentFolderRef.current !== `label-${labelId}`;
         const targetPage = isFolderChange
             ? (page !== null && page !== undefined ? page : 1)
             : (page !== null && page !== undefined ? page : currentPageRef.current);
 
         updateCurrentPage(targetPage);
-        const fetchSeq = (folderFetchSeqRef.current.get(folderKey) || 0) + 1;
-        folderFetchSeqRef.current.set(folderKey, fetchSeq);
         const activeUser = userRef.current;
-        if (!activeUser || isAuthRoute() || isSessionInvalidated()) return;
+        if (!activeUser || isAuthRoute() || isSessionInvalidated()) {
+            setLoading(false);
+            if (force) {
+                setIsRefreshing(false);
+                isRefreshingRef.current = false;
+            }
+            return;
+        }
         const startedGen = getSessionGeneration();
         const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
+        let requestController = null;
+        let explicitFetchId = null;
         if (!silent || force) {
+            if (activeFolderAbortControllerRef.current) {
+                try { activeFolderAbortControllerRef.current.abort(); } catch { }
+            }
+            requestController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            activeFolderAbortControllerRef.current = requestController;
+            explicitFetchId = ++activeExplicitFetchIdRef.current;
             setLoading(true);
             setFetchError(null);
         }
@@ -1096,7 +1131,10 @@ export const MailProvider = ({ children }) => {
         try {
             // Fetching all emails for a specific label
             // Endpoint follows the pattern /api/mail/labels/{id}
-            const res = await api.get(`${API_ENDPOINTS.MAIL.LABELS}/${labelId}?page=${targetPage}&limit=${limit}`);
+            const res = await api.get(
+                `${API_ENDPOINTS.MAIL.LABELS}/${labelId}?page=${targetPage}&limit=${limit}`,
+                requestController ? { signal: requestController.signal } : {}
+            );
             if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
                 return;
             }
@@ -1125,7 +1163,7 @@ export const MailProvider = ({ children }) => {
                     const isMarkedRead = readUidsRef.current ? readUidsRef.current.has(uidStr) : false;
                     const isMarkedUnread = unreadUidsRef.current ? unreadUidsRef.current.has(uidStr) : false;
                     const isRead = !isMarkedUnread && (isMarkedRead || (m.isRead !== undefined ? Boolean(m.isRead) : (m.read !== undefined ? Boolean(m.read) : false)));
-                    
+
                     // Ensure the target label is attached
                     let emailLabels = Array.isArray(m.labels) ? [...m.labels] : [];
                     if (customLabelTarget) {
@@ -1177,11 +1215,18 @@ export const MailProvider = ({ children }) => {
                 if (!silent) toast.error(msg);
             }
         } finally {
-            if (force) {
-                setIsRefreshing(false);
-                isRefreshingRef.current = false;
+            if (!silent || force) {
+                if (activeExplicitFetchIdRef.current === explicitFetchId) {
+                    if (force) {
+                        setIsRefreshing(false);
+                        isRefreshingRef.current = false;
+                    }
+                    setLoading(false);
+                    if (activeFolderAbortControllerRef.current === requestController) {
+                        activeFolderAbortControllerRef.current = null;
+                    }
+                }
             }
-            setLoading(false);
         }
     }, [activeUserKey, limit, updateCurrentPage]);
 
@@ -1827,7 +1872,7 @@ export const MailProvider = ({ children }) => {
                         mergedLabels.push(lbl);
                         const labelId = typeof lbl === 'object' ? lbl.id : lbl;
                         if (labelId && (/^\d+$/.test(String(labelId)) || typeof labelId === 'number')) {
-                            handleApplyLabel(uidStr, labelId, 'Sent', true).catch(() => {});
+                            handleApplyLabel(uidStr, labelId, 'Sent', true).catch(() => { });
                         }
                     }
                 });
@@ -2071,11 +2116,6 @@ export const MailProvider = ({ children }) => {
             calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
         }
 
-        const isServerPaginatedFolder = !['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled'].includes(folderKey);
-        if (isServerPaginatedFolder && limit > 0 && normalizedEmails.length > limit) {
-            normalizedEmails = normalizedEmails.slice(0, limit);
-        }
-
         if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
         pagesCache.current[folderKey][targetPage] = normalizedEmails;
         pagesCache.current[`${folderKey}_total`] = calculatedTotal;
@@ -2091,7 +2131,6 @@ export const MailProvider = ({ children }) => {
         const folderKey = folder.toLowerCase();
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
         const startMutVer = getFolderMutationVersion(folderKey);
-        const startedSeq = folderFetchSeqRef.current.get(folderKey) || 0;
         const reqKey = `${startedEmail}_${folderKey}_${targetPage}`;
 
         // Avoid duplicate concurrent silent refreshes for same folder & page
@@ -2099,33 +2138,38 @@ export const MailProvider = ({ children }) => {
             return;
         }
         silentFetchInFlight.current.add(reqKey);
+        const silentController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (silentController) {
+            silentFetchAbortControllersRef.current.set(reqKey, silentController);
+        }
+        const silentReqConfig = silentController ? { signal: silentController.signal } : {};
 
         try {
             let res;
             switch (folderKey) {
-                case 'inbox': res = await mailAPI.getInbox(targetPage, limit); break;
+                case 'inbox': res = await mailAPI.getInbox(targetPage, limit, silentReqConfig); break;
                 case 'all-inbox':
                 case 'allinbox': res = await fetchAllInboxEmails(targetPage, limit); break;
                 case 'all-mail':
                 case 'allmail': res = await fetchAllMailEmails(targetPage, limit); break;
-                case 'sent': res = await mailAPI.getSent(targetPage, limit); break;
+                case 'sent': res = await mailAPI.getSent(targetPage, limit, silentReqConfig); break;
                 case 'draft':
-                case 'drafts': res = await mailAPI.getDrafts(targetPage, limit); break;
+                case 'drafts': res = await mailAPI.getDrafts(targetPage, limit, silentReqConfig); break;
                 case 'starred': res = await getStarredWithDrafts(targetPage, limit, false); break;
-                case 'important': res = await mailAPI.getImportant(targetPage, limit); break;
-                case 'trash': res = await mailAPI.getTrash(targetPage, limit); break;
-                case 'spam': res = await mailAPI.getSpam(targetPage, limit); break;
-                case 'snoozed': res = await mailAPI.getSnoozed(targetPage, limit); break;
-                case 'archive': res = await mailAPI.getArchive(targetPage, limit); break;
-                case 'scheduled': res = await mailAPI.getScheduled(); break;
+                case 'important': res = await mailAPI.getImportant(targetPage, limit, silentReqConfig); break;
+                case 'trash': res = await mailAPI.getTrash(targetPage, limit, silentReqConfig); break;
+                case 'spam': res = await mailAPI.getSpam(targetPage, limit, silentReqConfig); break;
+                case 'snoozed': res = await mailAPI.getSnoozed(targetPage, limit, silentReqConfig); break;
+                case 'archive': res = await mailAPI.getArchive(targetPage, limit, silentReqConfig); break;
+                case 'scheduled': res = await mailAPI.getScheduled(silentReqConfig); break;
                 case 'unread': {
                     let usedInboxFallback = false;
                     try {
-                        res = await mailAPI.getUnread(targetPage, limit);
+                        res = await mailAPI.getUnread(targetPage, limit, silentReqConfig);
                     } catch (err) {
-                        if (err?.response?.status === 401) throw err;
+                        if (err?.response?.status === 401 || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
                         usedInboxFallback = true;
-                        res = await mailAPI.getInbox(targetPage, limit);
+                        res = await mailAPI.getInbox(targetPage, limit, silentReqConfig);
                     }
                     if (res?.data?.success && res.data.data) {
                         const rawList = res.data.data.emails || (Array.isArray(res.data.data) ? res.data.data : []);
@@ -2153,9 +2197,9 @@ export const MailProvider = ({ children }) => {
                 default: {
                     if (folderKey.startsWith('label-')) {
                         const lblId = folderKey.replace('label-', '');
-                        res = await api.get(`${API_ENDPOINTS.MAIL.LABELS}/${lblId}?page=${targetPage}&limit=${limit}`);
+                        res = await api.get(`${API_ENDPOINTS.MAIL.LABELS}/${lblId}?page=${targetPage}&limit=${limit}`, silentReqConfig);
                     } else {
-                        res = await mailAPI.getInbox(targetPage, limit);
+                        res = await mailAPI.getInbox(targetPage, limit, silentReqConfig);
                     }
                     break;
                 }
@@ -2216,12 +2260,8 @@ export const MailProvider = ({ children }) => {
                     }));
                 }
 
-                // Only update active screen if it matches the current folder, page, and latest fetch sequence
-                if (
-                    currentFolderRef.current.toLowerCase() === folderKey &&
-                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
-                    (folderFetchSeqRef.current.get(folderKey) || 0) === startedSeq
-                ) {
+                // Only update active screen if it matches the current folder
+                if (currentFolderRef.current.toLowerCase() === folderKey) {
                     setTotalEmails(calculatedTotal);
                     const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
                     const filteredScreen = pendingUids.size > 0
@@ -2243,6 +2283,9 @@ export const MailProvider = ({ children }) => {
             }
         } finally {
             silentFetchInFlight.current.delete(reqKey);
+            if (silentFetchAbortControllersRef.current.get(reqKey) === silentController) {
+                silentFetchAbortControllersRef.current.delete(reqKey);
+            }
         }
     }, [activeUserKey, limit, getFolderMutationVersion, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, normalizeAndFilterFolderEmails]);
 
@@ -2260,8 +2303,6 @@ export const MailProvider = ({ children }) => {
             : (page !== null && page !== undefined ? page : currentPageRef.current);
 
         updateCurrentPage(targetPage);
-        const fetchSeq = (folderFetchSeqRef.current.get(folderKey) || 0) + 1;
-        folderFetchSeqRef.current.set(folderKey, fetchSeq);
 
         const activeUser = userRef.current;
         if (!activeUser || isAuthRoute() || isSessionInvalidated()) {
@@ -2276,7 +2317,7 @@ export const MailProvider = ({ children }) => {
         const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
 
         if (force) {
-            invalidateCache(folderKey);
+            // Preserve existing cached folder pages until the forced refresh actually succeeds
             setIsRefreshing(true);
             isRefreshingRef.current = true;
         } else if (pagesCache.current[folderKey] && pagesCache.current[folderKey][targetPage]) {
@@ -2308,10 +2349,20 @@ export const MailProvider = ({ children }) => {
             return activeFetchInFlight.current.get(reqKey);
         }
 
+        let requestController = null;
+        let explicitFetchId = null;
         if (!silent || force) {
+            // Cancel any superseded explicit folder/page request before dispatching the new one
+            if (activeFolderAbortControllerRef.current) {
+                try { activeFolderAbortControllerRef.current.abort(); } catch { }
+            }
+            requestController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+            activeFolderAbortControllerRef.current = requestController;
+            explicitFetchId = ++activeExplicitFetchIdRef.current;
             setLoading(true);
             setFetchError(null);
         }
+        const reqConfig = requestController ? { signal: requestController.signal } : {};
 
         // Clear emails & reset total count if switching folders to avoid flashing stale content
         if (isFolderChange) {
@@ -2328,48 +2379,37 @@ export const MailProvider = ({ children }) => {
             try {
             let res;
             switch (folder.toLowerCase()) {
-                case 'inbox': res = await mailAPI.getInbox(targetPage, limit); break;
-                case 'sent': res = await mailAPI.getSent(targetPage, limit); break;
+                case 'inbox': res = await mailAPI.getInbox(targetPage, limit, reqConfig); break;
+                case 'sent': res = await mailAPI.getSent(targetPage, limit, reqConfig); break;
                 case 'draft':
-                case 'drafts': res = await mailAPI.getDrafts(targetPage, limit); break;
+                case 'drafts': res = await mailAPI.getDrafts(targetPage, limit, reqConfig); break;
                 case 'starred': res = await getStarredWithDrafts(targetPage, limit, force); break;
-                case 'important': res = await mailAPI.getImportant(targetPage, limit); break;
-                case 'trash': res = await mailAPI.getTrash(targetPage, limit); break;
-                case 'spam': res = await mailAPI.getSpam(targetPage, limit); break;
-                case 'snoozed': res = await mailAPI.getSnoozed(targetPage, limit); break;
-                case 'archive': res = await mailAPI.getArchive(targetPage, limit); break;
-                case 'scheduled': res = await mailAPI.getScheduled(); break;
+                case 'important': res = await mailAPI.getImportant(targetPage, limit, reqConfig); break;
+                case 'trash': res = await mailAPI.getTrash(targetPage, limit, reqConfig); break;
+                case 'spam': res = await mailAPI.getSpam(targetPage, limit, reqConfig); break;
+                case 'snoozed': res = await mailAPI.getSnoozed(targetPage, limit, reqConfig); break;
+                case 'archive': res = await mailAPI.getArchive(targetPage, limit, reqConfig); break;
+                case 'scheduled': res = await mailAPI.getScheduled(reqConfig); break;
                 case 'unread': {
                     let usedInboxFallback = false;
                     try {
-                        res = await mailAPI.getUnread(targetPage, limit);
+                        res = await mailAPI.getUnread(targetPage, limit, reqConfig);
                     } catch (err) {
-                        if (err?.response?.status === 401) throw err;
+                        if (err?.response?.status === 401 || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
                         usedInboxFallback = true;
-                        res = await mailAPI.getInbox(targetPage, limit);
+                        res = await mailAPI.getInbox(targetPage, limit, reqConfig);
                     }
-                    if (res?.data?.success && res.data.data) {
-                        const rawList = res.data.data.emails || (Array.isArray(res.data.data) ? res.data.data : []);
-                        const unreadItems = rawList.filter(m => {
-                            const uStr = String(m.uid ?? m.id ?? '');
-                            if (unreadUidsRef.current?.has(uStr)) return true;
-                            if (readUidsRef.current?.has(uStr)) return false;
-                            return !m.isRead && !m.read;
-                        });
-                        const serverTotal = !usedInboxFallback && typeof res.data.data.totalCount === 'number'
-                            ? res.data.data.totalCount
-                            : unreadItems.length;
-                        const serverUnread = !usedInboxFallback && typeof res.data.data.unreadCount === 'number'
-                            ? res.data.data.unreadCount
-                            : serverTotal;
-                        res.data.data = {
-                            ...(Array.isArray(res.data.data) ? {} : res.data.data),
-                            emails: unreadItems,
-                            totalCount: Math.max(unreadItems.length, serverTotal),
-                            unreadCount: Math.max(unreadItems.length, serverUnread)
-                        };
+                    case 'all-inbox':
+                    case 'allinbox': {
+                        res = await fetchAllInboxEmails(targetPage, limit);
+                        break;
                     }
-                    break;
+                    case 'all-mail':
+                    case 'allmail': {
+                        res = await fetchAllMailEmails(targetPage, limit);
+                        break;
+                    }
+                    default: res = await mailAPI.getInbox(targetPage, limit);
                 }
                 case 'all-inbox':
                 case 'allinbox': {
@@ -2381,139 +2421,142 @@ export const MailProvider = ({ children }) => {
                     res = await fetchAllMailEmails(targetPage, limit);
                     break;
                 }
-                default: res = await mailAPI.getInbox(targetPage, limit);
+                default: res = await mailAPI.getInbox(targetPage, limit, reqConfig);
             }
 
-            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
-                return;
-            }
-            if (getFolderMutationVersion(folderKey) !== startMutVer) {
-                const latestCached = pagesCache.current[folderKey]?.[targetPage];
-                if (
-                    latestCached &&
-                    currentFolderRef.current.toLowerCase() === folderKey &&
-                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
-                    folderFetchSeqRef.current.get(folderKey) === fetchSeq
-                ) {
-                    const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? latestCached.length;
-                    emailsRef.current = latestCached;
-                    setEmails(latestCached);
-                    setTotalEmails(cachedTotal);
+                if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                    return;
                 }
-                return;
-            }
-            if (res.data?.success) {
-                setFetchError(null);
-                const data = res.data.data || {};
-                const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
-                if (folderKey === 'inbox' && targetPage === 1) {
-                    processIncomingInboxEmails(normalizedEmails, targetPage);
+                if (getFolderMutationVersion(folderKey) !== startMutVer) {
+                    const latestCached = pagesCache.current[folderKey]?.[targetPage];
+                    if (latestCached && currentFolderRef.current.toLowerCase() === folderKey) {
+                        const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? latestCached.length;
+                        emailsRef.current = latestCached;
+                        setEmails(latestCached);
+                        setTotalEmails(cachedTotal);
+                    }
+                    return;
                 }
-
-                // Sync unread counts in real-time across all tabs and folders
-                const countKey = folderKey.replace('-', '').replace(' ', '');
-                if (countKey === 'snoozed') {
-                    setUnreadCounts(prev => ({
-                        ...prev,
-                        snoozed: normalizedEmails.length
-                    }));
-                } else {
-                    const unread = folderKey === 'spam'
-                        ? normalizedEmails.filter(e => !e.isRead).length
-                        : (folderKey === 'scheduled' ? normalizedEmails.length : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length));
-
-                    setUnreadCounts(prev => {
-                        const next = { ...prev, [countKey]: unread };
-                        if (countKey === 'inbox') {
-                            next.unread = unread;
-                        } else if (countKey === 'unread') {
-                            next.inbox = unread;
-                        } else if (countKey === 'allinbox') {
-                            next.allinbox = canAccessAllInbox(userRef.current) ? unread : 0;
-                        } else if (countKey === 'allmail') {
-                            next.allmail = unread;
-                        }
-                        return next;
-                    });
-                }
-
-                // Only update active screen if it matches the current folder, page, and latest fetch sequence
-                if (
-                    currentFolderRef.current.toLowerCase() === folderKey &&
-                    Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
-                    folderFetchSeqRef.current.get(folderKey) === fetchSeq
-                ) {
-                    setTotalEmails(calculatedTotal);
-
-                    const totalPages = Math.max(1, Math.ceil(calculatedTotal / limit));
-                    if (targetPage > totalPages) {
-                        const validPage = totalPages;
-                        updateCurrentPage(validPage);
-                        if (validPage !== targetPage) {
-                            return await fetchEmails(folder, silent, validPage, force);
-                        }
+                if (res.data?.success) {
+                    setFetchError(null);
+                    const data = res.data.data || {};
+                    const { normalizedEmails, calculatedTotal } = normalizeAndFilterFolderEmails(folder, data, targetPage);
+                    if (folderKey === 'inbox' && targetPage === 1) {
+                        processIncomingInboxEmails(normalizedEmails, targetPage);
                     }
 
-                    const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
-                    const filteredScreen = pendingUids.size > 0
-                        ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
-                        : normalizedEmails;
-                    emailsRef.current = filteredScreen;
-                    setEmails(filteredScreen);
-                }
-            }
-        } catch (error) {
-            if (
-                error?.name === 'CanceledError' ||
-                error?.code === 'ERR_CANCELED' ||
-                error?.message === 'canceled' ||
-                getSessionGeneration() !== startedGen
-            ) {
-                return;
-            }
+                    // Sync unread counts in real-time across all tabs and folders
+                    const countKey = folderKey.replace('-', '').replace(' ', '');
+                    if (countKey === 'snoozed') {
+                        setUnreadCounts(prev => ({
+                            ...prev,
+                            snoozed: normalizedEmails.length
+                        }));
+                    } else {
+                        const unread = folderKey === 'spam'
+                            ? normalizedEmails.filter(e => !e.isRead).length
+                            : (folderKey === 'scheduled' ? normalizedEmails.length : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length));
 
-            const errMsg = error?.response?.data?.message || error?.message || 'Failed to load emails';
-            setFetchError(errMsg);
+                        setUnreadCounts(prev => {
+                            const next = { ...prev, [countKey]: unread };
+                            if (countKey === 'inbox') {
+                                next.unread = unread;
+                            } else if (countKey === 'unread') {
+                                next.inbox = unread;
+                            } else if (countKey === 'allinbox') {
+                                next.allinbox = canAccessAllInbox(userRef.current) ? unread : 0;
+                            } else if (countKey === 'allmail') {
+                                next.allmail = unread;
+                            }
+                            return next;
+                        });
+                    }
 
-            if (isMailboxAuthError(error)) {
-                console.warn(`Mailbox auth failed for ${folder}:`, errMsg);
-                if (!silent) {
-                    toast.error(errMsg, { id: 'bnx-mailbox-auth-error' });
+                    // Only update active screen if it matches the current folder
+                    if (currentFolderRef.current.toLowerCase() === folderKey) {
+                        setTotalEmails(calculatedTotal);
+
+                        const totalPages = Math.max(1, Math.ceil(calculatedTotal / limit));
+                        if (targetPage > totalPages) {
+                            const validPage = totalPages;
+                            updateCurrentPage(validPage);
+                            if (validPage !== targetPage) {
+                                return await fetchEmails(folder, silent, validPage, force);
+                            }
+                        }
+
+                        const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
+                        const filteredScreen = pendingUids.size > 0
+                            ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
+                            : normalizedEmails;
+                        emailsRef.current = filteredScreen;
+                        setEmails(filteredScreen);
+                    }
                 }
-            } else if (isSessionInvalidated() || isTerminalAuthError(error) || error?.response?.status === 401) {
-                // Centralized api.js interceptor handles single session-expired notification and redirect;
-                // never spam duplicate per-request "Session expired" toasts.
-                console.warn(`Auth rejection while fetching ${folder}:`, errMsg);
-            } else if (!silent) {
-                console.error(`Failed to fetch ${folder}:`, error);
-                toast.error(force ? `Failed to refresh ${folder}: ${errMsg}` : errMsg);
+            } catch (error) {
+                if (
+                    error?.name === 'CanceledError' ||
+                    error?.code === 'ERR_CANCELED' ||
+                    error?.message === 'canceled' ||
+                    getSessionGeneration() !== startedGen
+                ) {
+                    return;
+                }
+
+                const errMsg = error?.response?.data?.message || error?.message || 'Failed to load emails';
+                setFetchError(errMsg);
+
+                if (isMailboxAuthError(error)) {
+                    console.warn(`Mailbox auth failed for ${folder}:`, errMsg);
+                    if (!silent) {
+                        toast.error(errMsg, { id: 'bnx-mailbox-auth-error' });
+                    }
+                } else if (isSessionInvalidated() || isTerminalAuthError(error) || error?.response?.status === 401) {
+                    // Centralized api.js interceptor handles single session-expired notification and redirect;
+                    // never spam duplicate per-request "Session expired" toasts.
+                    console.warn(`Auth rejection while fetching ${folder}:`, errMsg);
+                } else if (!silent) {
+                    console.error(`Failed to fetch ${folder}:`, error);
+                    toast.error(force ? `Failed to refresh ${folder}: ${errMsg}` : errMsg);
+                }
+            } finally {
+                activeFetchInFlight.current.delete(reqKey);
+                if (force) {
+                    setIsRefreshing(false);
+                    isRefreshingRef.current = false;
+                }
+                setLoading(false);
+            }
+        };
+
+        const fetchPromise = runFetch();
+        activeFetchInFlight.current.set(reqKey, fetchPromise);
+        return fetchPromise;
+    }, [activeUserKey, limit, getFolderMutationVersion, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
+
+    // Restore real-time folder emails automatically when network recovers
+    useEffect(() => {
+        const handleOnline = () => {
+            if (!userRef.current || isAuthRoute() || isSessionInvalidated()) return;
+            if (currentFolderRef.current) {
+                fetchEmails(currentFolderRef.current, true, currentPageRef.current, true);
             }
         } finally {
             activeFetchInFlight.current.delete(reqKey);
-            if (force) {
-                setIsRefreshing(false);
-                isRefreshingRef.current = false;
+            if (!silent || force) {
+                if (activeExplicitFetchIdRef.current === explicitFetchId) {
+                    if (force) {
+                        setIsRefreshing(false);
+                        isRefreshingRef.current = false;
+                    }
+                    setLoading(false);
+                    if (activeFolderAbortControllerRef.current === requestController) {
+                        activeFolderAbortControllerRef.current = null;
+                    }
+                }
             }
-            setLoading(false);
         }
     };
-
-    const fetchPromise = runFetch();
-    activeFetchInFlight.current.set(reqKey, fetchPromise);
-    return fetchPromise;
-}, [activeUserKey, limit, getFolderMutationVersion, updateCurrentPage, fetchEmailsSilently, getStarredWithDrafts, fetchAllInboxEmails, fetchAllMailEmails, invalidateCache, fetchLabelEmails, normalizeAndFilterFolderEmails]);
-
-// Restore real-time folder emails automatically when network recovers
-useEffect(() => {
-    const handleOnline = () => {
-        if (!userRef.current || isAuthRoute() || isSessionInvalidated()) return;
-        if (currentFolderRef.current) {
-            fetchEmails(currentFolderRef.current, true, currentPageRef.current, true);
-        }
-    };
-    window.addEventListener('online', handleOnline);
-    return () => window.removeEventListener('online', handleOnline);
-}, [fetchEmails]);
 
     const refreshEmails = useCallback(async (folder) => {
         if (!userRef.current || isAuthRoute() || isSessionInvalidated()) return;
@@ -2545,8 +2588,10 @@ useEffect(() => {
             }
         } finally {
             setIsRefreshing(false);
-            setLoading(false);
             isRefreshingRef.current = false;
+            if (!activeFolderAbortControllerRef.current) {
+                setLoading(false);
+            }
         }
     }, [fetchEmails, fetchLabelEmails]);
 
@@ -2589,9 +2634,14 @@ useEffect(() => {
     }, [activeUserKey, fetchLabels]);
 
     useEffect(() => {
-        if (activeUserKey) {
-            fetchEmailsSilently('sent');
-        }
+        if (!activeUserKey) return;
+        // Stagger background sent warmup so it does not compete with initial Inbox IMAP fetch
+        const timer = setTimeout(() => {
+            if (!isAuthRoute() && !isSessionInvalidated() && currentFolderRef.current?.toLowerCase() !== 'sent' && !pagesCache.current['sent']) {
+                fetchEmailsSilently('sent');
+            }
+        }, 2500);
+        return () => clearTimeout(timer);
     }, [activeUserKey, fetchEmailsSilently]);
 
     const handlePageChange = useCallback((newPage) => {
@@ -2731,9 +2781,8 @@ useEffect(() => {
                         if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower) && currentPageRef.current === 1 && returnedItems.length > 0) {
                             setEmails(prev => {
                                 const merged = syncInboxList([...returnedItems, ...prev], currentUserEmail, { includeReturned: false });
-                                const capped = activeFolderLower === 'inbox' && limit > 0 ? merged.slice(0, limit) : merged;
-                                emailsRef.current = capped;
-                                return capped;
+                                emailsRef.current = merged;
+                                return merged;
                             });
                         }
                         fetchEmailsSilently(currentFolderRef.current);
@@ -2838,9 +2887,8 @@ useEffect(() => {
                     if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower) && currentPageRef.current === 1 && returnedItems.length > 0) {
                         setEmails(prev => {
                             const merged = syncInboxList([...returnedItems, ...prev], currentUserEmail, { includeReturned: false });
-                            const capped = activeFolderLower === 'inbox' && limit > 0 ? merged.slice(0, limit) : merged;
-                            emailsRef.current = capped;
-                            return capped;
+                            emailsRef.current = merged;
+                            return merged;
                         });
                     }
                     fetchEmailsSilently(currentFolderRef.current);
@@ -2883,9 +2931,8 @@ useEffect(() => {
                 if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower)) {
                     setEmails(prev => {
                         const next = syncInboxList(prev, currentUserEmail, { includeReturned: currentPageRef.current === 1 });
-                        const capped = activeFolderLower === 'inbox' && limit > 0 ? next.slice(0, limit) : next;
-                        emailsRef.current = capped;
-                        return capped;
+                        emailsRef.current = next;
+                        return next;
                     });
                 }
                 if (e?.type === 'storage') fetchEmailsSilently(currentFolderRef.current);
@@ -4189,7 +4236,7 @@ useEffect(() => {
                         // Ensure any stale mapping with folderName='INBOX' is purged first so the backend saves with folder='Sent'
                         try {
                             await mailAPI.removeLabel(uid, labelId, targetFolder);
-                        } catch (_) {}
+                        } catch (_) { }
                     }
                     await mailAPI.applyLabel(uid, labelId, targetFolder);
                     if (typeof window !== 'undefined') {
@@ -5763,6 +5810,16 @@ useEffect(() => {
                 .map((att) => (typeof att === 'string' ? att : (att?.fileName || att?.name || '')))
                 .filter(Boolean);
 
+            const rawSentAtts = emailData?.attachments || sentEmail?.attachments || [];
+            const normalizedSentAtts = (Array.isArray(rawSentAtts) ? rawSentAtts : [])
+                .map((att) => (typeof att === 'string' ? att : (att?.fileName || att?.name || '')))
+                .filter(Boolean);
+
+            const rawSentAtts = emailData?.attachments || sentEmail?.attachments || [];
+            const normalizedSentAtts = (Array.isArray(rawSentAtts) ? rawSentAtts : [])
+                .map(a => (typeof a === 'string' ? a : (a?.fileName || a?.name || '')))
+                .filter(Boolean);
+
             sentEmailObj = {
                 ...(emailData || {}),
                 ...(sentEmail || {}),
@@ -5788,6 +5845,7 @@ useEffect(() => {
                 date: rawSentDate,
                 attachments: normalizedSentAtts,
                 hasAttachments: normalizedSentAtts.length > 0,
+                attachments: normalizedSentAtts,
                 labels: explicitLabels
             };
 
@@ -5955,7 +6013,25 @@ useEffect(() => {
             }
         }
 
-        // 4. Clean up backend draft using existing APIs
+        // 4. Clean up backend draft using existing APIs (defer DB draft delete if queued for Undo Send so attachments remain on disk until delivery)
+        const isPendingUndo = Boolean(
+            sentEmail?.isPendingUndo ||
+            sentEmail?.status === 'PENDING_UNDO' ||
+            (sentEmail?.sendId && !sentUid)
+        );
+        const cleanupPromises = [];
+        if (imapDraftUid) {
+            cleanupPromises.push(mailAPI.trash(imapDraftUid, "Drafts").catch(() => { }));
+        }
+        if (draftUid && String(draftUid) !== String(imapDraftUid) && String(draftUid) !== String(draftId)) {
+            cleanupPromises.push(mailAPI.trash(draftUid, "Drafts").catch(() => { }));
+        }
+        if (draftId && !isPendingUndo) {
+            cleanupPromises.push(api.delete(`/api/mail/drafts/${draftId}`).catch(() => { }));
+        }
+        if (cleanupPromises.length > 0) {
+            await Promise.allSettled(cleanupPromises);
+        }
         // Defer draft deletion while PENDING_UNDO so uploaded attachment files remain on disk until delivery
         const runDraftCleanup = async () => {
             const cleanupPromises = [];
@@ -5972,7 +6048,40 @@ useEffect(() => {
                 await Promise.allSettled(cleanupPromises);
             }
         };
+        // IMPORTANT: When Undo Send is active (status PENDING_UNDO / delaySeconds > 0),
+        // the backend reads attachment files from uploads/drafts/{draftId} ONLY when the undo delay
+        // expires and PendingEmailService delivers the email. Deleting the DB draft immediately would
+        // delete the files on disk before SMTP delivery! Defer cleanup until after delivery.
+        const runDraftCleanup = async () => {
+            const cleanupPromises = [];
+            if (imapDraftUid) {
+                cleanupPromises.push(mailAPI.trash(imapDraftUid, "Drafts").catch(() => { }));
+            }
+            if (draftUid && String(draftUid) !== String(imapDraftUid)) {
+                cleanupPromises.push(mailAPI.trash(draftUid, "Drafts").catch(() => { }));
+            }
+            if (draftId) {
+                cleanupPromises.push(api.delete(`/api/mail/drafts/${draftId}`).catch(() => { }));
+            }
+            if (cleanupPromises.length > 0) {
+                await Promise.allSettled(cleanupPromises);
+            }
+        };
 
+        // 5. Refresh the CURRENT active folder
+        const curFolder = (currentFolderRef.current || '').toLowerCase();
+        if (curFolder.startsWith('label-')) {
+            const labelId = currentFolderRef.current.replace(/^label-/i, '');
+            fetchLabelEmails(labelId, true, currentPageRef.current);
+        } else if (curFolder === 'draft' || curFolder === 'drafts') {
+            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+        } else if (curFolder === 'sent') {
+            fetchEmailsSilently('sent');
+        } else if (curFolder === 'all-mail' || curFolder === 'allmail') {
+            fetchEmailsSilently('all-mail');
+        } else {
+            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+        }
         const runFolderRefresh = () => {
             const curFolder = (currentFolderRef.current || '').toLowerCase();
             if (curFolder.startsWith('label-')) {
@@ -5988,225 +6097,289 @@ useEffect(() => {
                 fetchEmails(currentFolderRef.current, true, currentPageRef.current);
             }
 
+            // 6. Silently update drafts, sent, and cached All Mail in the background
             fetchEmailsSilently('drafts');
-            fetchEmailsSilently('sent');
-            if (inboxEmailObj) fetchEmailsSilently('inbox');
-            if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
-                fetchEmailsSilently('all-mail');
-            }
-        };
-
-        const isPendingUndo = Boolean(
-            sentEmail?.isPendingUndo ||
-            sentEmail?.status === 'PENDING_UNDO' ||
-            (Number(sentEmail?.delaySeconds) > 0 && sentEmail?.sendId) ||
-            (sentEmail?.sendId && !sentUid)
-        );
-
-        if (isPendingUndo) {
-            const sendIdKey = String(sentEmail?.sendId || `pending_${Date.now()}`);
-            const rawDelayMs = sentEmail?.expiresAt
-                ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
-                : ((Number(sentEmail?.delaySeconds) || 5) * 1000);
-            const cleanupDelayMs = rawDelayMs + 3500;
-            const refreshDelayMs = rawDelayMs + 2500;
-
-            const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
-            if (prevEntry) {
-                if (prevEntry.cleanupTimer) clearTimeout(prevEntry.cleanupTimer);
-                if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
-            }
-
-            const cleanupTimer = setTimeout(() => {
-                deferredSendTimersRef.current.delete(sendIdKey);
-                runDraftCleanup();
-            }, cleanupDelayMs);
-
-            const refreshTimer = setTimeout(() => {
-                invalidateCache('sent');
-                invalidateCache('draft');
-                invalidateCache('drafts');
-                if (inboxEmailObj) {
-                    invalidateCache('inbox');
-                    invalidateCache('all-inbox');
-                    invalidateCache('allinbox');
+            if (!isPendingUndo) {
+                fetchEmailsSilently('drafts');
+                fetchEmailsSilently('sent');
+                if (inboxEmailObj) fetchEmailsSilently('inbox');
+                if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+                    fetchEmailsSilently('all-mail');
                 }
-                runFolderRefresh();
-            }, refreshDelayMs);
+            };
 
-            deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer });
-        } else {
-            await runDraftCleanup();
+            const isPendingUndo = Boolean(
+                sentEmail?.isPendingUndo ||
+                sentEmail?.status === 'PENDING_UNDO' ||
+                (Number(sentEmail?.delaySeconds) > 0 && sentEmail?.sendId) ||
+                (sentEmail?.sendId && !sentUid)
+            );
+
+            if (isPendingUndo) {
+                const sendIdKey = String(sentEmail?.sendId || `pending_${Date.now()}`);
+                const rawDelayMs = sentEmail?.expiresAt
+                    ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
+                    : ((Number(sentEmail?.delaySeconds) || 5) * 1000);
+                const cleanupDelayMs = rawDelayMs + 3500;
+                const refreshDelayMs = rawDelayMs + 2500;
+
+                const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
+                if (prevEntry) {
+                    if (prevEntry.cleanupTimer) clearTimeout(prevEntry.cleanupTimer);
+                    if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
+                }
+
+                const cleanupTimer = setTimeout(() => {
+                    deferredSendTimersRef.current.delete(sendIdKey);
+                    runDraftCleanup();
+                }, cleanupDelayMs);
+
+                const refreshTimer = setTimeout(() => {
+                    invalidateCache('sent');
+                    invalidateCache('draft');
+                    invalidateCache('drafts');
+                    if (inboxEmailObj) {
+                        invalidateCache('inbox');
+                        invalidateCache('all-inbox');
+                        invalidateCache('allinbox');
+                    }
+                    runFolderRefresh();
+                }, refreshDelayMs);
+
+                deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer });
+            } else {
+                await runDraftCleanup();
+            }
+            const runFolderRefresh = () => {
+                const curFolder = (currentFolderRef.current || '').toLowerCase();
+                if (curFolder.startsWith('label-')) {
+                    const labelId = currentFolderRef.current.replace(/^label-/i, '');
+                    fetchLabelEmails(labelId, true, currentPageRef.current);
+                } else if (curFolder === 'draft' || curFolder === 'drafts') {
+                    fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+                } else if (curFolder === 'sent') {
+                    fetchEmailsSilently('sent');
+                    if (inboxEmailObj) fetchEmailsSilently('inbox');
+                } else if (curFolder === 'all-mail' || curFolder === 'allmail') {
+                    fetchEmailsSilently('all-mail');
+                } else {
+                    const delayMs = Math.max(5000, Number(sentEmail?.delaySeconds || 5) * 1000) + 1500;
+                    setTimeout(() => {
+                        if (isSessionInvalidated()) return;
+                        if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+                            fetchEmailsSilently('all-mail');
+                        }
+                    };
+                    fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+                }
+
+                // 5. Refresh the CURRENT active folder & silently sync related folders
+                runFolderRefresh();
+            }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
+
+    const isPendingUndo = Boolean(
+        sentEmail?.isPendingUndo ||
+        sentEmail?.status === 'PENDING_UNDO' ||
+        (Number(sentEmail?.delaySeconds) > 0 && sentEmail?.sendId)
+    );
+
+    if (isPendingUndo) {
+        const sendIdKey = String(sentEmail?.sendId || `pending_${Date.now()}`);
+        const rawDelayMs = sentEmail?.expiresAt
+            ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
+            : ((Number(sentEmail?.delaySeconds) || 5) * 1000);
+        const cleanupDelayMs = rawDelayMs + 3500;
+        const refreshDelayMs = rawDelayMs + 2500;
+
+        const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
+        if (prevEntry) {
+            if (prevEntry.cleanupTimer) clearTimeout(prevEntry.cleanupTimer);
+            if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
         }
 
-        // 5. Refresh the CURRENT active folder & silently sync related folders
+        const cleanupTimer = setTimeout(() => {
+            deferredSendTimersRef.current.delete(sendIdKey);
+            runDraftCleanup();
+        }, cleanupDelayMs);
+
+        const refreshTimer = setTimeout(() => {
+            invalidateCache('sent');
+            fetchEmailsSilently('sent');
+            invalidateCache('draft');
+            invalidateCache('drafts');
+            if (inboxEmailObj) {
+                invalidateCache('inbox');
+                fetchEmailsSilently('inbox');
+                invalidateCache('all-inbox');
+                invalidateCache('allinbox');
+            }
+        }, delayMs);
         runFolderRefresh();
+    }, refreshDelayMs);
+
+    deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer });
+} else {
+    await runDraftCleanup();
+        }
+if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+    fetchEmailsSilently('all-mail');
+}
+
+// 5. Refresh the CURRENT active folder & silently sync related folders
+runFolderRefresh();
     }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
 
-    const updateDraftInState = useCallback((targetId, updatedFields) => {
-        if (!targetId) return;
-        const strTargetId = String(targetId);
+const updateDraftInState = useCallback((targetId, updatedFields) => {
+    if (!targetId) return;
+    const strTargetId = String(targetId);
 
-        const applyDraftFields = (email) => {
-            const isStarred = Boolean(email.starred || email.isStarred);
-            return {
-                ...email,
-                ...updatedFields,
-                uid: email.uid,
-                id: email.id,
-                folderName: 'Drafts',
-                isDraft: true,
-                draft: true,
-                starred: isStarred,
-                isStarred,
-                labels: email.labels,
-            };
-        };
-
-        // 1. Immutably update the active emails array for matching draft ID
-        let foundInActive = false;
-        setEmails(prevEmails => {
-            if (!Array.isArray(prevEmails)) return prevEmails;
-            const mapped = prevEmails.map(email => {
-                const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
-                const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
-                if (emailUid === strTargetId || emailId === strTargetId) {
-                    foundInActive = true;
-                    return applyDraftFields(email);
-                }
-                return email;
-            });
-            emailsRef.current = mapped;
-            return mapped;
-        });
-
-        // 2. Immutably update cached pages across draft and All Mail folders
-        ['draft', 'drafts', 'all-mail', 'allmail'].forEach(folderKey => {
-            const folderCache = pagesCache.current[folderKey];
-            if (folderCache) {
-                Object.keys(folderCache).forEach(pageKey => {
-                    if (Array.isArray(folderCache[pageKey])) {
-                        folderCache[pageKey] = folderCache[pageKey].map(email => {
-                            const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
-                            const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
-                            if (emailUid === strTargetId || emailId === strTargetId) {
-                                return applyDraftFields(email);
-                            }
-                            return email;
-                        });
-                    }
-                });
-            }
-        });
-
-        // If newly saved draft wasn't in All Mail yet, upsert it cleanly
-        const draftCopy = {
-            uid: targetId,
-            id: targetId,
-            from: user?.email || '',
-            senderEmail: user?.email || '',
+    const applyDraftFields = (email) => {
+        const isStarred = Boolean(email.starred || email.isStarred);
+        return {
+            ...email,
             ...updatedFields,
+            uid: email.uid,
+            id: email.id,
             folderName: 'Drafts',
             isDraft: true,
             draft: true,
-            isRead: true,
-            read: true,
-            date: updatedFields?.date || new Date().toISOString()
+            starred: isStarred,
+            isStarred,
+            labels: email.labels,
         };
-        const curLower = currentFolderRef.current?.toLowerCase() || '';
-        const allMailExists = Boolean(
-            pagesCache.current['all-mail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId) ||
-            pagesCache.current['allmail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId)
-        );
-        if (!allMailExists || ((curLower === 'all-mail' || curLower === 'allmail') && !foundInActive)) {
-            upsertIntoAllMailState(draftCopy);
-        }
-    }, [user?.email, upsertIntoAllMailState]);
+    };
 
-    const updateDraftUidInState = useCallback((oldTargetId, newUid) => {
-        if (!oldTargetId || !newUid) return;
-        const strOld = String(oldTargetId);
-        const strNew = String(newUid);
-
-        // Check if old draft was starred
-        const currentSet = getStoredStarredIds(user?.email);
-        const wasStarred = isEmailStarred(strOld, 'draft') ||
-            currentSet.has(`draft:${strOld}`) ||
-            currentSet.has(`drafts:${strOld}`) ||
-            currentSet.has(strOld);
-
-        let updatedDraftObj = null;
-
-        setEmails(prev => prev.map(m => {
-            const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
-            const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
-            if (mUid === strOld || mId === strOld) {
-                const updated = {
-                    ...m,
-                    uid: newUid,
-                    id: newUid,
-                    folderName: 'Drafts',
-                    isDraft: true,
-                    draft: true,
-                    starred: wasStarred ? true : m.starred,
-                    isStarred: wasStarred ? true : m.isStarred
-                };
-                updatedDraftObj = updated;
-                return updated;
+    // 1. Immutably update the active emails array for matching draft ID
+    let foundInActive = false;
+    setEmails(prevEmails => {
+        if (!Array.isArray(prevEmails)) return prevEmails;
+        const mapped = prevEmails.map(email => {
+            const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
+            const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
+            if (emailUid === strTargetId || emailId === strTargetId) {
+                foundInActive = true;
+                return applyDraftFields(email);
             }
-            return m;
-        }));
+            return email;
+        });
+        emailsRef.current = mapped;
+        return mapped;
+    });
 
-        try {
-            const migrateOverride = (key) => {
-                const stored = localStorage.getItem(key);
-                if (stored) {
-                    const overrides = JSON.parse(stored);
-                    if (overrides[strOld] !== undefined || overrides[`draft:${strOld}`] !== undefined) {
-                        const val = overrides[strOld] ?? overrides[`draft:${strOld}`];
-                        overrides[strNew] = val;
-                        overrides[`draft:${strNew}`] = val;
-                        delete overrides[strOld];
-                        delete overrides[`draft:${strOld}`];
-                        localStorage.setItem(key, JSON.stringify(overrides));
-                    }
+    // 2. Immutably update cached pages across draft and All Mail folders
+    ['draft', 'drafts', 'all-mail', 'allmail'].forEach(folderKey => {
+        const folderCache = pagesCache.current[folderKey];
+        if (folderCache) {
+            Object.keys(folderCache).forEach(pageKey => {
+                if (Array.isArray(folderCache[pageKey])) {
+                    folderCache[pageKey] = folderCache[pageKey].map(email => {
+                        const emailUid = email.uid !== undefined && email.uid !== null ? String(email.uid) : null;
+                        const emailId = email.id !== undefined && email.id !== null ? String(email.id) : null;
+                        if (emailUid === strTargetId || emailId === strTargetId) {
+                            return applyDraftFields(email);
+                        }
+                        return email;
+                    });
                 }
+            });
+        }
+    });
+
+    // If newly saved draft wasn't in All Mail yet, upsert it cleanly
+    const draftCopy = {
+        uid: targetId,
+        id: targetId,
+        from: user?.email || '',
+        senderEmail: user?.email || '',
+        ...updatedFields,
+        folderName: 'Drafts',
+        isDraft: true,
+        draft: true,
+        isRead: true,
+        read: true,
+        date: updatedFields?.date || new Date().toISOString()
+    };
+    const curLower = currentFolderRef.current?.toLowerCase() || '';
+    const allMailExists = Boolean(
+        pagesCache.current['all-mail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId) ||
+        pagesCache.current['allmail']?.[1]?.some(m => String(m.uid ?? m.id) === strTargetId)
+    );
+    if (!allMailExists || ((curLower === 'all-mail' || curLower === 'allmail') && !foundInActive)) {
+        upsertIntoAllMailState(draftCopy);
+    }
+}, [user?.email, upsertIntoAllMailState]);
+
+const updateDraftUidInState = useCallback((oldTargetId, newUid) => {
+    if (!oldTargetId || !newUid) return;
+    const strOld = String(oldTargetId);
+    const strNew = String(newUid);
+
+    // Check if old draft was starred
+    const currentSet = getStoredStarredIds(user?.email);
+    const wasStarred = isEmailStarred(strOld, 'draft') ||
+        currentSet.has(`draft:${strOld}`) ||
+        currentSet.has(`drafts:${strOld}`) ||
+        currentSet.has(strOld);
+
+    let updatedDraftObj = null;
+
+    setEmails(prev => prev.map(m => {
+        const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
+        const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
+        if (mUid === strOld || mId === strOld) {
+            const updated = {
+                ...m,
+                uid: newUid,
+                id: newUid,
+                folderName: 'Drafts',
+                isDraft: true,
+                draft: true,
+                starred: wasStarred ? true : m.starred,
+                isStarred: wasStarred ? true : m.isStarred
             };
-            migrateOverride('bnx_draft_star_overrides');
-            if (user?.email) {
-                migrateOverride(getUserKey('bnx_draft_star_overrides', user.email));
+            updatedDraftObj = updated;
+            return updated;
+        }
+        return m;
+    }));
+
+    try {
+        const migrateOverride = (key) => {
+            const stored = localStorage.getItem(key);
+            if (stored) {
+                const overrides = JSON.parse(stored);
+                if (overrides[strOld] !== undefined || overrides[`draft:${strOld}`] !== undefined) {
+                    const val = overrides[strOld] ?? overrides[`draft:${strOld}`];
+                    overrides[strNew] = val;
+                    overrides[`draft:${strNew}`] = val;
+                    delete overrides[strOld];
+                    delete overrides[`draft:${strOld}`];
+                    localStorage.setItem(key, JSON.stringify(overrides));
+                }
             }
-        } catch (e) { }
+        };
+        migrateOverride('bnx_draft_star_overrides');
+        if (user?.email) {
+            migrateOverride(getUserKey('bnx_draft_star_overrides', user.email));
+        }
+    } catch (e) { }
 
-        // Migrate starred IDs and stored full email data if the draft was starred
-        if (wasStarred) {
-            const nextSet = new Set(currentSet);
-            nextSet.delete(strOld);
-            nextSet.delete(`draft:${strOld}`);
-            nextSet.delete(`drafts:${strOld}`);
-            nextSet.add(`draft:${strNew}`);
-            saveStoredStarredIds(nextSet, user?.email);
-            setStarredIds(nextSet);
-            starredIdsRef.current = nextSet;
+    // Migrate starred IDs and stored full email data if the draft was starred
+    if (wasStarred) {
+        const nextSet = new Set(currentSet);
+        nextSet.delete(strOld);
+        nextSet.delete(`draft:${strOld}`);
+        nextSet.delete(`drafts:${strOld}`);
+        nextSet.add(`draft:${strNew}`);
+        saveStoredStarredIds(nextSet, user?.email);
+        setStarredIds(nextSet);
+        starredIdsRef.current = nextSet;
 
-            const existingMap = getStoredStarredEmailsMap(user?.email);
-            const savedEmail = updatedDraftObj || existingMap.get(`draft:${strOld}`) || existingMap.get(strOld);
-            if (savedEmail) {
-                saveStoredStarredEmail({
-                    ...savedEmail,
-                    uid: strNew,
-                    id: strNew,
-                    folderName: 'Drafts',
-                    isDraft: true,
-                    draft: true,
-                    starred: true,
-                    isStarred: true
-                }, user?.email, 'draft');
-            }
-
-            removeStoredStarredEmail(strOld, user?.email, 'draft');
-
-            const updatedDraftObj = {
+        const existingMap = getStoredStarredEmailsMap(user?.email);
+        const savedEmail = updatedDraftObj || existingMap.get(`draft:${strOld}`) || existingMap.get(strOld);
+        if (savedEmail) {
+            saveStoredStarredEmail({
+                ...savedEmail,
                 uid: strNew,
                 id: strNew,
                 folderName: 'Drafts',
@@ -6214,154 +6387,173 @@ useEffect(() => {
                 draft: true,
                 starred: true,
                 isStarred: true
-            };
-            saveStoredStarredEmail(updatedDraftObj, user?.email, 'draft');
-
-            if (pagesCache.current['starred']) {
-                Object.keys(pagesCache.current['starred']).forEach(pageKey => {
-                    if (Array.isArray(pagesCache.current['starred'][pageKey])) {
-                        pagesCache.current['starred'][pageKey] = pagesCache.current['starred'][pageKey].map(m => {
-                            const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
-                            const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
-                            if (mUid === strOld || mId === strOld) {
-                                return {
-                                    ...m,
-                                    uid: newUid,
-                                    id: newUid,
-                                    folderName: 'Drafts',
-                                    isDraft: true,
-                                    draft: true,
-                                    starred: true,
-                                    isStarred: true
-                                };
-                            }
-                            return m;
-                        });
-                    }
-                });
-            }
-
-            mailAPI.toggleStar(strNew, 'Drafts').catch(err => {
-                console.warn('[Star] Failed to sync updated draft UID to backend:', err?.message || err);
-            });
+            }, user?.email, 'draft');
         }
 
-        ['draft', 'drafts', 'starred'].forEach(folderKey => {
-            const folderCache = pagesCache.current[folderKey];
-            if (folderCache) {
-                Object.keys(folderCache).forEach(pageKey => {
-                    if (Array.isArray(folderCache[pageKey])) {
-                        folderCache[pageKey] = folderCache[pageKey].map(m => {
-                            const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
-                            const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
-                            if (mUid === strOld || mId === strOld) {
-                                return {
-                                    ...m,
-                                    uid: newUid,
-                                    id: newUid,
-                                    folderName: 'Drafts',
-                                    isDraft: true,
-                                    draft: true,
-                                    starred: wasStarred ? true : m.starred,
-                                    isStarred: wasStarred ? true : m.isStarred
-                                };
-                            }
-                            return m;
-                        });
-                    }
-                });
-            }
-        });
-    }, [user?.email, isEmailStarred]);
+        removeStoredStarredEmail(strOld, user?.email, 'draft');
 
-    const getFolderEmails = useCallback((folder) => {
-        let folderKey = (folder || currentFolderRef.current || 'inbox').toLowerCase();
-        if (folderKey === 'drafts') folderKey = 'draft';
-        if (folderKey === 'allmail') folderKey = 'all-mail';
-        const list = [];
-        const seenUids = new Set();
+        const updatedDraftObj = {
+            uid: strNew,
+            id: strNew,
+            folderName: 'Drafts',
+            isDraft: true,
+            draft: true,
+            starred: true,
+            isStarred: true
+        };
+        saveStoredStarredEmail(updatedDraftObj, user?.email, 'draft');
 
-        const currentNormalized = (currentFolderRef.current || '').toLowerCase();
-        const isCurrent = currentNormalized === folderKey ||
-            (folderKey === 'draft' && currentNormalized === 'drafts') ||
-            (folderKey === 'all-mail' && currentNormalized === 'allmail');
-
-        if (isCurrent && Array.isArray(emails)) {
-            emails.forEach(e => {
-                const uidStr = String(e.uid ?? e.id ?? '');
-                if (uidStr && !seenUids.has(uidStr)) {
-                    seenUids.add(uidStr);
-                    list.push(e);
+        if (pagesCache.current['starred']) {
+            Object.keys(pagesCache.current['starred']).forEach(pageKey => {
+                if (Array.isArray(pagesCache.current['starred'][pageKey])) {
+                    pagesCache.current['starred'][pageKey] = pagesCache.current['starred'][pageKey].map(m => {
+                        const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
+                        const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
+                        if (mUid === strOld || mId === strOld) {
+                            return {
+                                ...m,
+                                uid: newUid,
+                                id: newUid,
+                                folderName: 'Drafts',
+                                isDraft: true,
+                                draft: true,
+                                starred: true,
+                                isStarred: true
+                            };
+                        }
+                        return m;
+                    });
                 }
             });
         }
 
-        const keysToCheck = [folderKey];
-        if (folderKey === 'draft') keysToCheck.push('drafts');
-        if (folderKey === 'all-mail') keysToCheck.push('allmail');
+        mailAPI.toggleStar(strNew, 'Drafts').catch(err => {
+            console.warn('[Star] Failed to sync updated draft UID to backend:', err?.message || err);
+        });
+    }
 
-        keysToCheck.forEach(k => {
-            if (pagesCache.current[k]) {
-                Object.values(pagesCache.current[k]).forEach(pageList => {
-                    if (Array.isArray(pageList)) {
-                        pageList.forEach(e => {
-                            const uidStr = String(e.uid ?? e.id ?? '');
-                            if (uidStr && !seenUids.has(uidStr)) {
-                                seenUids.add(uidStr);
-                                list.push(e);
-                            }
-                        });
-                    }
-                });
+    ['draft', 'drafts', 'starred'].forEach(folderKey => {
+        const folderCache = pagesCache.current[folderKey];
+        if (folderCache) {
+            Object.keys(folderCache).forEach(pageKey => {
+                if (Array.isArray(folderCache[pageKey])) {
+                    folderCache[pageKey] = folderCache[pageKey].map(m => {
+                        const mUid = m.uid !== undefined && m.uid !== null ? String(m.uid) : null;
+                        const mId = m.id !== undefined && m.id !== null ? String(m.id) : null;
+                        if (mUid === strOld || mId === strOld) {
+                            return {
+                                ...m,
+                                uid: newUid,
+                                id: newUid,
+                                folderName: 'Drafts',
+                                isDraft: true,
+                                draft: true,
+                                starred: wasStarred ? true : m.starred,
+                                isStarred: wasStarred ? true : m.isStarred
+                            };
+                        }
+                        return m;
+                    });
+                }
+            });
+        }
+    });
+}, [user?.email, isEmailStarred]);
+
+const getFolderEmails = useCallback((folder) => {
+    let folderKey = (folder || currentFolderRef.current || 'inbox').toLowerCase();
+    if (folderKey === 'drafts') folderKey = 'draft';
+    if (folderKey === 'allmail') folderKey = 'all-mail';
+    const list = [];
+    const seenUids = new Set();
+
+    const currentNormalized = (currentFolderRef.current || '').toLowerCase();
+    const isCurrent = currentNormalized === folderKey ||
+        (folderKey === 'draft' && currentNormalized === 'drafts') ||
+        (folderKey === 'all-mail' && currentNormalized === 'allmail');
+
+    if (isCurrent && Array.isArray(emails)) {
+        emails.forEach(e => {
+            const uidStr = String(e.uid ?? e.id ?? '');
+            if (uidStr && !seenUids.has(uidStr)) {
+                seenUids.add(uidStr);
+                list.push(e);
             }
         });
+    }
 
-        return list;
-    }, [emails]);
+    const keysToCheck = [folderKey];
+    if (folderKey === 'draft') keysToCheck.push('drafts');
+    if (folderKey === 'all-mail') keysToCheck.push('allmail');
 
-    /* ---------------- UNDO SEND SYSTEM ---------------- */
-    const [pendingUndoSends, setPendingUndoSends] = useState([]);
-    const pendingUndoSendsRef = useRef([]);
-    const undoInFlightRef = useRef(new Set());
+    keysToCheck.forEach(k => {
+        if (pagesCache.current[k]) {
+            Object.values(pagesCache.current[k]).forEach(pageList => {
+                if (Array.isArray(pageList)) {
+                    pageList.forEach(e => {
+                        const uidStr = String(e.uid ?? e.id ?? '');
+                        if (uidStr && !seenUids.has(uidStr)) {
+                            seenUids.add(uidStr);
+                            list.push(e);
+                        }
+                    });
+                }
+            });
+        }
+    });
     const deferredSendTimersRef = useRef(new Map());
 
-    // Keep pendingUndoSend pointing to the most recent pending email for backwards compatibility
-    const pendingUndoSend = pendingUndoSends[pendingUndoSends.length - 1] || null;
+    return list;
+}, [emails]);
 
-    const openComposeRef = useRef(openCompose);
-    useEffect(() => {
-        openComposeRef.current = openCompose;
-    }, [openCompose]);
+/* ---------------- UNDO SEND SYSTEM ---------------- */
+const [pendingUndoSends, setPendingUndoSends] = useState([]);
+const pendingUndoSendsRef = useRef([]);
+const undoInFlightRef = useRef(new Set());
+const deferredSendTimersRef = useRef(new Map());
 
-    const startUndoSend = useCallback((details) => {
-        if (!details || !details.sendId) return;
-        const now = Date.now();
-        const delaySeconds = details.delaySeconds || 5;
-        const expiresAt = details.expiresAt || (now + delaySeconds * 1000);
+// Keep pendingUndoSend pointing to the most recent pending email for backwards compatibility
+const pendingUndoSend = pendingUndoSends[pendingUndoSends.length - 1] || null;
 
-        const newPending = {
-            sendId: details.sendId,
-            delaySeconds,
-            expiresAt,
-            emailData: details.emailData || {},
-            rawComposeSnapshot: details.rawComposeSnapshot || null
-        };
+const openComposeRef = useRef(openCompose);
+useEffect(() => {
+    openComposeRef.current = openCompose;
+}, [openCompose]);
 
-        const nextList = [
-            ...(pendingUndoSendsRef.current || []).filter(p => p.sendId !== newPending.sendId),
-            newPending
-        ];
-        pendingUndoSendsRef.current = nextList;
-        setPendingUndoSends(nextList);
-    }, []);
+const startUndoSend = useCallback((details) => {
+    if (!details || !details.sendId) return;
+    const now = Date.now();
+    const delaySeconds = details.delaySeconds || 5;
+    const expiresAt = details.expiresAt || (now + delaySeconds * 1000);
 
-    const handleDismissUndoSend = useCallback((sendId) => {
-        const nextList = sendId
-            ? (pendingUndoSendsRef.current || []).filter(p => p.sendId !== sendId)
-            : [];
-        pendingUndoSendsRef.current = nextList;
-        setPendingUndoSends(nextList);
+    const newPending = {
+        sendId: details.sendId,
+        delaySeconds,
+        expiresAt,
+        emailData: details.emailData || {},
+        rawComposeSnapshot: details.rawComposeSnapshot || null
+    };
 
+    const nextList = [
+        ...(pendingUndoSendsRef.current || []).filter(p => p.sendId !== newPending.sendId),
+        newPending
+    ];
+    pendingUndoSendsRef.current = nextList;
+    setPendingUndoSends(nextList);
+}, []);
+
+const handleDismissUndoSend = useCallback((sendId) => {
+    const nextList = sendId
+        ? (pendingUndoSendsRef.current || []).filter(p => p.sendId !== sendId)
+        : [];
+    pendingUndoSendsRef.current = nextList;
+    setPendingUndoSends(nextList);
+
+    // Refresh Sent/Drafts so real IMAP UID (with attachments) replaces optimistic client entry
+    invalidateCache('sent');
+    fetchEmailsSilently('sent');
+    fetchEmailsSilently('drafts');
+    if (currentFolderRef.current && (currentFolderRef.current.toLowerCase() === 'sent' || currentFolderRef.current.toLowerCase() === 'outbox')) {
         // If currently viewing Sent or Outbox folder, refresh to reflect newly delivered message
         const curLower = currentFolderRef.current ? currentFolderRef.current.toLowerCase() : '';
         if (curLower === 'sent' || curLower === 'outbox') {
@@ -6369,204 +6561,233 @@ useEffect(() => {
         } else {
             fetchEmailsSilently('sent');
         }
+    }, [fetchEmails, fetchEmailsSilently, invalidateCache]);
     }, [fetchEmails, fetchEmailsSilently]);
 
-    const handleUndoSend = useCallback(async (sendId) => {
-        const list = pendingUndoSendsRef.current || [];
-        const targetItem = sendId
-            ? list.find(p => p.sendId === sendId)
-            : list[list.length - 1];
-        const targetSendId = targetItem?.sendId || sendId;
-        if (!targetSendId) return;
+const handleUndoSend = useCallback(async (sendId) => {
+    const list = pendingUndoSendsRef.current || [];
+    const targetItem = sendId
+        ? list.find(p => p.sendId === sendId)
+        : list[list.length - 1];
+    const targetSendId = targetItem?.sendId || sendId;
+    if (!targetSendId) return;
 
-        if (undoInFlightRef.current.has(targetSendId)) {
-            return;
-        }
+    if (undoInFlightRef.current.has(targetSendId)) {
+        return;
+    }
 
-        if (targetItem?.expiresAt && Date.now() > Number(targetItem.expiresAt) + 1000) {
-            toast.error('Undo window expired. The email has already been sent.', { duration: 4000 });
+    if (targetItem?.expiresAt && Date.now() > Number(targetItem.expiresAt) + 1000) {
+        toast.error('Undo window expired. The email has already been sent.', { duration: 4000 });
+        handleDismissUndoSend(targetSendId);
+        return;
+    }
+
+    undoInFlightRef.current.add(targetSendId);
+    const deferredEntry = deferredSendTimersRef.current.get(String(targetSendId));
+    if (deferredEntry) {
+        if (deferredEntry.cleanupTimer) clearTimeout(deferredEntry.cleanupTimer);
+        if (deferredEntry.refreshTimer) clearTimeout(deferredEntry.refreshTimer);
+        deferredSendTimersRef.current.delete(String(targetSendId));
+    }
+    try {
+        const res = await mailAPI.undoSend(targetSendId);
+        if (res.data?.success) {
+            // Clear notification for this sendId immediately
             handleDismissUndoSend(targetSendId);
-            return;
-        }
 
-        undoInFlightRef.current.add(targetSendId);
-        const deferredEntry = deferredSendTimersRef.current.get(String(targetSendId));
-        if (deferredEntry) {
-            if (deferredEntry.cleanupTimer) clearTimeout(deferredEntry.cleanupTimer);
-            if (deferredEntry.refreshTimer) clearTimeout(deferredEntry.refreshTimer);
-            deferredSendTimersRef.current.delete(String(targetSendId));
-        }
-        try {
-            const res = await mailAPI.undoSend(targetSendId);
-            if (res.data?.success) {
-                // Clear notification for this sendId immediately
-                handleDismissUndoSend(targetSendId);
-
-                toast.success('Sending cancelled', { duration: 3000 });
-
-                // Restore original message exactly into Compose window
-                const backendData = res.data.data || {};
-                const snapshot = targetItem?.rawComposeSnapshot || {};
-
-                const restoredTo = backendData.to || snapshot.to || '';
-                const restoredCc = backendData.cc || snapshot.cc || '';
-                const restoredBcc = backendData.bcc || snapshot.bcc || '';
-                const restoredSubject = backendData.subject || snapshot.subject || '';
-                const restoredBody = backendData.body || snapshot.body || '';
-                const restoredAttachments = (backendData.attachments && backendData.attachments.length > 0)
-                    ? backendData.attachments
-                    : (snapshot.attachments || []);
-
-                const doOpenCompose = openComposeRef.current || openCompose;
-                if (typeof doOpenCompose === 'function') {
-                    doOpenCompose({
-                        draft: true,
-                        restorePending: true,
-                        mode: snapshot.mode || 'mail',
-                        to: restoredTo,
-                        cc: restoredCc,
-                        bcc: restoredBcc,
-                        subject: restoredSubject,
-                        body: restoredBody,
-                        attachments: restoredAttachments,
-                        draftId: backendData.draftId || snapshot.draftId || null,
-                        draftUid: backendData.draftUid || snapshot.draftUid || null,
-                        isStarred: Boolean(backendData.isStarred || snapshot.isStarred)
-                    });
-                }
-            } else {
-                const rawMsg = res.data?.message || '';
-                const friendlyMsg = /pending email not found/i.test(rawMsg)
-                    ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
-                    : (rawMsg || 'Message could not be cancelled.');
-                toast.error(friendlyMsg, { duration: 4000 });
-                handleDismissUndoSend(targetSendId);
+            toast.success('Sending cancelled', { duration: 3000 });
+            undoInFlightRef.current.add(targetSendId);
+            const deferredEntry = deferredSendTimersRef.current.get(String(targetSendId));
+            if (deferredEntry) {
+                if (deferredEntry.cleanupTimer) clearTimeout(deferredEntry.cleanupTimer);
+                if (deferredEntry.refreshTimer) clearTimeout(deferredEntry.refreshTimer);
+                deferredSendTimersRef.current.delete(String(targetSendId));
             }
-        } catch (err) {
-            console.error('Failed to undo send:', err);
-            const rawErr = err.response?.data?.message || err.message || '';
-            const friendlyErr =
-                err.response?.status === 404 || /pending email not found/i.test(rawErr)
-                    ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
-                    : (rawErr || 'Unable to cancel sending. Please check your connection.');
-            toast.error(friendlyErr, { duration: 4000 });
-            handleDismissUndoSend(targetSendId);
-        } finally {
-            undoInFlightRef.current.delete(targetSendId);
-        }
-    }, [openCompose, handleDismissUndoSend]);
+            try {
+                const res = await mailAPI.undoSend(targetSendId);
+                if (res.data?.success) {
+                    // Clear notification for this sendId immediately
+                    handleDismissUndoSend(targetSendId);
 
-    // Ensure no persisted notification state survives on load or page refresh
-    useEffect(() => {
-        try {
-            sessionStorage.removeItem('bnx_pending_undo_sends');
-            sessionStorage.removeItem('bnx_pending_undo_send');
-            localStorage.removeItem('bnx_pending_undo_sends');
-            localStorage.removeItem('bnx_pending_undo_send');
-        } catch (e) {}
-        return () => {
-            deferredSendTimersRef.current.forEach((entry) => {
-                if (entry?.cleanupTimer) clearTimeout(entry.cleanupTimer);
-                if (entry?.refreshTimer) clearTimeout(entry.refreshTimer);
-            });
-            deferredSendTimersRef.current.clear();
-        };
-    }, []);
+                    // Restore original message exactly into Compose window
+                    const backendData = res.data.data || {};
+                    const snapshot = targetItem?.rawComposeSnapshot || {};
 
-    return (
-        <MailContext.Provider value={{
-            emails,
-            getFolderEmails,
-            loading,
-            fetchError,
-            isRefreshing,
-            currentFolder,
-            setCurrentFolder,
-            unreadCounts,
-            labels,
-            fetchEmails,
-            fetchEmailsSilently,
-            refreshEmails,
-            invalidateCache,
-            fetchLabels,
-            fetchLabelEmails,
-            handleToggleStar,
-            isEmailStarred,
-            starredIds,
-            handleToggleImportant,
-            isEmailImportant,
-            importantIds,
-            pinnedIds,
-            isEmailPinned,
-            handleTogglePin,
-            handlePinEmails,
-            handleUnpinEmails,
-            handleMarkRead,
-            handleMarkUnread,
-            isEmailRead,
-            totalEmails,
-            setTotalEmails,
-            currentPage,
-            handlePageChange,
-            handleMoveToTrash,
-            handleDeletePermanently,
-            handleSnooze,
-            handleUnsnooze,
-            handleCreateLabel,
-            handleUpdateLabel,
-            handleApplyLabel,
-            handleRemoveLabel,
-            handleArchive,
-            handleUnarchive,
-            handleMarkSpam,
-            handleRestoreSpam,
-            handleRestore,
-            handleUnsubscribe,
-            handleDeleteLabel,
-            handleEmailSent,
-            composeWindows,
-            closeComposeWindow,
-            isComposeOpen: composeWindows.length > 0 || isComposeOpen,
-            setIsComposeOpen,
-            isComposeMinimized,
-            setIsComposeMinimized,
-            isComposeMaximized,
-            setIsComposeMaximized,
-            composeData: composeWindows.length > 0 ? composeWindows[composeWindows.length - 1].data : composeData,
-            setComposeData,
-            openCompose,
-            closeCompose,
-            dateFilter,
-            setDateFilter,
-            customDateRange,
-            setCustomDateRange,
-            resetDateFilter,
-            matchesDateFilter,
-            updateDraftInState,
-            updateDraftUidInState,
-            pendingUndoDelete,
-            handleUndoDelete,
-            handleDismissUndo,
-            commitPendingDelete,
-            pendingUndoSend,
-            pendingUndoSends,
-            startUndoSend,
-            handleUndoSend,
-            handleDismissUndoSend
-        }}>
-            {children}
-            <UndoDeleteToast
-                pending={pendingUndoDelete}
-                onUndo={handleUndoDelete}
-                onDismiss={handleDismissUndo}
-            />
-            <UndoSendToast
-                pending={pendingUndoSends}
-                onUndo={handleUndoSend}
-                onDismiss={handleDismissUndoSend}
-            />
-        </MailContext.Provider>
-    );
+                    const restoredTo = backendData.to || snapshot.to || '';
+                    const restoredCc = backendData.cc || snapshot.cc || '';
+                    const restoredBcc = backendData.bcc || snapshot.bcc || '';
+                    const restoredSubject = backendData.subject || snapshot.subject || '';
+                    const restoredBody = backendData.body || snapshot.body || '';
+                    const restoredAttachments = (backendData.attachments && backendData.attachments.length > 0)
+                        ? backendData.attachments
+                        : (snapshot.attachments || []);
+
+                    const doOpenCompose = openComposeRef.current || openCompose;
+                    if (typeof doOpenCompose === 'function') {
+                        doOpenCompose({
+                            draft: true,
+                            restorePending: true,
+                            mode: snapshot.mode || 'mail',
+                            to: restoredTo,
+                            cc: restoredCc,
+                            bcc: restoredBcc,
+                            subject: restoredSubject,
+                            body: restoredBody,
+                            attachments: restoredAttachments,
+                            draftId: backendData.draftId || snapshot.draftId || null,
+                            draftUid: backendData.draftUid || snapshot.draftUid || null,
+                            isStarred: Boolean(backendData.isStarred || snapshot.isStarred)
+                        });
+                    }
+                } else {
+                    const rawMsg = res.data?.message || '';
+                    const friendlyMsg = /pending email not found/i.test(rawMsg)
+                        ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
+                        : (rawMsg || 'Message could not be cancelled.');
+                    toast.error(friendlyMsg, { duration: 4000 });
+                    handleDismissUndoSend(targetSendId);
+                }
+            } catch (err) {
+                console.error('Failed to undo send:', err);
+                const rawErr = err.response?.data?.message || err.message || '';
+                const friendlyErr =
+                    err.response?.status === 404 || /pending email not found/i.test(rawErr)
+                        ? 'Unable to cancel — the email has already been sent or the Undo window expired.'
+                        : (rawErr || 'Unable to cancel sending. Please check your connection.');
+                toast.error(friendlyErr, { duration: 4000 });
+                handleDismissUndoSend(targetSendId);
+            } finally {
+                undoInFlightRef.current.delete(targetSendId);
+            }
+        }, [openCompose, handleDismissUndoSend]);
+
+// Ensure no persisted notification state survives on load or page refresh
+useEffect(() => {
+    try {
+        sessionStorage.removeItem('bnx_pending_undo_sends');
+        sessionStorage.removeItem('bnx_pending_undo_send');
+        localStorage.removeItem('bnx_pending_undo_sends');
+        localStorage.removeItem('bnx_pending_undo_send');
+    } catch (e) { }
+    return () => {
+        deferredSendTimersRef.current.forEach((entry) => {
+            if (entry?.cleanupTimer) clearTimeout(entry.cleanupTimer);
+            if (entry?.refreshTimer) clearTimeout(entry.refreshTimer);
+        });
+        deferredSendTimersRef.current.clear();
+    };
+}, []);
+// Ensure no persisted notification state survives on load or page refresh
+useEffect(() => {
+    try {
+        sessionStorage.removeItem('bnx_pending_undo_sends');
+        sessionStorage.removeItem('bnx_pending_undo_send');
+        localStorage.removeItem('bnx_pending_undo_sends');
+        localStorage.removeItem('bnx_pending_undo_send');
+    } catch (e) { }
+    return () => {
+        deferredSendTimersRef.current.forEach((entry) => {
+            if (entry?.cleanupTimer) clearTimeout(entry.cleanupTimer);
+            if (entry?.refreshTimer) clearTimeout(entry.refreshTimer);
+        });
+        deferredSendTimersRef.current.clear();
+    };
+}, []);
+
+return (
+    <MailContext.Provider value={{
+        emails,
+        getFolderEmails,
+        loading,
+        fetchError,
+        isRefreshing,
+        currentFolder,
+        setCurrentFolder,
+        unreadCounts,
+        labels,
+        fetchEmails,
+        fetchEmailsSilently,
+        refreshEmails,
+        invalidateCache,
+        fetchLabels,
+        fetchLabelEmails,
+        handleToggleStar,
+        isEmailStarred,
+        starredIds,
+        handleToggleImportant,
+        isEmailImportant,
+        importantIds,
+        pinnedIds,
+        isEmailPinned,
+        handleTogglePin,
+        handlePinEmails,
+        handleUnpinEmails,
+        handleMarkRead,
+        handleMarkUnread,
+        isEmailRead,
+        totalEmails,
+        setTotalEmails,
+        currentPage,
+        handlePageChange,
+        handleMoveToTrash,
+        handleDeletePermanently,
+        handleSnooze,
+        handleUnsnooze,
+        handleCreateLabel,
+        handleUpdateLabel,
+        handleApplyLabel,
+        handleRemoveLabel,
+        handleArchive,
+        handleUnarchive,
+        handleMarkSpam,
+        handleRestoreSpam,
+        handleRestore,
+        handleUnsubscribe,
+        handleDeleteLabel,
+        handleEmailSent,
+        composeWindows,
+        closeComposeWindow,
+        isComposeOpen: composeWindows.length > 0 || isComposeOpen,
+        setIsComposeOpen,
+        isComposeMinimized,
+        setIsComposeMinimized,
+        isComposeMaximized,
+        setIsComposeMaximized,
+        composeData: composeWindows.length > 0 ? composeWindows[composeWindows.length - 1].data : composeData,
+        setComposeData,
+        openCompose,
+        closeCompose,
+        dateFilter,
+        setDateFilter,
+        customDateRange,
+        setCustomDateRange,
+        resetDateFilter,
+        matchesDateFilter,
+        updateDraftInState,
+        updateDraftUidInState,
+        pendingUndoDelete,
+        handleUndoDelete,
+        handleDismissUndo,
+        commitPendingDelete,
+        pendingUndoSend,
+        pendingUndoSends,
+        startUndoSend,
+        handleUndoSend,
+        handleDismissUndoSend
+    }}>
+        {children}
+        <UndoDeleteToast
+            pending={pendingUndoDelete}
+            onUndo={handleUndoDelete}
+            onDismiss={handleDismissUndo}
+        />
+        <UndoSendToast
+            pending={pendingUndoSends}
+            onUndo={handleUndoSend}
+            onDismiss={handleDismissUndoSend}
+        />
+    </MailContext.Provider>
+);
 };
 
 export default MailProvider;

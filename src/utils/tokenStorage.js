@@ -83,13 +83,44 @@ const inTabLocks = new Map();
  * Serializes token refresh per account across tabs (via Web Locks API when available)
  * and within the tab so concurrent requests or tabs never trigger duplicate refreshes.
  */
-export const withSessionRefreshLock = async (email, taskFn) => {
+export const withSessionRefreshLock = async (email, taskFn, options = {}) => {
+    const { signal = null } = options || {};
+    if (signal?.aborted) {
+        const abortErr = new Error('Refresh lock acquisition aborted');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+    }
     const lockKey = `bnx_refresh_${normalizeEmailKey(email) || 'default'}`;
     if (isBrowser && typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
-        return navigator.locks.request(lockKey, async () => taskFn());
+        let lockAcquired = false;
+        try {
+            const lockOpts = signal ? { signal } : undefined;
+            return await (lockOpts
+                ? navigator.locks.request(lockKey, lockOpts, async () => {
+                    lockAcquired = true;
+                    return taskFn();
+                })
+                : navigator.locks.request(lockKey, async () => {
+                    lockAcquired = true;
+                    return taskFn();
+                }));
+        } catch (err) {
+            if (lockAcquired || err?.name === 'AbortError' || signal?.aborted) {
+                throw err;
+            }
+            // Fallback to in-tab lock only if Web Locks itself failed before acquiring the lock
+        }
     }
     const prev = inTabLocks.get(lockKey) || Promise.resolve();
-    const next = prev.catch(() => {}).then(() => taskFn());
+    const runTask = () => {
+        if (signal?.aborted) {
+            const abortErr = new Error('Refresh lock acquisition aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+        }
+        return taskFn();
+    };
+    const next = prev.catch(() => {}).then(runTask);
     const lockChain = next
         .catch(() => {})
         .finally(() => {
