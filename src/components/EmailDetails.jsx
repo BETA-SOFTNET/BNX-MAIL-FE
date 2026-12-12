@@ -92,27 +92,19 @@ import {
   clearDraftAttachments,
 } from "../utils/draftAttachmentStorage";
 import {
+  getMimeType,
+  isImageFileName,
+  getForwardableAttachmentNames,
+  fetchOriginalAttachmentFile,
+  buildCleanAttachmentsPayload,
+  hasIncompleteOrMissingServerPath,
+} from "../utils/forwardAttachments";
+import {
   getSnoozeOptions as getStorageSnoozeOptions,
   formatSnoozeSchedule,
   getLocalDatetimeInputString,
   parseLocalDatetimeString,
 } from "../utils/snoozeStorage";
-
-const getMimeType = (fileName) => {
-  const ext = fileName.split('.').pop().toLowerCase();
-  switch (ext) {
-    case 'pdf': return 'application/pdf';
-    case 'png': return 'image/png';
-    case 'jpg':
-    case 'jpeg': return 'image/jpeg';
-    case 'gif': return 'image/gif';
-    case 'webp': return 'image/webp';
-    case 'svg': return 'image/svg+xml';
-    case 'txt': return 'text/plain';
-    case 'html': return 'text/html';
-    default: return 'application/octet-stream';
-  }
-};
 
 const getFileIcon = (fileName) => {
   const ext = fileName.split('.').pop().toLowerCase();
@@ -646,6 +638,9 @@ const EmailDetails = ({
   };
 
   useEffect(() => {
+    const nextSessionKey = `${email?.uid ?? ""}::${email?.id ?? ""}`;
+    emailSessionKeyRef.current = nextSessionKey;
+    forwardPreloadedKeyRef.current = null;
     setShowRecipientDetails(false);
     setShowReply(false);
     setReplyMode("reply");
@@ -1021,11 +1016,15 @@ const EmailDetails = ({
   }), []);
   const [draftId, setDraftId] = useState(null);
   const [attachments, setAttachments] = useState([]);
+  const attachmentsRef = React.useRef([]);
+  attachmentsRef.current = attachments;
   const [uploading, setUploading] = useState(false);
   const draftIdRef = React.useRef(null);
   const draftInitPromiseRef = React.useRef(null);
   const activeUploadsCountRef = React.useRef(0);
   const cancelledAttachmentIdsRef = React.useRef(new Set());
+  const emailSessionKeyRef = React.useRef(`${email?.uid ?? ""}::${email?.id ?? ""}`);
+  const forwardPreloadedKeyRef = React.useRef(null);
 
   const computeReplyAllCc = useCallback(() => {
     const selfEmail = normalizeEmail(user?.email || user?.username);
@@ -1086,17 +1085,22 @@ const EmailDetails = ({
     return /<img\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(str);
   }, []);
 
-  const ensureReplyDraftId = useCallback(async () => {
+  const ensureReplyDraftId = useCallback(async (overrideMode = null) => {
     if (draftIdRef.current) return draftIdRef.current;
     if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
 
+    const effectiveMode = overrideMode || replyMode;
     const initPromise = (async () => {
       const bodyToSave = hasVisibleContentOrInlineImage(replyBody) ? replyBody : "<p>&nbsp;</p>";
+      const subj = email?.subject || "";
+      const effectiveSubject = effectiveMode === "forward"
+        ? (subj.startsWith("Fwd:") ? subj : `Fwd: ${subj}`)
+        : (subj.startsWith("Re:") ? subj : `Re: ${subj}`);
       const payload = {
-        to: replyMode === "forward" ? forwardTo : cleanSenderEmail,
-        cc: replyMode === "replyAll" ? replyCc : "",
+        to: effectiveMode === "forward" ? forwardTo : cleanSenderEmail,
+        cc: effectiveMode === "replyAll" ? replyCc : "",
         bcc: "",
-        subject: buildReplySubject() || "(No Subject)",
+        subject: effectiveSubject || "(No Subject)",
         body: bodyToSave,
         isHtml: true,
       };
@@ -1118,14 +1122,17 @@ const EmailDetails = ({
         draftInitPromiseRef.current = null;
       }
     }
-  }, [replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, buildReplySubject, hasVisibleContentOrInlineImage]);
+  }, [replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, email?.subject, hasVisibleContentOrInlineImage]);
 
-  const uploadSingleReplyFile = useCallback(async (file, existingTempId = null) => {
+  const uploadSingleReplyFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const tempId = existingTempId || `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const isImage = file.type?.startsWith("image/") || /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(file.name);
-    const localPreviewUrl = isImage ? URL.createObjectURL(file) : null;
+    const isImage = isImageFileName(file.name) || file.type?.startsWith("image/");
+    const localPreviewUrl = isImage && file instanceof Blob ? URL.createObjectURL(file) : null;
+    const startedSessionKey = emailSessionKeyRef.current;
 
-    storeInMemoryFile(file.name, file);
+    if (file instanceof Blob) {
+      storeInMemoryFile(file.name, file);
+    }
 
     setAttachments((prev) => {
       const existing = prev.find((a) => a.tempId === tempId);
@@ -1133,6 +1140,8 @@ const EmailDetails = ({
         URL.revokeObjectURL(existing.previewUrl);
       }
       const optimisticEntry = {
+        ...(existing || {}),
+        ...extraMeta,
         tempId,
         fileName: file.name,
         size: file.size || 0,
@@ -1153,8 +1162,14 @@ const EmailDetails = ({
     setUploading(true);
 
     try {
-      const activeDraftId = await ensureReplyDraftId();
-      const recipient = replyMode === "forward" ? forwardTo : cleanSenderEmail;
+      const activeDraftId = await ensureReplyDraftId(extraMeta?.modeOverride || null);
+      if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
+        cancelledAttachmentIdsRef.current.delete(tempId);
+        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+        return null;
+      }
+
+      const recipient = (extraMeta?.modeOverride || replyMode) === "forward" ? forwardTo : cleanSenderEmail;
       const subjectVal = buildReplySubject();
 
       const fileForm = new FormData();
@@ -1168,17 +1183,23 @@ const EmailDetails = ({
 
       const info = uploadRes.data.data;
       const storedName = info.fileName || file.name;
-      storeInMemoryFile(storedName, file);
+      if (!info.filePath) {
+        throw new Error(`Upload succeeded without server path for ${storedName}`);
+      }
+      if (file instanceof Blob) {
+        storeInMemoryFile(storedName, file);
+      }
 
-      if (cancelledAttachmentIdsRef.current.has(tempId)) {
+      if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         mailAPI.removeDraftAttachment(activeDraftId, storedName).catch(() => {});
         toast.dismiss(`upload-${tempId}`);
-        return;
+        return null;
       }
 
       const uploadedAtt = {
+        ...extraMeta,
         tempId,
         ...info,
         fileName: storedName,
@@ -1197,15 +1218,16 @@ const EmailDetails = ({
           draftId: activeDraftId,
           to: recipient,
           subject: subjectVal,
-          attachments: next.filter((a) => !a.uploading && !a.uploadError),
+          attachments: next.filter((a) => !a.uploading && !a.uploadError && a.filePath),
         });
         return next;
       });
       toast.success(`${storedName} uploaded`, { id: `upload-${tempId}` });
+      return uploadedAtt;
     } catch (err) {
       console.error("Attachment upload error:", err);
       const errMsg = err?.response?.data?.message || err?.message || `Failed to upload ${file.name}`;
-      if (!cancelledAttachmentIdsRef.current.has(tempId)) {
+      if (!cancelledAttachmentIdsRef.current.has(tempId) && emailSessionKeyRef.current === startedSessionKey) {
         setAttachments((prev) =>
           prev.map((item) =>
             item.tempId === tempId ? { ...item, uploading: false, uploadError: errMsg } : item
@@ -1217,11 +1239,80 @@ const EmailDetails = ({
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         toast.dismiss(`upload-${tempId}`);
       }
+      return null;
     } finally {
       activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
       setUploading(activeUploadsCountRef.current > 0);
     }
   }, [ensureReplyDraftId, replyMode, forwardTo, cleanSenderEmail, buildReplySubject]);
+
+  const preloadInlineForwardAttachments = useCallback(async (targetEmail) => {
+    const names = getForwardableAttachmentNames(targetEmail);
+    if (names.length === 0) return;
+
+    const uidKey = String(targetEmail?.uid ?? targetEmail?.id ?? "");
+    const forwardKey = `${uidKey}::${names.join("|")}`;
+    if (forwardPreloadedKeyRef.current === forwardKey) return;
+    forwardPreloadedKeyRef.current = forwardKey;
+
+    const startedSessionKey = emailSessionKeyRef.current;
+    const tasks = names.map(async (fileName, idx) => {
+      const tempId = `fwd-att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+      setAttachments((prev) => {
+        if (prev.some((a) => (a.fileName || a.name) === fileName && (a.uploading || a.filePath))) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            tempId,
+            fileName,
+            size: 0,
+            filePath: "",
+            thumbnailPath: "",
+            previewUrl: null,
+            uploading: true,
+            uploadError: null,
+            isOriginalForward: true,
+            sourceEmail: targetEmail,
+          },
+        ];
+      });
+
+      activeUploadsCountRef.current += 1;
+      setUploading(true);
+      try {
+        const fetchedFile = await fetchOriginalAttachmentFile(targetEmail, fileName, currentFolder || "INBOX");
+        if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
+          cancelledAttachmentIdsRef.current.delete(tempId);
+          setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
+          return;
+        }
+        await uploadSingleReplyFile(fetchedFile, tempId, {
+          isOriginalForward: true,
+          sourceEmail: targetEmail,
+          modeOverride: "forward",
+        });
+      } catch (err) {
+        const errMsg = err?.response?.data?.message || err?.message || `Failed to load ${fileName}`;
+        if (!cancelledAttachmentIdsRef.current.has(tempId) && emailSessionKeyRef.current === startedSessionKey) {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.tempId === tempId ? { ...a, uploading: false, uploadError: errMsg } : a
+            )
+          );
+          toast.error(errMsg);
+        } else {
+          cancelledAttachmentIdsRef.current.delete(tempId);
+        }
+      } finally {
+        activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
+        setUploading(activeUploadsCountRef.current > 0);
+      }
+    });
+
+    await Promise.all(tasks);
+  }, [currentFolder, uploadSingleReplyFile]);
 
   const handleFileChange = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -1711,17 +1802,48 @@ const EmailDetails = ({
       toast.error("Recipient email is required");
       return;
     }
-    if (uploading || activeUploadsCountRef.current > 0 || attachments.some((a) => a.uploading)) {
+    if (uploading || activeUploadsCountRef.current > 0 || (attachmentsRef.current || []).some((a) => a.uploading)) {
       toast.error("Please wait for files to finish uploading");
       return;
     }
-    const failedAttachments = attachments.filter((a) => a.uploadError);
+    const failedAttachments = (attachmentsRef.current || []).filter((a) => a.uploadError);
     if (failedAttachments.length > 0) {
       toast.error("Some attachments failed to upload. Please retry or remove them before sending.");
       return;
     }
 
-    const readyAttachments = attachments.filter((a) => !a.uploading && !a.uploadError);
+    for (const att of [...(attachmentsRef.current || [])]) {
+      if (hasIncompleteOrMissingServerPath(att)) {
+        const fName = att.fileName || att.name;
+        let fileToUpload = att.rawFile instanceof Blob ? att.rawFile : null;
+        if (!fileToUpload && att.sourceEmail && fName) {
+          try {
+            fileToUpload = await fetchOriginalAttachmentFile(att.sourceEmail, fName, currentFolder || "INBOX");
+          } catch (dlErr) {
+            toast.error(dlErr?.message || `Failed to load attachment ${fName}`);
+            return;
+          }
+        }
+        if (fileToUpload) {
+          const uploaded = await uploadSingleReplyFile(fileToUpload, att.tempId, {
+            isOriginalForward: att.isOriginalForward,
+            sourceEmail: att.sourceEmail,
+            modeOverride: replyMode,
+          });
+          if (!uploaded || !uploaded.filePath) {
+            return;
+          }
+        }
+      }
+    }
+
+    const latestAttachments = attachmentsRef.current || [];
+    if (latestAttachments.some((a) => a.uploadError || !String(a.filePath || "").trim())) {
+      toast.error("Some attachments are not ready yet. Please retry or remove them before sending.");
+      return;
+    }
+
+    const readyAttachments = latestAttachments.filter((a) => !a.uploading && !a.uploadError && String(a.filePath || "").trim());
     const hasBodyContent = hasVisibleContentOrInlineImage(replyBody);
     if (!hasBodyContent && readyAttachments.length === 0) {
       toast.error("Message body cannot be empty");
@@ -1735,21 +1857,7 @@ const EmailDetails = ({
     try {
       const finalBody = hasBodyContent ? replyBody : "<p>&nbsp;</p>";
       const activeDraftId = draftIdRef.current || draftId;
-      const seenAtt = new Set();
-      const cleanAttachments = [];
-      for (const att of readyAttachments) {
-        const fileName = att.fileName || att.name || "";
-        if (!fileName) continue;
-        const key = `${fileName}::${att.filePath || ""}`;
-        if (seenAtt.has(key)) continue;
-        seenAtt.add(key);
-        cleanAttachments.push({
-          fileName,
-          filePath: att.filePath || "",
-          thumbnailPath: att.thumbnailPath || "",
-          size: Number(att.size) || 0,
-        });
-      }
+      const cleanAttachments = buildCleanAttachmentsPayload(readyAttachments);
 
       const { inReplyTo, references } = buildReplyHeaders(email);
       const ccHeader = replyMode === 'replyAll' ? (replyCc || '').trim() : '';
@@ -1768,8 +1876,6 @@ const EmailDetails = ({
       }
       if (activeDraftId) {
         payload.draftId = activeDraftId;
-        payload.draftUid = String(activeDraftId);
-        payload.uid = String(activeDraftId);
       }
 
       const sendId = (typeof crypto !== 'undefined' && crypto.randomUUID)
@@ -1864,6 +1970,7 @@ const EmailDetails = ({
         setForwardTo("");
         draftIdRef.current = null;
         draftInitPromiseRef.current = null;
+        forwardPreloadedKeyRef.current = null;
         setDraftId(null);
         setAttachments((prev) => {
           prev.forEach((item) => {
@@ -1875,7 +1982,7 @@ const EmailDetails = ({
         if (handleEmailSent) {
           handleEmailSent({
             draftId: activeDraftId,
-            draftUid: activeDraftId ? String(activeDraftId) : null,
+            draftUid: null,
             sentEmail: {
               ...respData,
               sendId: resolvedSendId,
@@ -2218,14 +2325,27 @@ const EmailDetails = ({
         return;
       }
       toast.loading(`Downloading ${fileName}...`, { id: "download-attachment" });
-      const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
-      const url = window.URL.createObjectURL(new Blob([res.data]));
+      let blob = null;
+      try {
+        const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
+        blob = new Blob([res.data], { type: getMimeType(fileName) });
+      } catch (dlErr) {
+        if (email?.isPendingUndo || email?.status === "PENDING_UNDO") {
+          const cachedBlob = getInMemoryFile(fileName);
+          if (cachedBlob instanceof Blob) {
+            blob = cachedBlob;
+          }
+        }
+        if (!blob) throw dlErr;
+      }
+      const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
       link.setAttribute("download", fileName);
       document.body.appendChild(link);
       link.click();
       link.remove();
+      setTimeout(() => window.URL.revokeObjectURL(url), 10000);
       toast.success(`${fileName} downloaded successfully`, { id: "download-attachment" });
     } catch (err) {
       console.error("Failed to download attachment:", err);
@@ -3256,6 +3376,7 @@ const EmailDetails = ({
                             setReplyMode("forward");
                             setReplyBody(getOriginalEmailContentHTML(email));
                             setForwardTo("");
+                            preloadInlineForwardAttachments(email);
                           }}
                           className="w-full text-left px-3.5 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 text-gray-700 dark:text-gray-200 flex items-center gap-2.5 cursor-pointer"
                         >
@@ -3512,6 +3633,7 @@ const EmailDetails = ({
                           setReplyBody(getOriginalEmailContentHTML(email));
                         }
                         setShowReplyModeMenu(false);
+                        preloadInlineForwardAttachments(email);
                       }}
                       className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200"
                     >
@@ -3829,6 +3951,7 @@ const EmailDetails = ({
                     });
                     draftIdRef.current = null;
                     draftInitPromiseRef.current = null;
+                    forwardPreloadedKeyRef.current = null;
                     activeUploadsCountRef.current = 0;
                     cancelledAttachmentIdsRef.current.clear();
                     setDraftId(null);
@@ -3886,6 +4009,7 @@ const EmailDetails = ({
                   setReplyMode('forward');
                   setReplyBody(getOriginalEmailContentHTML(email));
                   setForwardTo("");
+                  preloadInlineForwardAttachments(email);
                 }}
                 className={`px-6 py-2.5 rounded-full font-medium text-sm transition-all duration-200 flex items-center gap-2
                   ${theme.name === 'dark' 

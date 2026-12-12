@@ -589,6 +589,7 @@ export const MailProvider = ({ children }) => {
     const unsnoozeInFlightRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
+    const folderFetchSeqRef = useRef(new Map());
     const activeFolderAbortControllerRef = useRef(null);
     const silentFetchAbortControllersRef = useRef(new Map());
     const activeExplicitFetchIdRef = useRef(0);
@@ -678,6 +679,7 @@ export const MailProvider = ({ children }) => {
         reconcileInFlightRef.current.clear();
         silentFetchInFlight.current.clear();
         activeFetchInFlight.current.clear();
+        folderFetchSeqRef.current.clear();
         activeExplicitFetchIdRef.current += 1;
         if (activeFolderAbortControllerRef.current) {
             try { activeFolderAbortControllerRef.current.abort(); } catch { }
@@ -2374,6 +2376,8 @@ export const MailProvider = ({ children }) => {
         currentFolderRef.current = folder;
 
         const startMutVer = getFolderMutationVersion(folderKey);
+        const fetchSeq = (folderFetchSeqRef.current.get(folderKey) || 0) + 1;
+        folderFetchSeqRef.current.set(folderKey, fetchSeq);
 
         const runFetch = async () => {
             try {
@@ -6073,7 +6077,7 @@ export const MailProvider = ({ children }) => {
             const rawDelayMs = sentEmail?.expiresAt
                 ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
                 : ((Number(sentEmail?.delaySeconds) || 5) * 1000);
-            const cleanupDelayMs = rawDelayMs + 3500;
+            const cleanupDelayMs = rawDelayMs + 12000;
             const refreshDelayMs = rawDelayMs + 2500;
 
             const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
@@ -6082,9 +6086,29 @@ export const MailProvider = ({ children }) => {
                 if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
             }
 
-            const cleanupTimer = setTimeout(() => {
+            const attemptDeferredDraftCleanup = async (attempt = 0) => {
+                if (isSessionInvalidated()) {
+                    deferredSendTimersRef.current.delete(sendIdKey);
+                    return;
+                }
+                try {
+                    const pendingRes = await mailAPI.getPendingEmail(sendIdKey);
+                    const st = String(pendingRes?.data?.data?.status || '').toUpperCase();
+                    if ((st === 'PENDING_UNDO' || st === 'SENDING') && attempt < 4) {
+                        const retryTimer = setTimeout(() => attemptDeferredDraftCleanup(attempt + 1), 5000);
+                        const existing = deferredSendTimersRef.current.get(sendIdKey) || {};
+                        deferredSendTimersRef.current.set(sendIdKey, { ...existing, cleanupTimer: retryTimer });
+                        return;
+                    }
+                } catch {
+                    // 404 or already processed -> safe to clean up draft
+                }
                 deferredSendTimersRef.current.delete(sendIdKey);
                 runDraftCleanup();
+            };
+
+            const cleanupTimer = setTimeout(() => {
+                attemptDeferredDraftCleanup(0);
             }, cleanupDelayMs);
 
             const refreshTimer = setTimeout(() => {
@@ -6387,8 +6411,6 @@ const getFolderEmails = useCallback((folder) => {
             });
         }
     });
-    const deferredSendTimersRef = useRef(new Map());
-
     return list;
 }, [emails]);
 
@@ -6530,22 +6552,6 @@ const handleUndoSend = useCallback(async (sendId) => {
     }
 }, [openCompose, handleDismissUndoSend]);
 
-// Ensure no persisted notification state survives on load or page refresh
-useEffect(() => {
-    try {
-        sessionStorage.removeItem('bnx_pending_undo_sends');
-        sessionStorage.removeItem('bnx_pending_undo_send');
-        localStorage.removeItem('bnx_pending_undo_sends');
-        localStorage.removeItem('bnx_pending_undo_send');
-    } catch (e) { }
-    return () => {
-        deferredSendTimersRef.current.forEach((entry) => {
-            if (entry?.cleanupTimer) clearTimeout(entry.cleanupTimer);
-            if (entry?.refreshTimer) clearTimeout(entry.refreshTimer);
-        });
-        deferredSendTimersRef.current.clear();
-    };
-}, []);
 // Ensure no persisted notification state survives on load or page refresh
 useEffect(() => {
     try {

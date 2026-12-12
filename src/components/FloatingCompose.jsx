@@ -32,6 +32,14 @@ import {
   storeInMemoryFile,
   getInMemoryFile
 } from "../utils/draftAttachmentStorage";
+import {
+  getMimeType,
+  isImageFileName,
+  getForwardableAttachmentNames,
+  fetchOriginalAttachmentFile,
+  buildCleanAttachmentsPayload,
+  hasIncompleteOrMissingServerPath,
+} from "../utils/forwardAttachments";
 import { mailAPI, api, userAPI, signatureAPI, casboxAPI, settingsAPI, connectionAPI } from "../services/api";
 import { useTheme } from "../context/ThemeContext";
 import { useMail } from "../context/MailContext";
@@ -190,23 +198,6 @@ Quill.register(Size, true);
 if (!Quill.imports['modules/imageResize']) {
   Quill.register('modules/imageResize', ImageResize, true);
 }
-
-const getMimeType = (fileName) => {
-  if (!fileName || typeof fileName !== "string") return "application/octet-stream";
-  const ext = fileName.split('.').pop().toLowerCase();
-  switch (ext) {
-    case 'pdf': return 'application/pdf';
-    case 'png': return 'image/png';
-    case 'jpg':
-    case 'jpeg': return 'image/jpeg';
-    case 'gif': return 'image/gif';
-    case 'webp': return 'image/webp';
-    case 'svg': return 'image/svg+xml';
-    case 'txt': return 'text/plain';
-    case 'html': return 'text/html';
-    default: return 'application/octet-stream';
-  }
-};
 
 const handleQuillLink = function (value) {
   if (value) {
@@ -873,6 +864,8 @@ const ComposeWindow = ({
   }), [isReply, windowId]);
 
   const [draftId, setDraftId] = useState(null);
+  const draftIdRef = useRef(null);
+  const draftInitPromiseRef = useRef(null);
   const imapDraftUidRef = useRef(null);
   const initialFormDataRef = useRef(null);
   const isSavingDraftRef = useRef(false);
@@ -880,6 +873,13 @@ const ComposeWindow = ({
   const isEditingExistingDraftRef = useRef(false);
   const selectedDraftIdRef = useRef(null);
   const [attachments, setAttachments] = useState([]);
+  const attachmentsRef = useRef([]);
+  attachmentsRef.current = attachments;
+  const activeUploadsCountRef = useRef(0);
+  const cancelledAttachmentIdsRef = useRef(new Set());
+  const preloadedForwardKeyRef = useRef(null);
+  const isComposeOpenRef = useRef(isComposeOpen);
+  isComposeOpenRef.current = isComposeOpen;
   const [uploading, setUploading] = useState(false);
   const [previewFile, setPreviewFile] = useState(null);
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
@@ -905,6 +905,11 @@ const ComposeWindow = ({
   useEffect(() => {
     if (!isComposeOpen) {
       closePreview();
+      preloadedForwardKeyRef.current = null;
+      draftIdRef.current = null;
+      draftInitPromiseRef.current = null;
+      activeUploadsCountRef.current = 0;
+      cancelledAttachmentIdsRef.current.clear();
     }
   }, [isComposeOpen]);
 
@@ -1614,6 +1619,9 @@ const ComposeWindow = ({
             };
             setFormData(replyForm);
             initialFormDataRef.current = { ...replyForm };
+            if (!isCasboxMode && composeData.originalEmail) {
+              preloadComposeForwardAttachments(composeData.originalEmail, forwardSubject);
+            }
           } else if (composeData.draft) {
             const d = composeData.draft;
             isEditingExistingDraftRef.current = true;
@@ -1782,111 +1790,305 @@ const ComposeWindow = ({
   }, [keepEditorCaretVisible]);
 
   /* ---------------- ATTACHMENT UPLOAD HANDLER ---------------- */
-  const handleFileChange = async (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
+  const ensureComposeDraftId = useCallback(async (overrideSubject = null) => {
+    if (draftIdRef.current) return draftIdRef.current;
+    if (draftId) {
+      draftIdRef.current = draftId;
+      return draftId;
+    }
+    if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
+
+    const initPromise = (async () => {
+      let bodyText = getFinalBody(formData.body);
+      if (!bodyText || !bodyText.trim() || bodyText === "<p><br></p>" || bodyText === "<p></p>") {
+        bodyText = "<p>&nbsp;</p>";
+      }
+      const payload = {
+        to: formData.to || "",
+        cc: formData.cc || "",
+        bcc: formData.bcc || "",
+        subject: overrideSubject || formData.subject || "(No Subject)",
+        body: bodyText,
+        isHtml: true,
+      };
+      const draftRes = await mailAPI.createDbDraft(payload);
+      if (draftRes.data?.success && draftRes.data?.data?.id) {
+        const createdId = draftRes.data.data.id;
+        draftIdRef.current = createdId;
+        setDraftId(createdId);
+        return createdId;
+      }
+      throw new Error(draftRes.data?.message || "Failed to initialize draft session");
+    })();
+
+    draftInitPromiseRef.current = initPromise;
+    try {
+      return await initPromise;
+    } finally {
+      if (draftInitPromiseRef.current === initPromise) {
+        draftInitPromiseRef.current = null;
+      }
+    }
+  }, [draftId, formData.to, formData.cc, formData.bcc, formData.subject, formData.body]);
+
+  const uploadSingleComposeFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
+    const tempId = existingTempId || `cmp-att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const isImg = isImageFileName(file.name) || file.type?.startsWith("image/");
+    const localPreviewUrl = isImg && file instanceof Blob ? URL.createObjectURL(file) : null;
+
+    if (file instanceof Blob) {
+      storeInMemoryFile(file.name, file);
+    }
+
+    setAttachments((prev) => {
+      const existing = prev.find((a) => a.tempId === tempId);
+      if (existing?.previewUrl && localPreviewUrl && existing.previewUrl !== localPreviewUrl) {
+        URL.revokeObjectURL(existing.previewUrl);
+      }
+      const optimisticEntry = {
+        ...(existing || {}),
+        ...extraMeta,
+        tempId,
+        fileName: file.name,
+        size: file.size || 0,
+        filePath: "",
+        thumbnailPath: "",
+        rawFile: file,
+        previewUrl: localPreviewUrl,
+        uploading: true,
+        uploadError: null,
+      };
+      if (existing) {
+        return prev.map((a) => (a.tempId === tempId ? optimisticEntry : a));
+      }
+      return [...prev, optimisticEntry];
+    });
+
+    activeUploadsCountRef.current += 1;
+    setUploading(true);
+    setError("");
 
     try {
-      setUploading(true);
-      setError("");
+      const activeDraftId = await ensureComposeDraftId(extraMeta?.subjectOverride || null);
+      if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
+        cancelledAttachmentIdsRef.current.delete(tempId);
+        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+        return null;
+      }
 
-      let activeDraftId = draftId;
+      const fileForm = new FormData();
+      fileForm.append("file", file);
 
-      // 1. If we don't have a database draftId yet, create one to attach files to
-      if (!activeDraftId) {
-        const payload = {
+      toast.loading(`Uploading ${file.name}...`, { id: `upload-${tempId}` });
+      const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm);
+      if (!uploadRes.data?.success || !uploadRes.data?.data) {
+        throw new Error(uploadRes.data?.message || `Failed to upload ${file.name}`);
+      }
+
+      const info = uploadRes.data.data;
+      const storedName = info.fileName || file.name;
+      if (!info.filePath) {
+        throw new Error(`Upload succeeded without server path for ${storedName}`);
+      }
+      if (file instanceof Blob) {
+        storeInMemoryFile(storedName, file);
+      }
+
+      if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
+        cancelledAttachmentIdsRef.current.delete(tempId);
+        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+        mailAPI.removeDraftAttachment(activeDraftId, storedName).catch(() => {});
+        toast.dismiss(`upload-${tempId}`);
+        return null;
+      }
+
+      const uploadedAtt = {
+        ...extraMeta,
+        tempId,
+        ...info,
+        fileName: storedName,
+        size: typeof info.size === 'number' && info.size > 0 ? info.size : (file.size || 0),
+        filePath: info.filePath || '',
+        thumbnailPath: info.thumbnailPath || '',
+        rawFile: file,
+        previewUrl: localPreviewUrl,
+        uploading: false,
+        uploadError: null,
+      };
+
+      setAttachments((prev) => {
+        const next = prev.map((item) => (item.tempId === tempId ? uploadedAtt : item));
+        saveDraftAttachments({
+          draftId: activeDraftId,
+          uid: imapDraftUidRef.current,
           to: formData.to,
-          cc: formData.cc,
-          bcc: formData.bcc,
-          subject: formData.subject || "(No Subject)",
-          body: getFinalBody(formData.body),
-          isHtml: true
-        };
-        const draftRes = await mailAPI.createDbDraft(payload);
-        if (draftRes.data?.success) {
-          activeDraftId = draftRes.data.data.id;
-          setDraftId(activeDraftId);
-        } else {
-          throw new Error("Failed to initialize draft session");
-        }
-      }
-
-      // 2. Upload each file in sequence
-      for (const file of files) {
-        const fileForm = new FormData();
-        fileForm.append("file", file);
-
-        toast.loading(`Uploading ${file.name}...`, { id: "upload-attachment" });
-        const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm);
-        if (uploadRes.data?.success) {
-          const info = uploadRes.data.data;
-          const newAtt = {
-            ...info,
-            fileName: info.fileName || file.name,
-            size: typeof info.size === 'number' && info.size > 0 ? info.size : file.size,
-            filePath: info.filePath || '',
-            thumbnailPath: info.thumbnailPath || '',
-            rawFile: file
-          };
-          storeInMemoryFile(file.name, file);
-          setAttachments((prev) => {
-            const next = [...prev, newAtt];
-            saveDraftAttachments({
-              draftId: activeDraftId,
-              uid: imapDraftUidRef.current,
-              to: formData.to,
-              subject: formData.subject,
-              attachments: next,
-            });
-            return next;
-          });
-          toast.success(`${file.name} uploaded`, { id: "upload-attachment" });
-        } else {
-          throw new Error(`Failed to upload ${file.name}`);
-        }
-      }
+          subject: formData.subject,
+          attachments: next.filter((a) => !a.uploading && !a.uploadError && a.filePath),
+        });
+        return next;
+      });
+      toast.success(`${storedName} uploaded`, { id: `upload-${tempId}` });
+      return uploadedAtt;
     } catch (err) {
       console.error("Attachment upload error:", err);
-      setError(err.response?.data?.message || err.message || "Failed to upload attachments");
-      toast.error("Upload failed", { id: "upload-attachment" });
+      const errMsg = err?.response?.data?.message || err?.message || `Failed to upload ${file.name}`;
+      if (!cancelledAttachmentIdsRef.current.has(tempId)) {
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.tempId === tempId ? { ...item, uploading: false, uploadError: errMsg } : item
+          )
+        );
+        setError(errMsg);
+        toast.error(errMsg, { id: `upload-${tempId}` });
+      } else {
+        cancelledAttachmentIdsRef.current.delete(tempId);
+        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+        toast.dismiss(`upload-${tempId}`);
+      }
+      return null;
     } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
+      setUploading(activeUploadsCountRef.current > 0);
     }
+  }, [ensureComposeDraftId, formData.to, formData.subject]);
+
+  const preloadComposeForwardAttachments = useCallback(async (originalEmail, forwardSubject = null) => {
+    const names = getForwardableAttachmentNames(originalEmail);
+    if (names.length === 0) return;
+
+    const uidKey = String(originalEmail?.uid ?? originalEmail?.id ?? originalEmail?.subject ?? "");
+    const forwardKey = `${windowId || "compose"}::${uidKey}::${names.join("|")}`;
+    if (preloadedForwardKeyRef.current === forwardKey) return;
+    preloadedForwardKeyRef.current = forwardKey;
+
+    const tasks = names.map(async (fileName, idx) => {
+      const tempId = `cmp-fwd-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
+      setAttachments((prev) => {
+        if (prev.some((a) => (a.fileName || a.name) === fileName && (a.uploading || a.filePath))) {
+          return prev;
+        }
+        return [
+          ...prev,
+          {
+            tempId,
+            fileName,
+            size: 0,
+            filePath: "",
+            thumbnailPath: "",
+            previewUrl: null,
+            uploading: true,
+            uploadError: null,
+            isOriginalForward: true,
+            sourceEmail: originalEmail,
+          },
+        ];
+      });
+
+      activeUploadsCountRef.current += 1;
+      setUploading(true);
+      try {
+        const fetchedFile = await fetchOriginalAttachmentFile(originalEmail, fileName);
+        if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
+          cancelledAttachmentIdsRef.current.delete(tempId);
+          setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
+          return;
+        }
+        await uploadSingleComposeFile(fetchedFile, tempId, {
+          isOriginalForward: true,
+          sourceEmail: originalEmail,
+          subjectOverride: forwardSubject,
+        });
+      } catch (err) {
+        const msg = err?.response?.data?.message || err?.message || `Failed to load ${fileName}`;
+        if (!cancelledAttachmentIdsRef.current.has(tempId)) {
+          setAttachments((prev) =>
+            prev.map((a) =>
+              a.tempId === tempId ? { ...a, uploading: false, uploadError: msg } : a
+            )
+          );
+          toast.error(msg);
+        } else {
+          cancelledAttachmentIdsRef.current.delete(tempId);
+        }
+      } finally {
+        activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
+        setUploading(activeUploadsCountRef.current > 0);
+      }
+    });
+
+    await Promise.all(tasks);
+  }, [uploadSingleComposeFile, windowId]);
+
+  const handleFileChange = async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (e.target) e.target.value = "";
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    if (files.length === 0) return;
+
+    await Promise.all(files.map((file) => uploadSingleComposeFile(file)));
   };
 
   /* ---------------- ATTACHMENT REMOVAL HANDLER ---------------- */
-  const handleRemoveAttachment = async (fileName) => {
+  const handleRemoveAttachment = async (target) => {
+    const targetTempId = typeof target === "object" ? target?.tempId : null;
+    const fileName = typeof target === "string" ? target : (target?.fileName || target?.name || "");
+    const targetItem = (attachmentsRef.current || []).find((a) =>
+      targetTempId ? a.tempId === targetTempId : (a.fileName || a.name) === fileName
+    );
+
+    if (targetItem?.uploading && targetItem.tempId) {
+      cancelledAttachmentIdsRef.current.add(targetItem.tempId);
+    }
+
     // 1. Immediately update frontend draft state
     setAttachments((prev) => {
-      const next = prev.filter((a) => (a.fileName || a.name) !== fileName);
-      saveDraftAttachments({
-        draftId,
-        uid: imapDraftUidRef.current,
-        to: formData.to,
-        subject: formData.subject,
-        attachments: next,
+      const removed = prev.filter((a) =>
+        targetTempId ? a.tempId === targetTempId : (a.fileName || a.name) !== fileName ? false : true
+      );
+      removed.forEach((a) => {
+        if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
       });
+      const next = prev.filter((a) =>
+        targetTempId ? a.tempId !== targetTempId : (a.fileName || a.name) !== fileName
+      );
+      const activeDraftId = draftIdRef.current || draftId;
+      if (activeDraftId) {
+        saveDraftAttachments({
+          draftId: activeDraftId,
+          uid: imapDraftUidRef.current,
+          to: formData.to,
+          subject: formData.subject,
+          attachments: next.filter((a) => !a.uploading && !a.uploadError && a.filePath),
+        });
+      }
       return next;
     });
 
-    removeDraftAttachmentFromStorage({
-      draftId,
-      uid: imapDraftUidRef.current,
-      to: formData.to,
-      subject: formData.subject,
-      fileName,
-    });
+    if (fileInputRef.current) fileInputRef.current.value = "";
 
-    if (draftId) {
+    const activeDraftId = draftIdRef.current || draftId;
+    if (fileName) {
+      removeDraftAttachmentFromStorage({
+        draftId: activeDraftId,
+        uid: imapDraftUidRef.current,
+        to: formData.to,
+        subject: formData.subject,
+        fileName,
+      });
+    }
+
+    if (activeDraftId && fileName && !targetItem?.uploadError && !targetItem?.uploading) {
       try {
         toast.loading(`Removing ${fileName}...`, { id: "remove-attachment" });
-        const res = await mailAPI.removeDraftAttachment(draftId, fileName);
+        const res = await mailAPI.removeDraftAttachment(activeDraftId, fileName);
         if (res.data?.success) {
           toast.success("Attachment removed", { id: "remove-attachment" });
+        } else {
+          toast.dismiss("remove-attachment");
         }
       } catch (err) {
         console.warn("Failed to remove attachment on server:", err);
+        toast.dismiss("remove-attachment");
       }
     } else {
       toast.success("Attachment removed", { id: "remove-attachment" });
@@ -2088,9 +2290,60 @@ const ComposeWindow = ({
       return;
     }
 
-    if (uploading) {
+    if (uploading || activeUploadsCountRef.current > 0 || (attachmentsRef.current || []).some((a) => a.uploading)) {
       setError("Please wait for files to finish uploading");
       toast.error("Please wait for files to finish uploading");
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+
+    const failedAtts = (attachmentsRef.current || []).filter((a) => a.uploadError);
+    if (failedAtts.length > 0) {
+      const errTxt = "Some attachments failed to upload. Please retry or remove them before sending.";
+      setError(errTxt);
+      toast.error(errTxt);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+
+    // Ensure every attachment without a server filePath is uploaded to draft before sending
+    for (const att of [...(attachmentsRef.current || [])]) {
+      if (hasIncompleteOrMissingServerPath(att)) {
+        const fName = att.fileName || att.name;
+        let fileToUpload = att.rawFile instanceof Blob ? att.rawFile : null;
+        if (!fileToUpload && att.sourceEmail && fName) {
+          try {
+            fileToUpload = await fetchOriginalAttachmentFile(att.sourceEmail, fName);
+          } catch (dlErr) {
+            const msg = dlErr?.message || `Failed to prepare attachment ${fName}`;
+            setError(msg);
+            toast.error(msg);
+            sendingRef.current = false;
+            setSending(false);
+            return;
+          }
+        }
+        if (fileToUpload) {
+          const uploaded = await uploadSingleComposeFile(fileToUpload, att.tempId, {
+            isOriginalForward: att.isOriginalForward,
+            sourceEmail: att.sourceEmail,
+          });
+          if (!uploaded || !uploaded.filePath) {
+            sendingRef.current = false;
+            setSending(false);
+            return;
+          }
+        }
+      }
+    }
+
+    const latestAttachments = attachmentsRef.current || [];
+    if (latestAttachments.some((a) => a.uploadError || !String(a.filePath || "").trim())) {
+      const msg = "Some attachments are not ready on the server. Please retry or remove them before sending.";
+      setError(msg);
+      toast.error(msg);
       sendingRef.current = false;
       setSending(false);
       return;
@@ -2107,14 +2360,14 @@ const ComposeWindow = ({
         isEmailStarred(selectedDraftIdRef.current, 'draft') ||
         isEmailStarred(composeData?.draft?.uid, 'draft') ||
         isEmailStarred(composeData?.draft?.id, 'draft') ||
-        isEmailStarred(draftId, 'draft')
+        isEmailStarred(draftIdRef.current || draftId, 'draft')
       ))
     );
 
     const currentImapDraftUid = imapDraftUidRef.current;
-    const currentDraftId = draftId;
+    const currentDraftId = draftIdRef.current || draftId;
     const currentDraftUid = composeData?.draft?.uid || composeData?.draft?.id || selectedDraftIdRef.current;
-    const rawDraftUid = currentImapDraftUid || currentDraftUid || (currentDraftId ? String(currentDraftId) : null);
+    const rawDraftUid = currentImapDraftUid || currentDraftUid || null;
     const safeDraftUid = rawDraftUid && !String(rawDraftUid).startsWith('compose-') ? String(rawDraftUid) : null;
 
     let finalBody = getFinalBody(formData.body);
@@ -2125,12 +2378,7 @@ const ComposeWindow = ({
     const cleanCc = formData.cc ? parseRecipientChips(formData.cc).join(", ") : "";
     const cleanBcc = formData.bcc ? parseRecipientChips(formData.bcc).join(", ") : "";
 
-    const cleanAttachments = (attachments || []).map(att => ({
-      fileName: att.fileName || att.name || '',
-      filePath: att.filePath || '',
-      thumbnailPath: att.thumbnailPath || '',
-      size: Number(att.size) || 0
-    }));
+    const cleanAttachments = buildCleanAttachmentsPayload(latestAttachments);
 
     const payload = {
       to: cleanTo,
@@ -2142,6 +2390,7 @@ const ComposeWindow = ({
       isStarred: isStarredDraft,
       starred: isStarredDraft,
     };
+    if (currentDraftId) payload.draftId = currentDraftId;
     if (cleanCc) payload.cc = cleanCc;
     if (cleanBcc) payload.bcc = cleanBcc;
     if (cleanAttachments.length > 0) payload.attachments = cleanAttachments;
@@ -2163,7 +2412,7 @@ const ComposeWindow = ({
       bcc: cleanBcc,
       subject: cleanSubject,
       body: formData.body || finalBody,
-      attachments: [...(attachments || [])],
+      attachments: [...latestAttachments],
       draftId: currentDraftId,
       draftUid: currentDraftUid,
       imapDraftUid: currentImapDraftUid,
@@ -2175,10 +2424,10 @@ const ComposeWindow = ({
     const executeSend = async () => {
       try {
         let response;
-        if (draftId) {
+        if (currentDraftId) {
           try {
             await mailAPI.createDbDraft({
-              id: draftId,
+              id: currentDraftId,
               ...payload,
               isHtml: true
             });
@@ -2240,8 +2489,16 @@ const ComposeWindow = ({
             to: cleanTo,
             subject: cleanSubject,
           });
-          setAttachments([]);
+          setAttachments((prev) => {
+            prev.forEach((a) => {
+              if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+            });
+            return [];
+          });
           imapDraftUidRef.current = null;
+          draftIdRef.current = null;
+          draftInitPromiseRef.current = null;
+          preloadedForwardKeyRef.current = null;
           setDraftId(null);
           selectedDraftIdRef.current = null;
           isEditingExistingDraftRef.current = false;
@@ -2341,9 +2598,19 @@ const ComposeWindow = ({
       return;
     }
 
-    if (uploading) {
+    if (uploading || activeUploadsCountRef.current > 0 || (attachmentsRef.current || []).some((a) => a.uploading)) {
       setError("Please wait for files to finish uploading");
       toast.error("Please wait for files to finish uploading");
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+
+    const failedScheduleAtts = (attachmentsRef.current || []).filter((a) => a.uploadError);
+    if (failedScheduleAtts.length > 0) {
+      const errTxt = "Some attachments failed to upload. Please retry or remove them before scheduling.";
+      setError(errTxt);
+      toast.error(errTxt);
       sendingRef.current = false;
       setSending(false);
       return;
@@ -2357,12 +2624,7 @@ const ComposeWindow = ({
     const cleanCc = formData.cc ? parseRecipientChips(formData.cc).join(", ") : "";
     const cleanBcc = formData.bcc ? parseRecipientChips(formData.bcc).join(", ") : "";
 
-    const cleanAttachments = (attachments || []).map(att => ({
-      fileName: att.fileName || att.name || '',
-      filePath: att.filePath || '',
-      thumbnailPath: att.thumbnailPath || '',
-      size: Number(att.size) || 0
-    }));
+    const cleanAttachments = buildCleanAttachmentsPayload(attachmentsRef.current || []);
 
     try {
       const payload = {
@@ -2789,7 +3051,7 @@ const ComposeWindow = ({
 
   const handleDiscard = async () => {
     if (window.confirm("Discard this email?")) {
-      const discDraftId = draftId;
+      const discDraftId = draftIdRef.current || draftId;
       const discImapUid = imapDraftUidRef.current;
       clearDraftAttachments({
         draftId: discDraftId,
@@ -2797,7 +3059,18 @@ const ComposeWindow = ({
         to: formData.to,
         subject: formData.subject,
       });
-      setAttachments([]);
+      activeUploadsCountRef.current = 0;
+      cancelledAttachmentIdsRef.current.clear();
+      preloadedForwardKeyRef.current = null;
+      setUploading(false);
+      setAttachments((prev) => {
+        prev.forEach((a) => {
+          if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+        });
+        return [];
+      });
+      draftIdRef.current = null;
+      draftInitPromiseRef.current = null;
       setDraftId(null);
       imapDraftUidRef.current = null;
       if (discDraftId) {
@@ -3855,16 +4128,29 @@ const ComposeWindow = ({
                 const fileName = file.fileName || file.name || (typeof file === 'string' ? file : `attachment_${i + 1}`);
                 const fileSize = file.size || (file.rawFile ? file.rawFile.size : 0);
                 const isImg = isImageFile(fileName);
+                const isUploadingItem = Boolean(file.uploading);
+                const hasError = Boolean(file.uploadError);
 
                 return (
                   <div
-                    key={fileName + i}
-                    className="inline-flex items-center gap-2 bg-[#f3f4f6] dark:bg-[#262626] border border-gray-200 dark:border-neutral-700 px-3.5 py-1.5 rounded-full text-xs shadow-2xs select-none transition-all hover:bg-gray-200/70 dark:hover:bg-neutral-800"
+                    key={file.tempId || `${fileName}_${i}`}
+                    className={`inline-flex items-center gap-2 border px-3.5 py-1.5 rounded-full text-xs shadow-2xs select-none transition-all ${
+                      hasError
+                        ? "bg-red-50/80 dark:bg-red-900/20 border-red-300 dark:border-red-700"
+                        : "bg-[#f3f4f6] dark:bg-[#262626] border-gray-200 dark:border-neutral-700 hover:bg-gray-200/70 dark:hover:bg-neutral-800"
+                    }`}
                     style={{ color: theme.text }}
                   >
-                    {/* File / Image Icon on the left */}
+                    {/* File / Image Thumbnail or Icon on the left */}
                     <span className="text-gray-500 dark:text-gray-400 shrink-0 flex items-center">
-                      {isImg ? (
+                      {file.previewUrl ? (
+                        <img
+                          src={file.previewUrl}
+                          alt={fileName}
+                          onClick={() => handlePreviewAttachment(file)}
+                          className="w-5 h-5 rounded object-cover cursor-pointer border border-black/10 dark:border-white/10"
+                        />
+                      ) : isImg ? (
                         <MdImage size={16} className="text-blue-500 dark:text-blue-400" />
                       ) : (
                         <MdInsertDriveFile size={16} className="text-gray-500 dark:text-gray-400" />
@@ -3874,18 +4160,43 @@ const ComposeWindow = ({
                     {/* Original File Name */}
                     <span
                       onClick={() => handlePreviewAttachment(file)}
-                      className="font-medium text-gray-800 dark:text-gray-200 truncate max-w-[180px] cursor-pointer hover:underline"
-                      title={fileName}
+                      className={`font-medium truncate max-w-[180px] cursor-pointer hover:underline ${
+                        hasError ? "text-red-600 dark:text-red-400" : "text-gray-800 dark:text-gray-200"
+                      }`}
+                      title={hasError ? file.uploadError : fileName}
                     >
                       {fileName}
                     </span>
 
-                    {/* Formatted File Size (e.g. 251 KB) */}
-                    {fileSize > 0 && (
+                    {/* Status or Formatted File Size */}
+                    {isUploadingItem ? (
+                      <span className="text-blue-600 dark:text-blue-400 text-[11px] whitespace-nowrap font-medium">
+                        Uploading...
+                      </span>
+                    ) : hasError ? (
+                      <>
+                        <span className="text-red-600 dark:text-red-400 text-[11px] whitespace-nowrap font-medium">
+                          Failed
+                        </span>
+                        {file.rawFile instanceof Blob && (
+                          <button
+                            type="button"
+                            onClick={() => uploadSingleComposeFile(file.rawFile, file.tempId, {
+                              isOriginalForward: file.isOriginalForward,
+                              sourceEmail: file.sourceEmail,
+                            })}
+                            className="text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer text-[11px]"
+                            title="Retry upload"
+                          >
+                            Retry
+                          </button>
+                        )}
+                      </>
+                    ) : fileSize > 0 ? (
                       <span className="text-gray-500 dark:text-gray-400 text-[11px] whitespace-nowrap font-normal">
                         {formatFileSize(fileSize)}
                       </span>
-                    )}
+                    ) : null}
 
                     {/* Eye Icon for Preview */}
                     <button
@@ -3900,7 +4211,7 @@ const ComposeWindow = ({
                     {/* Red × Icon to Remove */}
                     <button
                       type="button"
-                      onClick={() => handleRemoveAttachment(fileName)}
+                      onClick={() => handleRemoveAttachment(file)}
                       className="text-red-500 hover:text-red-700 dark:hover:text-red-400 transition-colors p-0.5 rounded cursor-pointer flex items-center justify-center font-bold"
                       title="Remove attachment"
                     >
