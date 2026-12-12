@@ -1000,7 +1000,7 @@ export const mailAPI = {
         return inFlightStorageQuotaPromise;
     },
     saveDraft: (data) => api.post(API_ENDPOINTS.MAIL.DRAFTS, data),
-    downloadAttachment: (uid, fileName, folder = 'INBOX') => api.get(`/api/mail/${uid}/attachments/${fileName}?folder=${folder}`, { responseType: 'blob' }),
+    downloadAttachment: (uid, fileName, folder = 'INBOX') => api.get(`/api/mail/${encodeURIComponent(uid)}/attachments/${encodeURIComponent(fileName)}?folder=${encodeURIComponent(folder || 'INBOX')}`, { responseType: 'blob' }),
     createDbDraft: (data) => api.post('/api/mail/drafts', data),
     getDbDrafts: () => api.get('/api/mail/drafts'),
     getDbDraft: (id) => api.get(`/api/mail/drafts/${id}`),
@@ -1008,7 +1008,7 @@ export const mailAPI = {
     uploadDraftAttachment: (id, formData) => api.post(`/api/mail/drafts/${id}/attachments`, formData, {
         headers: { 'Content-Type': 'multipart/form-data' }
     }),
-    removeDraftAttachment: (id, fileName) => api.delete(`/api/mail/drafts/${id}/attachments/${fileName}`),
+    removeDraftAttachment: (id, fileName) => api.delete(`/api/mail/drafts/${id}/attachments/${encodeURIComponent(fileName)}`),
     sendDbDraft: (id) => api.post(`/api/mail/drafts/${id}/send`),
     getStarred: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.STARRED}?page=${page}&limit=${limit}`),
     getImportant: (page = 1, limit = 50) => api.get(`${API_ENDPOINTS.MAIL.IMPORTANT}?page=${page}&limit=${limit}`),
