@@ -2071,6 +2071,11 @@ export const MailProvider = ({ children }) => {
             calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
         }
 
+        const isServerPaginatedFolder = !['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled'].includes(folderKey);
+        if (isServerPaginatedFolder && limit > 0 && normalizedEmails.length > limit) {
+            normalizedEmails = normalizedEmails.slice(0, limit);
+        }
+
         if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
         pagesCache.current[folderKey][targetPage] = normalizedEmails;
         pagesCache.current[`${folderKey}_total`] = calculatedTotal;
@@ -2726,8 +2731,9 @@ useEffect(() => {
                         if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower) && currentPageRef.current === 1 && returnedItems.length > 0) {
                             setEmails(prev => {
                                 const merged = syncInboxList([...returnedItems, ...prev], currentUserEmail, { includeReturned: false });
-                                emailsRef.current = merged;
-                                return merged;
+                                const capped = activeFolderLower === 'inbox' && limit > 0 ? merged.slice(0, limit) : merged;
+                                emailsRef.current = capped;
+                                return capped;
                             });
                         }
                         fetchEmailsSilently(currentFolderRef.current);
@@ -2832,8 +2838,9 @@ useEffect(() => {
                     if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower) && currentPageRef.current === 1 && returnedItems.length > 0) {
                         setEmails(prev => {
                             const merged = syncInboxList([...returnedItems, ...prev], currentUserEmail, { includeReturned: false });
-                            emailsRef.current = merged;
-                            return merged;
+                            const capped = activeFolderLower === 'inbox' && limit > 0 ? merged.slice(0, limit) : merged;
+                            emailsRef.current = capped;
+                            return capped;
                         });
                     }
                     fetchEmailsSilently(currentFolderRef.current);
@@ -2876,8 +2883,9 @@ useEffect(() => {
                 if (['inbox', 'all-inbox', 'allinbox'].includes(activeFolderLower)) {
                     setEmails(prev => {
                         const next = syncInboxList(prev, currentUserEmail, { includeReturned: currentPageRef.current === 1 });
-                        emailsRef.current = next;
-                        return next;
+                        const capped = activeFolderLower === 'inbox' && limit > 0 ? next.slice(0, limit) : next;
+                        emailsRef.current = capped;
+                        return capped;
                     });
                 }
                 if (e?.type === 'storage') fetchEmailsSilently(currentFolderRef.current);

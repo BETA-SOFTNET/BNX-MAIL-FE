@@ -117,7 +117,7 @@ const EmailList = ({
   const startIndex = (safeCurrentPage - 1) * emailsPerPage;
   const displayedEmails = isClientPaginated
     ? emails.slice(startIndex, startIndex + emailsPerPage)
-    : emails;
+    : emails.slice(0, emailsPerPage);
 
   useEffect(() => {
     if (!loading && effectiveTotal > 0 && currentPage > totalPages && typeof handlePageChange === 'function') {
