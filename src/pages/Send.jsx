@@ -86,8 +86,18 @@ const Send = ({ searchQuery }) => {
   const handleReply = (email) => {
     openCompose({
       replyTo: formatRecipientsDisplay(email) || email.to || email.recipientEmail || email.senderEmail || email.from, // For sent mail, reply to the recipient(s)
-      subject: `Re: ${email.subject || ""}`,
+      subject: email.subject?.startsWith('Re:') ? email.subject : `Re: ${email.subject || ""}`,
       originalBody: email.body,
+      originalEmail: email,
+    });
+  };
+
+  const handleForward = (email) => {
+    openCompose({
+      forward: true,
+      subject: email.subject?.startsWith('Fwd:') ? email.subject : `Fwd: ${email.subject || ""}`,
+      originalBody: email.body,
+      originalEmail: email,
     });
   };
 
@@ -115,6 +125,8 @@ const Send = ({ searchQuery }) => {
       emailList={visibleEmails}
       onNavigate={(email) => handleSelectEmail(email)}
       email={selectedEmail}
+      onReply={handleReply}
+      onForward={handleForward}
       onBack={() => {
         setSelectedEmailUid(null);
         setSelectedRowKey(null);

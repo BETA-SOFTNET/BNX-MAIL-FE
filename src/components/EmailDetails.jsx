@@ -1255,6 +1255,12 @@ const EmailDetails = ({
     if (forwardPreloadedKeyRef.current === forwardKey) return;
     forwardPreloadedKeyRef.current = forwardKey;
 
+    const resolveFallbackFolder = () => {
+      if (isArchiveFolder) return "Archive";
+      if (isSentMail) return "Sent";
+      return currentFolder || "INBOX";
+    };
+
     const startedSessionKey = emailSessionKeyRef.current;
     const tasks = names.map(async (fileName, idx) => {
       const tempId = `fwd-att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
@@ -1282,7 +1288,7 @@ const EmailDetails = ({
       activeUploadsCountRef.current += 1;
       setUploading(true);
       try {
-        const fetchedFile = await fetchOriginalAttachmentFile(targetEmail, fileName, currentFolder || "INBOX");
+        const fetchedFile = await fetchOriginalAttachmentFile(targetEmail, fileName, resolveFallbackFolder());
         if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
           cancelledAttachmentIdsRef.current.delete(tempId);
           setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
@@ -1312,7 +1318,27 @@ const EmailDetails = ({
     });
 
     await Promise.all(tasks);
-  }, [currentFolder, uploadSingleReplyFile]);
+  }, [currentFolder, isArchiveFolder, isSentMail, uploadSingleReplyFile]);
+
+  const clearPreloadedForwardAttachments = useCallback(() => {
+    forwardPreloadedKeyRef.current = null;
+    setAttachments((prev) => {
+      let changed = false;
+      const kept = [];
+      for (const item of prev) {
+        if (item?.isOriginalForward) {
+          changed = true;
+          if (item.tempId && item.uploading) {
+            cancelledAttachmentIdsRef.current.add(item.tempId);
+          }
+          if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+        } else {
+          kept.push(item);
+        }
+      }
+      return changed ? kept : prev;
+    });
+  }, []);
 
   const handleFileChange = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -2164,6 +2190,18 @@ const EmailDetails = ({
   const getFolder = () => {
     if (isArchiveFolder) return "Archive";
     if (isSentMail) return "Sent";
+    const explicitFolder = String(email?.folderName || "").trim();
+    if (explicitFolder) {
+      const lower = explicitFolder.toLowerCase();
+      if (lower === "sent") return "Sent";
+      if (lower === "draft" || lower === "drafts") return "Drafts";
+      if (lower === "trash" || lower === "deleted") return "Trash";
+      if (lower === "spam" || lower === "junk") return "Spam";
+      if (lower === "archive") return "Archive";
+      if (lower === "snoozed") return "Snoozed";
+      if (lower === "inbox") return "INBOX";
+      return explicitFolder;
+    }
     if (!email?.category) return "INBOX";
     const cat = String(email.category).toUpperCase();
     if (cat === "SENT") return "Sent";
@@ -3331,6 +3369,7 @@ const EmailDetails = ({
                     onClick={() => {
                       setShowReply(true);
                       setReplyMode("reply");
+                      clearPreloadedForwardAttachments();
                       setReplyBody("");
                       setForwardTo("");
                     }}
@@ -3360,6 +3399,7 @@ const EmailDetails = ({
                             setShowSenderMoreMenu(false);
                             setShowReply(true);
                             setReplyMode("reply");
+                            clearPreloadedForwardAttachments();
                             setReplyBody("");
                             setForwardTo("");
                           }}
@@ -3604,6 +3644,7 @@ const EmailDetails = ({
                       type="button"
                       onClick={() => {
                         setReplyMode("reply");
+                        clearPreloadedForwardAttachments();
                         setReplyCc("");
                         setShowReplyModeMenu(false);
                       }}
@@ -3616,6 +3657,7 @@ const EmailDetails = ({
                       type="button"
                       onClick={() => {
                         setReplyMode("replyAll");
+                        clearPreloadedForwardAttachments();
                         setReplyCc(computeReplyAllCc());
                         setShowReplyModeMenu(false);
                       }}
@@ -3993,6 +4035,7 @@ const EmailDetails = ({
                 onClick={() => {
                   setShowReply(true);
                   setReplyMode('reply');
+                  clearPreloadedForwardAttachments();
                   setReplyBody("");
                   setForwardTo("");
                 }}

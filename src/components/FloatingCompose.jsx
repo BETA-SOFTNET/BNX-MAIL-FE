@@ -441,6 +441,7 @@ const ComposeWindow = ({
   }, [writingSuggestions]);
 
   const signatureInjectedRef = useRef(false);
+  const lastComposeDataRef = useRef(null);
   const quillRef = useRef(null);
   const focusedFieldRef = useRef(null);
   const scrollContainerRef = useRef(null);
@@ -1281,11 +1282,19 @@ const ComposeWindow = ({
   useEffect(() => {
     if (!isComposeOpen) {
       signatureInjectedRef.current = false;
+      lastComposeDataRef.current = null;
       originalDraftSnapshotRef.current = null;
       isEditingExistingDraftRef.current = false;
       selectedDraftIdRef.current = null;
       imapDraftUidRef.current = null;
       setDraftId(null);
+      setUploading(false);
+      setAttachments((prev) => {
+        prev.forEach((a) => {
+          if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+        });
+        return [];
+      });
       initialFormDataRef.current = null;
       setQuotedMessage("");
       setShowCc(false);
@@ -1570,13 +1579,27 @@ const ComposeWindow = ({
   /* ---------------- PREFILL ON COMPOSE DATA CHANGE ---------------- */
   useEffect(() => {
     if (isComposeOpen) {
-      // Only set initial empty state once when opening fresh compose (do not clear when opening existing draft)
-      const isExistingDraft = Boolean(composeData?.draft);
-      if (!signatureInjectedRef.current && signatures.length === 0 && !isExistingDraft) {
+      const composeChanged = composeData !== lastComposeDataRef.current;
+      if (composeChanged) {
+        lastComposeDataRef.current = composeData;
+        signatureInjectedRef.current = false;
+        preloadedForwardKeyRef.current = null;
+      }
+
+      // Only reset initial draft/attachment state once per composeData open (do not clear when opening existing draft or restoring attachments)
+      const isExistingDraft = Boolean(composeData?.draft || composeData?.restorePending);
+      if (!signatureInjectedRef.current && !isExistingDraft) {
         setDraftId(null);
+        draftIdRef.current = null;
+        draftInitPromiseRef.current = null;
         imapDraftUidRef.current = null;
         initialFormDataRef.current = null;
-        setAttachments([]);
+        setAttachments((prev) => {
+          prev.forEach((a) => {
+            if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+          });
+          return Array.isArray(composeData?.attachments) ? composeData.attachments : [];
+        });
         setUploading(false);
       }
 
@@ -2380,6 +2403,17 @@ const ComposeWindow = ({
 
     const cleanAttachments = buildCleanAttachmentsPayload(latestAttachments);
 
+    const origMsgId = (composeData?.inReplyTo || composeData?.originalEmail?.messageId || "").trim();
+    const existingRefs = (composeData?.references || composeData?.originalEmail?.references || "").trim();
+    const replyHeaders = (() => {
+      if (!origMsgId) return { inReplyTo: undefined, references: existingRefs || undefined };
+      const tokens = existingRefs ? existingRefs.split(/\s+/).filter(Boolean) : [];
+      const mergedRefs = existingRefs
+        ? (tokens.includes(origMsgId) ? existingRefs : `${existingRefs} ${origMsgId}`)
+        : origMsgId;
+      return { inReplyTo: origMsgId, references: mergedRefs };
+    })();
+
     const payload = {
       to: cleanTo,
       subject: cleanSubject,
@@ -2391,6 +2425,8 @@ const ComposeWindow = ({
       starred: isStarredDraft,
     };
     if (currentDraftId) payload.draftId = currentDraftId;
+    if (replyHeaders.inReplyTo) payload.inReplyTo = replyHeaders.inReplyTo;
+    if (replyHeaders.references) payload.references = replyHeaders.references;
     if (cleanCc) payload.cc = cleanCc;
     if (cleanBcc) payload.bcc = cleanBcc;
     if (cleanAttachments.length > 0) payload.attachments = cleanAttachments;
