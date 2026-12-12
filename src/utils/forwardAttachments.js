@@ -54,6 +54,33 @@ export const getMimeType = (fileName) => {
       return "text/csv";
     case "json":
       return "application/json";
+    case "mp4":
+    case "m4v":
+      return "video/mp4";
+    case "mov":
+      return "video/quicktime";
+    case "avi":
+      return "video/x-msvideo";
+    case "webm":
+      return "video/webm";
+    case "mkv":
+      return "video/x-matroska";
+    case "3gp":
+      return "video/3gpp";
+    case "wmv":
+      return "video/x-ms-wmv";
+    case "flv":
+      return "video/x-flv";
+    case "ogv":
+      return "video/ogg";
+    case "mp3":
+      return "audio/mpeg";
+    case "wav":
+      return "audio/wav";
+    case "ogg":
+      return "audio/ogg";
+    case "m4a":
+      return "audio/mp4";
     case "html":
     case "htm":
       return "text/html";
@@ -65,6 +92,77 @@ export const getMimeType = (fileName) => {
 export const isImageFileName = (fileName) => {
   if (!fileName || typeof fileName !== "string") return false;
   return /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(fileName.trim());
+};
+
+export const isVideoFileName = (fileName) => {
+  if (!fileName || typeof fileName !== "string") return false;
+  return /\.(mp4|mov|avi|webm|mkv|m4v|3gp|wmv|flv|ogv)$/i.test(fileName.trim());
+};
+
+export const prepareUploadFile = (file) => {
+  if (!file || typeof File === "undefined" || !(file instanceof Blob)) return file;
+  const name = file.name || `attachment_${Date.now()}`;
+  const currentType = String(file.type || "").trim().toLowerCase();
+  if (currentType && currentType !== "application/octet-stream") {
+    return file;
+  }
+  const inferred = getMimeType(name);
+  if (inferred && inferred !== "application/octet-stream") {
+    try {
+      return new File([file], name, {
+        type: inferred,
+        lastModified: file.lastModified || Date.now(),
+      });
+    } catch {
+      return file;
+    }
+  }
+  return file;
+};
+
+export const isDuplicateAttachment = (attachmentsList, file) => {
+  if (!Array.isArray(attachmentsList) || !file) return false;
+  const targetName = String(file.name || file.fileName || "").trim().toLowerCase();
+  const targetSize = Number(file.size || 0);
+  if (!targetName) return false;
+  return attachmentsList.some((att) => {
+    if (!att || att.uploadError) return false;
+    const attName = getAttachmentFileName(att).toLowerCase();
+    const attSize = Number(att.size || att.rawFile?.size || 0);
+    return attName === targetName && (targetSize === 0 || attSize === 0 || attSize === targetSize);
+  });
+};
+
+export const formatUploadErrorMessage = (err, fileName = "file") => {
+  const status = err?.response?.status;
+  const respData = err?.response?.data;
+  const backendMsg =
+    respData && typeof respData === "object"
+      ? (respData.message || respData.error || "")
+      : "";
+
+  if (status === 413 || /maxuploadsizeexceeded|size limit|too large|entity too large/i.test(`${backendMsg} ${err?.message || ""}`)) {
+    return `"${fileName}" exceeds the server upload size limit.`;
+  }
+  if (status === 415 || /unsupported media|unsupported file|file type/i.test(backendMsg)) {
+    return backendMsg || `"${fileName}" format is not supported by the server.`;
+  }
+  if (status === 401 || status === 403) {
+    return backendMsg || `Permission or session error while uploading "${fileName}".`;
+  }
+  if (err?.code === "ECONNABORTED" || /timeout/i.test(err?.message || "")) {
+    return `Upload timed out for "${fileName}". Check your connection or try a smaller file.`;
+  }
+  if (err?.code === "ERR_NETWORK_OFFLINE" || err?.code === "ERR_NETWORK" || err?.message === "Network Error") {
+    return `Network error while uploading "${fileName}". Check your internet connection and retry.`;
+  }
+  if (backendMsg && typeof backendMsg === "string") {
+    return backendMsg;
+  }
+  if (status >= 500) {
+    return `Server error (${status}) while uploading "${fileName}". Please try again.`;
+  }
+  return err?.message || `Failed to upload "${fileName}".`;
 };
 
 export const getForwardableAttachmentNames = (originalEmail) => {

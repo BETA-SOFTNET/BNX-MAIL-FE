@@ -823,6 +823,13 @@ api.interceptors.request.use(
             config._sentToken = token;
             setAuthHeader(config, token);
         }
+        if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+            if (typeof config.headers.delete === 'function') {
+                config.headers.delete('Content-Type');
+            } else {
+                delete config.headers['Content-Type'];
+            }
+        }
         config._requestStartedAt = Date.now();
 
         return config;
@@ -1160,9 +1167,19 @@ export const mailAPI = {
     getDbDrafts: () => api.get('/api/mail/drafts'),
     getDbDraft: (id) => api.get(`/api/mail/drafts/${id}`),
     deleteDbDraft: (id) => api.delete(`/api/mail/drafts/${id}`),
-    uploadDraftAttachment: (id, formData) => api.post(`/api/mail/drafts/${id}/attachments`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-    }),
+    uploadDraftAttachment: (id, formData, config = {}) => {
+        const headers = { ...(config.headers || {}) };
+        if (typeof FormData !== 'undefined' && formData instanceof FormData) {
+            delete headers['Content-Type'];
+        } else if (!headers['Content-Type']) {
+            headers['Content-Type'] = 'multipart/form-data';
+        }
+        return api.post(`/api/mail/drafts/${id}/attachments`, formData, {
+            timeout: 300000,
+            ...config,
+            headers,
+        });
+    },
     removeDraftAttachment: (id, fileName) => api.delete(`/api/mail/drafts/${id}/attachments/${encodeURIComponent(fileName)}`),
     sendDbDraft: (id) => api.post(`/api/mail/drafts/${id}/send`),
     getStarred: (page = 1, limit = 50, config = {}) => api.get(`${API_ENDPOINTS.MAIL.STARRED}?page=${page}&limit=${limit}`, config),

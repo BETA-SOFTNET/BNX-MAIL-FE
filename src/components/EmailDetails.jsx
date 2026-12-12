@@ -94,6 +94,10 @@ import {
 import {
   getMimeType,
   isImageFileName,
+  isVideoFileName,
+  prepareUploadFile,
+  isDuplicateAttachment,
+  formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
   buildCleanAttachmentsPayload,
@@ -141,6 +145,12 @@ const getFileIcon = (fileName) => {
     case 'avi':
     case 'mov':
     case 'mkv':
+    case 'webm':
+    case 'm4v':
+    case '3gp':
+    case 'wmv':
+    case 'flv':
+    case 'ogv':
       return { icon: '🎥', color: '#d500f9', name: 'Video' };
     default:
       return { icon: '📎', color: '#5f6368', name: 'File' };
@@ -653,6 +663,10 @@ const EmailDetails = ({
     draftInitPromiseRef.current = null;
     activeUploadsCountRef.current = 0;
     cancelledAttachmentIdsRef.current.clear();
+    uploadControllersRef.current.forEach((ctrl) => {
+      try { ctrl.abort(); } catch {}
+    });
+    uploadControllersRef.current.clear();
     setUploading(false);
     setAttachments((prev) => {
       prev.forEach((item) => {
@@ -1023,6 +1037,7 @@ const EmailDetails = ({
   const draftInitPromiseRef = React.useRef(null);
   const activeUploadsCountRef = React.useRef(0);
   const cancelledAttachmentIdsRef = React.useRef(new Set());
+  const uploadControllersRef = React.useRef(new Map());
   const emailSessionKeyRef = React.useRef(`${email?.uid ?? ""}::${email?.id ?? ""}`);
   const forwardPreloadedKeyRef = React.useRef(null);
 
@@ -1125,13 +1140,14 @@ const EmailDetails = ({
   }, [replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, email?.subject, hasVisibleContentOrInlineImage]);
 
   const uploadSingleReplyFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
+    const preparedFile = prepareUploadFile(file);
     const tempId = existingTempId || `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const isImage = isImageFileName(file.name) || file.type?.startsWith("image/");
-    const localPreviewUrl = isImage && file instanceof Blob ? URL.createObjectURL(file) : null;
+    const isImage = isImageFileName(preparedFile.name) || preparedFile.type?.startsWith("image/");
+    const localPreviewUrl = isImage && preparedFile instanceof Blob ? URL.createObjectURL(preparedFile) : null;
     const startedSessionKey = emailSessionKeyRef.current;
 
-    if (file instanceof Blob) {
-      storeInMemoryFile(file.name, file);
+    if (preparedFile instanceof Blob) {
+      storeInMemoryFile(preparedFile.name, preparedFile);
     }
 
     setAttachments((prev) => {
@@ -1143,13 +1159,14 @@ const EmailDetails = ({
         ...(existing || {}),
         ...extraMeta,
         tempId,
-        fileName: file.name,
-        size: file.size || 0,
+        fileName: preparedFile.name,
+        size: preparedFile.size || 0,
         filePath: "",
         thumbnailPath: "",
-        rawFile: file,
+        rawFile: preparedFile,
         previewUrl: localPreviewUrl,
         uploading: true,
+        progress: 0,
         uploadError: null,
       };
       if (existing) {
@@ -1160,6 +1177,11 @@ const EmailDetails = ({
 
     activeUploadsCountRef.current += 1;
     setUploading(true);
+
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    if (controller) {
+      uploadControllersRef.current.set(tempId, controller);
+    }
 
     try {
       const activeDraftId = await ensureReplyDraftId(extraMeta?.modeOverride || null);
@@ -1173,21 +1195,32 @@ const EmailDetails = ({
       const subjectVal = buildReplySubject();
 
       const fileForm = new FormData();
-      fileForm.append("file", file);
+      fileForm.append("file", preparedFile, preparedFile.name);
 
-      toast.loading(`Uploading ${file.name}...`, { id: `upload-${tempId}` });
-      const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm);
+      toast.loading(`Uploading ${preparedFile.name}...`, { id: `upload-${tempId}` });
+      const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm, {
+        signal: controller?.signal,
+        onUploadProgress: (progressEvt) => {
+          const totalBytes = progressEvt?.total || preparedFile.size || 0;
+          if (totalBytes > 0) {
+            const pct = Math.min(99, Math.max(1, Math.round((progressEvt.loaded * 100) / totalBytes)));
+            setAttachments((prev) =>
+              prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
+            );
+          }
+        },
+      });
       if (!uploadRes.data?.success || !uploadRes.data?.data) {
-        throw new Error(uploadRes.data?.message || `Failed to upload ${file.name}`);
+        throw new Error(uploadRes.data?.message || `Failed to upload ${preparedFile.name}`);
       }
 
       const info = uploadRes.data.data;
-      const storedName = info.fileName || file.name;
+      const storedName = info.fileName || preparedFile.name;
       if (!info.filePath) {
         throw new Error(`Upload succeeded without server path for ${storedName}`);
       }
-      if (file instanceof Blob) {
-        storeInMemoryFile(storedName, file);
+      if (preparedFile instanceof Blob) {
+        storeInMemoryFile(storedName, preparedFile);
       }
 
       if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
@@ -1203,12 +1236,13 @@ const EmailDetails = ({
         tempId,
         ...info,
         fileName: storedName,
-        size: typeof info.size === "number" && info.size > 0 ? info.size : (file.size || 0),
+        size: typeof info.size === "number" && info.size > 0 ? info.size : (preparedFile.size || 0),
         filePath: info.filePath || "",
         thumbnailPath: info.thumbnailPath || "",
-        rawFile: file,
+        rawFile: preparedFile,
         previewUrl: localPreviewUrl,
         uploading: false,
+        progress: 100,
         uploadError: null,
       };
 
@@ -1225,22 +1259,24 @@ const EmailDetails = ({
       toast.success(`${storedName} uploaded`, { id: `upload-${tempId}` });
       return uploadedAtt;
     } catch (err) {
-      console.error("Attachment upload error:", err);
-      const errMsg = err?.response?.data?.message || err?.message || `Failed to upload ${file.name}`;
-      if (!cancelledAttachmentIdsRef.current.has(tempId) && emailSessionKeyRef.current === startedSessionKey) {
-        setAttachments((prev) =>
-          prev.map((item) =>
-            item.tempId === tempId ? { ...item, uploading: false, uploadError: errMsg } : item
-          )
-        );
-        toast.error(errMsg, { id: `upload-${tempId}` });
-      } else {
+      const isCanceled = err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || err?.message === "canceled";
+      if (isCanceled || cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         toast.dismiss(`upload-${tempId}`);
+        return null;
       }
+      console.error("Attachment upload error:", err);
+      const errMsg = formatUploadErrorMessage(err, preparedFile.name);
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId ? { ...item, uploading: false, progress: 0, uploadError: errMsg } : item
+        )
+      );
+      toast.error(errMsg, { id: `upload-${tempId}` });
       return null;
     } finally {
+      uploadControllersRef.current.delete(tempId);
       activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
       setUploading(activeUploadsCountRef.current > 0);
     }
@@ -1346,18 +1382,37 @@ const EmailDetails = ({
     if (fileInputRef.current) fileInputRef.current.value = "";
     if (files.length === 0) return;
 
-    await Promise.all(files.map((file) => uploadSingleReplyFile(file)));
+    const batchSeen = [];
+    const uniqueFiles = [];
+    for (const file of files) {
+      if (isDuplicateAttachment(attachmentsRef.current, file) || isDuplicateAttachment(batchSeen, file)) {
+        toast(`"${file.name}" is already attached.`, { icon: "ℹ️" });
+        continue;
+      }
+      batchSeen.push(file);
+      uniqueFiles.push(file);
+    }
+    if (uniqueFiles.length === 0) return;
+
+    await Promise.all(uniqueFiles.map((file) => uploadSingleReplyFile(file)));
   };
 
   const handleRemoveAttachment = async (target) => {
     const targetTempId = typeof target === "object" ? target?.tempId : null;
     const fileName = typeof target === "string" ? target : (target?.fileName || target?.name || "");
-    const targetItem = attachments.find((a) =>
-      targetTempId ? a.tempId === targetTempId : a.fileName === fileName
+    const targetItem = (attachmentsRef.current || []).find((a) =>
+      targetTempId ? a.tempId === targetTempId : (a.fileName || a.name) === fileName
     );
 
-    if (targetItem?.uploading && targetItem.tempId) {
-      cancelledAttachmentIdsRef.current.add(targetItem.tempId);
+    if (targetItem?.tempId) {
+      if (targetItem.uploading) {
+        cancelledAttachmentIdsRef.current.add(targetItem.tempId);
+      }
+      const ctrl = uploadControllersRef.current.get(targetItem.tempId);
+      if (ctrl) {
+        try { ctrl.abort(); } catch {}
+        uploadControllersRef.current.delete(targetItem.tempId);
+      }
     }
 
     setAttachments((prev) => {
@@ -3877,15 +3932,34 @@ const EmailDetails = ({
                   </span>
                   <span className="opacity-55 font-medium">
                     {isUploadingItem
-                      ? "Uploading..."
+                      ? (file.progress > 0 ? `Uploading ${file.progress}%` : "Uploading...")
                       : hasError
                       ? "Failed"
                       : `(${Math.max(1, Math.round((file.size || 0) / 1024))} KB)`}
                   </span>
-                  {hasError && file.rawFile instanceof Blob && (
+                  {hasError && (file.rawFile instanceof Blob || (file.isOriginalForward && file.sourceEmail)) && (
                     <button
                       type="button"
-                      onClick={() => uploadSingleReplyFile(file.rawFile, file.tempId)}
+                      onClick={async () => {
+                        if (file.rawFile instanceof Blob) {
+                          await uploadSingleReplyFile(file.rawFile, file.tempId, {
+                            isOriginalForward: file.isOriginalForward,
+                            sourceEmail: file.sourceEmail,
+                            modeOverride: replyMode,
+                          });
+                        } else if (file.isOriginalForward && file.sourceEmail) {
+                          try {
+                            const fetched = await fetchOriginalAttachmentFile(file.sourceEmail, fileName, currentFolder || "INBOX");
+                            await uploadSingleReplyFile(fetched, file.tempId, {
+                              isOriginalForward: true,
+                              sourceEmail: file.sourceEmail,
+                              modeOverride: "forward",
+                            });
+                          } catch (err) {
+                            toast.error(formatUploadErrorMessage(err, fileName));
+                          }
+                        }
+                      }}
                       className="text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer"
                       title="Retry upload"
                     >
@@ -3996,6 +4070,10 @@ const EmailDetails = ({
                     forwardPreloadedKeyRef.current = null;
                     activeUploadsCountRef.current = 0;
                     cancelledAttachmentIdsRef.current.clear();
+                    uploadControllersRef.current.forEach((ctrl) => {
+                      try { ctrl.abort(); } catch {}
+                    });
+                    uploadControllersRef.current.clear();
                     setDraftId(null);
                     setUploading(false);
                     setAttachments((prev) => {
@@ -4151,6 +4229,13 @@ const EmailDetails = ({
                 src={previewFile.blobUrl}
                 alt={previewFile.fileName}
                 className="max-w-full max-h-[82vh] object-contain rounded shadow-2xl select-none"
+              />
+            ) : previewFile.mimeType.startsWith("video/") ? (
+              <video
+                src={previewFile.blobUrl}
+                controls
+                playsInline
+                className="max-w-full max-h-[82vh] rounded shadow-2xl bg-black"
               />
             ) : previewFile.mimeType === "application/pdf" ? (
               <object
