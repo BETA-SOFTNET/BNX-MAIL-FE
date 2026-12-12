@@ -2114,6 +2114,8 @@ export const MailProvider = ({ children }) => {
             calculatedTotal = normalizedEmails.length;
         } else if (folderKey === 'snoozed' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
             calculatedTotal = normalizedEmails.length;
+        } else if (folderKey === 'unread' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
+            calculatedTotal = normalizedEmails.length;
         } else if (data?.totalCount !== undefined && data?.totalCount !== null) {
             calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
         }
@@ -2181,6 +2183,7 @@ export const MailProvider = ({ children }) => {
                             if (readUidsRef.current?.has(uStr)) return false;
                             return !m.isRead && !m.read;
                         });
+                        const isSingleUnreadPage = targetPage === 1 && !res.data.data.hasMore && rawList.length < limit;
                         const serverTotal = !usedInboxFallback && typeof res.data.data.totalCount === 'number'
                             ? res.data.data.totalCount
                             : unreadItems.length;
@@ -2190,8 +2193,8 @@ export const MailProvider = ({ children }) => {
                         res.data.data = {
                             ...(Array.isArray(res.data.data) ? {} : res.data.data),
                             emails: unreadItems,
-                            totalCount: Math.max(unreadItems.length, serverTotal),
-                            unreadCount: Math.max(unreadItems.length, serverUnread)
+                            totalCount: isSingleUnreadPage ? unreadItems.length : Math.max(unreadItems.length, serverTotal),
+                            unreadCount: isSingleUnreadPage ? unreadItems.length : Math.max(unreadItems.length, serverUnread)
                         };
                     }
                     break;
@@ -2411,6 +2414,7 @@ export const MailProvider = ({ children }) => {
                             if (readUidsRef.current?.has(uStr)) return false;
                             return !m.isRead && !m.read;
                         });
+                        const isSingleUnreadPage = targetPage === 1 && !res.data.data.hasMore && rawList.length < limit;
                         const serverTotal = !usedInboxFallback && typeof res.data.data.totalCount === 'number'
                             ? res.data.data.totalCount
                             : unreadItems.length;
@@ -2420,8 +2424,8 @@ export const MailProvider = ({ children }) => {
                         res.data.data = {
                             ...(Array.isArray(res.data.data) ? {} : res.data.data),
                             emails: unreadItems,
-                            totalCount: Math.max(unreadItems.length, serverTotal),
-                            unreadCount: Math.max(unreadItems.length, serverUnread)
+                            totalCount: isSingleUnreadPage ? unreadItems.length : Math.max(unreadItems.length, serverTotal),
+                            unreadCount: isSingleUnreadPage ? unreadItems.length : Math.max(unreadItems.length, serverUnread)
                         };
                     }
                     break;
@@ -3311,7 +3315,11 @@ export const MailProvider = ({ children }) => {
         // 1. Immediately update active emails state
         const currentFolderLower = currentFolderRef.current?.toLowerCase() || '';
         if (currentFolderLower === 'unread') {
-            setEmails(prev => prev.filter(m => String(m.uid ?? m.id) !== strUid));
+            setEmails(prev => {
+                const next = prev.filter(m => String(m.uid ?? m.id) !== strUid);
+                emailsRef.current = next;
+                return next;
+            });
             setTotalEmails(total => Math.max(0, total - 1));
         } else {
             setEmails(prev => prev.map(m =>
@@ -3475,7 +3483,11 @@ export const MailProvider = ({ children }) => {
         const items = pending.items || [];
         for (const item of items) {
             try {
-                await mailAPI.trash(item.uid, item.folder);
+                const rawF = (item.folder || item.email?.folderName || 'INBOX').toLowerCase();
+                const apiFolder = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'].includes(rawF)
+                    ? (item.email?.folderName && !['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'].includes(item.email.folderName.toLowerCase()) ? item.email.folderName : 'INBOX')
+                    : (item.folder || 'INBOX');
+                await mailAPI.trash(item.uid, apiFolder);
             } catch (err) {
                 console.warn(`Failed to commit move-to-trash for email ${item.uid}:`, err);
             }
@@ -3509,29 +3521,62 @@ export const MailProvider = ({ children }) => {
 
         // Sort items by original index ascending so restoring them in order preserves exact positions
         const sortedItems = [...itemsToRestore].sort((a, b) => a.index - b.index);
+        const curLower = currentFolderRef.current?.toLowerCase() || '';
 
-        setEmails(prev => {
-            const next = [...prev];
-            sortedItems.forEach(item => {
-                const sUid = String(item.email.uid ?? item.email.id);
-                const exists = next.some(m => String(m.uid ?? m.id) === sUid);
-                if (!exists) {
-                    const insertAt = Math.min(Math.max(0, item.index), next.length);
-                    next.splice(insertAt, 0, item.email);
-                }
-            });
-            emailsRef.current = next;
-            return next;
+        const itemsForCurrentView = sortedItems.filter(item => {
+            const sUid = String(item.email?.uid ?? item.email?.id ?? item.uid);
+            if (curLower === 'unread') {
+                return !isEmailRead(sUid, item.email);
+            }
+            if (!item.fKey || item.fKey === curLower) return true;
+            if (curLower === 'inbox' && ['unread', 'all-inbox', 'allinbox'].includes(item.fKey)) return true;
+            return false;
         });
 
-        const curLower = currentFolderRef.current?.toLowerCase() || '';
+        if (itemsForCurrentView.length > 0) {
+            setEmails(prev => {
+                const next = [...prev];
+                itemsForCurrentView.forEach(item => {
+                    const sUid = String(item.email.uid ?? item.email.id);
+                    const exists = next.some(m => String(m.uid ?? m.id) === sUid);
+                    if (!exists) {
+                        const insertAt = Math.min(Math.max(0, item.index), next.length);
+                        next.splice(insertAt, 0, item.email);
+                    }
+                });
+                emailsRef.current = next;
+                return next;
+            });
+            setTotalEmails(prev => prev + itemsForCurrentView.length);
+        }
+
+        // Keep cached folders (e.g. inbox, unread) synchronized with restored emails
+        sortedItems.forEach(item => {
+            const originKey = (item.email?.folderName || item.fKey || 'inbox').toLowerCase();
+            const targetCacheKeys = ['unread', 'all-inbox', 'allinbox'].includes(originKey) ? ['inbox'] : [originKey];
+            if (!isEmailRead(String(item.email?.uid ?? item.email?.id ?? item.uid), item.email)) {
+                targetCacheKeys.push('unread');
+            }
+            targetCacheKeys.forEach(cKey => {
+                if (pagesCache.current[cKey]?.[1] && Array.isArray(pagesCache.current[cKey][1])) {
+                    const sUid = String(item.email?.uid ?? item.email?.id ?? item.uid);
+                    if (!pagesCache.current[cKey][1].some(m => String(m.uid ?? m.id) === sUid)) {
+                        pagesCache.current[cKey][1] = [item.email, ...pagesCache.current[cKey][1]];
+                        if (typeof pagesCache.current[`${cKey}_total`] === 'number') {
+                            pagesCache.current[`${cKey}_total`] += 1;
+                        }
+                    }
+                }
+            });
+        });
+
         if (curLower !== 'all-mail' && curLower !== 'allmail') {
             upsertIntoAllMailState(sortedItems.map(it => it.email));
         } else {
             bumpFolderMutationVersion(['all-mail', 'allmail']);
         }
 
-        // Restore unread counts and total count
+        // Restore unread counts
         let unreadRestored = 0;
         let spamUnreadRestored = 0;
         sortedItems.forEach(item => {
@@ -3557,9 +3602,7 @@ export const MailProvider = ({ children }) => {
                 spam: (c.spam || 0) + spamUnreadRestored
             }));
         }
-
-        setTotalEmails(prev => prev + sortedItems.length);
-    }, [upsertIntoAllMailState, bumpFolderMutationVersion]);
+    }, [upsertIntoAllMailState, bumpFolderMutationVersion, isEmailRead]);
 
     const handleDismissUndo = useCallback(() => {
         commitPendingDelete();
@@ -3574,19 +3617,19 @@ export const MailProvider = ({ children }) => {
             commitPendingDelete();
         }
 
-        // Normalize target into array of { uid, folder }
+        // Normalize target into array of { uid, folder, email }
         let targetList = [];
         if (Array.isArray(target)) {
             targetList = target.map(t => {
                 if (typeof t === 'object' && t !== null) {
-                    return { uid: t.uid ?? t.id, folder: t.folder || folder };
+                    return { uid: t.uid ?? t.id, folder: t.folder || folder, email: t.email || null };
                 }
-                return { uid: t, folder };
+                return { uid: t, folder, email: null };
             });
         } else if (typeof target === 'object' && target !== null && (target.uid !== undefined || target.id !== undefined)) {
-            targetList = [{ uid: target.uid ?? target.id, folder: target.folder || folder }];
+            targetList = [{ uid: target.uid ?? target.id, folder: target.folder || folder, email: target.email || (target.subject || target.from ? target : null) }];
         } else {
-            targetList = [{ uid: target, folder }];
+            targetList = [{ uid: target, folder, email: null }];
         }
 
         const targetFolder = folder || currentFolderRef.current || 'inbox';
@@ -3594,29 +3637,50 @@ export const MailProvider = ({ children }) => {
         // Extract and remove emails optimistically, recording original index
         const itemsToTrash = [];
         const currentList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
+        let removedFromCurrentCount = 0;
 
         targetList.forEach(tItem => {
             const sUid = String(tItem.uid);
             const idx = currentList.findIndex(m => String(m.uid) === sUid || String(m.id) === sUid);
             if (idx !== -1) {
                 const removed = currentList[idx];
+                removedFromCurrentCount += 1;
                 itemsToTrash.push({
                     email: removed,
                     uid: tItem.uid,
-                    folder: tItem.folder || targetFolder,
-                    fKey: (tItem.folder || targetFolder).toLowerCase(),
+                    folder: removed.folderName || tItem.folder || targetFolder,
+                    fKey: (removed.folderName || tItem.folder || targetFolder).toLowerCase(),
                     index: idx,
-                    wasUnread: removed && !removed.isRead
+                    wasUnread: Boolean(removed && !removed.isRead && !removed.read && !readUidsRef.current.has(sUid))
                 });
                 currentList.splice(idx, 1);
             } else {
+                let fallbackEmail = tItem.email;
+                if (!fallbackEmail && pagesCache.current) {
+                    for (const f of Object.keys(pagesCache.current)) {
+                        if (!pagesCache.current[f] || f.endsWith('_total')) continue;
+                        for (const p of Object.keys(pagesCache.current[f])) {
+                            const pList = pagesCache.current[f][p];
+                            if (Array.isArray(pList)) {
+                                const match = pList.find(m => String(m.uid ?? m.id) === sUid);
+                                if (match) {
+                                    fallbackEmail = match;
+                                    break;
+                                }
+                            }
+                        }
+                        if (fallbackEmail) break;
+                    }
+                }
+                const resolvedEmail = fallbackEmail || { uid: tItem.uid, folderName: tItem.folder || targetFolder };
+                const resolvedFolder = resolvedEmail.folderName || tItem.folder || targetFolder;
                 itemsToTrash.push({
-                    email: { uid: tItem.uid },
+                    email: resolvedEmail,
                     uid: tItem.uid,
-                    folder: tItem.folder || targetFolder,
-                    fKey: (tItem.folder || targetFolder).toLowerCase(),
-                    index: currentList.length,
-                    wasUnread: false
+                    folder: resolvedFolder,
+                    fKey: resolvedFolder.toLowerCase(),
+                    index: 0,
+                    wasUnread: Boolean(fallbackEmail && !fallbackEmail.isRead && !fallbackEmail.read && !readUidsRef.current.has(sUid))
                 });
             }
         });
@@ -3657,7 +3721,27 @@ export const MailProvider = ({ children }) => {
             }));
         }
 
-        setTotalEmails(prev => Math.max(0, prev - itemsToTrash.length));
+        if (removedFromCurrentCount > 0) {
+            setTotalEmails(prev => Math.max(0, prev - removedFromCurrentCount));
+        }
+        // Also prune trashed items from cached folders so switching views doesn't flash deleted items
+        if (pagesCache.current) {
+            Object.keys(pagesCache.current).forEach(cKey => {
+                if (cKey.endsWith('_total') || cKey === 'trash') return;
+                const fCache = pagesCache.current[cKey];
+                if (!fCache || typeof fCache !== 'object') return;
+                let removedInCache = 0;
+                Object.keys(fCache).forEach(pKey => {
+                    if (!Array.isArray(fCache[pKey])) return;
+                    const beforeLen = fCache[pKey].length;
+                    fCache[pKey] = fCache[pKey].filter(m => !trashUids.has(String(m.uid ?? m.id)));
+                    removedInCache += (beforeLen - fCache[pKey].length);
+                });
+                if (removedInCache > 0 && typeof pagesCache.current[`${cKey}_total`] === 'number') {
+                    pagesCache.current[`${cKey}_total`] = Math.max(0, pagesCache.current[`${cKey}_total`] - removedInCache);
+                }
+            });
+        }
         targetList.forEach(tItem => {
             removeSnoozedEmail(user?.email, tItem.uid);
         });
@@ -4787,6 +4871,9 @@ export const MailProvider = ({ children }) => {
                 enqueueEmailArchiveOp(snap.stableKey, async () => {
                     let liveUid = snap.uid;
                     let liveSourceFolder = snap.trueOriginFolder || snap.itemSourceKey || snap.folder;
+                    if (['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'].includes((liveSourceFolder || '').toLowerCase())) {
+                        liveSourceFolder = 'INBOX';
+                    }
                     if (liveSourceFolder === 'draft') liveSourceFolder = 'Drafts';
                     else if (liveSourceFolder === 'inbox') liveSourceFolder = 'INBOX';
                     else if (liveSourceFolder === 'sent') liveSourceFolder = 'Sent';

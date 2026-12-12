@@ -668,7 +668,10 @@ const EmailList = ({
                         </button>
                       )}
                       <button
-                        onClick={() => onDelete?.(email.uid, email.folderName)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDelete?.(email.uid, email.folderName);
+                        }}
                         className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-500 dark:text-gray-400 hover:text-red-500 cursor-pointer"
                         title={isRowTrash ? "Delete permanently" : "Delete"}
                       >

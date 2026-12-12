@@ -26,7 +26,13 @@ const Unread = ({ searchQuery }) => {
     }
     return !e.isRead && !e.read;
   });
-  const unreadCount = emails.length === 0 ? 0 : (unreadCounts?.unread !== undefined ? unreadCounts.unread : unreadEmails.length);
+  const unreadCount = loading
+    ? (unreadCounts?.unread ?? unreadEmails.length)
+    : (unreadEmails.length > 0 && unreadCounts?.unread !== undefined
+        ? Math.min(unreadCounts.unread, unreadEmails.length) === unreadEmails.length
+          ? unreadEmails.length
+          : unreadCounts.unread
+        : unreadEmails.length);
   const baseSelectedEmail = selectedEmailOverride || emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid));
   const selectedEmail = baseSelectedEmail ? {
     ...baseSelectedEmail,
@@ -72,6 +78,28 @@ const Unread = ({ searchQuery }) => {
   const visibleEmails = unreadEmails.filter((e) =>
     typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true
   );
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set();
+      visibleEmails.forEach((e) => {
+        if (e._rowKey) {
+          validKeys.add(e._rowKey);
+          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
+        }
+        validKeys.add(`${e.uid}__${e.folderName || ''}`);
+        validKeys.add(String(e.uid));
+      });
+      const next = new Set();
+      prev.forEach((id) => {
+        if (validKeys.has(String(id))) {
+          next.add(id);
+        }
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleEmails]);
 
   const handleSelectEmail = (email) => {
     const uidStr = String(email.uid ?? email.id ?? '');
@@ -120,13 +148,19 @@ const Unread = ({ searchQuery }) => {
         setSelectedEmailUid(null);
       }}
       onDelete={(uid) => {
-        handleMoveToTrash(uid, "unread");
+        handleMoveToTrash(
+          { uid, folder: selectedEmail?.folderName || "inbox", email: selectedEmail },
+          selectedEmail?.folderName || "inbox"
+        );
         setSelectedEmailOverride(null);
         setSelectedEmailUid(null);
       }}
       onStar={(uid) => handleToggleStar(uid, selectedEmail?.folderName || "inbox", selectedEmail)}
       onArchive={(uid) => {
-        handleArchive(uid, "unread");
+        handleArchive(
+          { uid, folder: selectedEmail?.folderName || "inbox", email: selectedEmail },
+          selectedEmail?.folderName || "inbox"
+        );
         setSelectedEmailOverride(null);
         setSelectedEmailUid(null);
       }}
@@ -195,7 +229,9 @@ const Unread = ({ searchQuery }) => {
           emails={visibleEmails}
           selectedEmailId={selectedEmailUid}
           onSelectEmail={handleSelectEmail}
+          onDelete={(uid, folder) => handleMoveToTrash(uid, folder || "inbox")}
           onStar={(uid, folder) => handleToggleStar(uid, folder || "inbox")}
+          onArchive={(uid, folder) => handleArchive(uid, folder || "inbox")}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
         />
