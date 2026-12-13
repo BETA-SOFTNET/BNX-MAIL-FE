@@ -13,6 +13,7 @@ import { MdRefresh, MdInbox, MdLocalOffer, MdPeople, MdInfo, MdLabelImportant, M
 import toast from "react-hot-toast";
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
+import { isExcludedFromImportant } from "../utils/importantStorage";
 import { canAccessAllInbox } from "../utils/accountUtils";
 
 const Inbox = ({ searchQuery }) => {
@@ -104,7 +105,7 @@ const Inbox = ({ searchQuery }) => {
         ? (activeTab === 'ALL'
             ? true
             : activeTab === 'IMPORTANT'
-              ? (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false)
+              ? (!isExcludedFromImportant(e, user) && (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false))
               : getTabCategory(e) === activeTab)
         : true;
       return matchesTab &&
@@ -294,7 +295,20 @@ const Inbox = ({ searchQuery }) => {
   const getUnreadCount = (tabId) => {
     if (tabId === 'ALL') return 0; // Unread count badge is shown only beside Inbox in the left sidebar
     if (!availableTabs.find(t => t.id === tabId)?.category) return 0; // Don't show unread for folders here
-    return emails.filter(e => getTabCategory(e) === tabId && !e.isRead).length;
+    const checkUnread = (e) => {
+      const uidStr = e?.uid ?? e?.id;
+      return typeof isEmailRead === 'function'
+        ? !isEmailRead(uidStr, e)
+        : (!e?.isRead && !e?.read);
+    };
+    if (tabId === 'IMPORTANT') {
+      return emails.filter(e =>
+        !isExcludedFromImportant(e, user) &&
+        (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false) &&
+        checkUnread(e)
+      ).length;
+    }
+    return emails.filter(e => getTabCategory(e) === tabId && checkUnread(e)).length;
   };
 
   const listComponent = (

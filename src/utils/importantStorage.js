@@ -74,6 +74,11 @@ export const buildAccountAddressSet = (userOrEmail) => {
   if (typeof userOrEmail === 'object') {
     addAddr(userOrEmail.email);
     addAddr(userOrEmail.username);
+    addAddr(userOrEmail.mailboxEmail);
+    addAddr(userOrEmail.primaryEmail);
+    if (Array.isArray(userOrEmail.aliases)) {
+      userOrEmail.aliases.forEach((alias) => addAddr(typeof alias === 'string' ? alias : alias?.email));
+    }
     if (Array.isArray(userOrEmail.mailboxes)) {
       userOrEmail.mailboxes.forEach((mb) => addAddr(mb?.email));
     }
@@ -160,7 +165,12 @@ export const isOutgoingEmailForImportant = (email, userOrEmail = null) => {
     email.isDraft === true ||
     email.draft === true ||
     email.isScheduled === true ||
-    email.scheduled === true
+    email.scheduled === true ||
+    email.isOutbox === true ||
+    email.isOutgoing === true ||
+    email.outgoing === true ||
+    email.sentByMe === true ||
+    email.fromMe === true
   ) {
     return true;
   }
@@ -194,9 +204,13 @@ export const isExcludedFromImportant = (email, userOrEmail = null) => {
     return true;
   }
 
-  const normFolder = normalizeFolderName(email.folderName, email);
-  if (normFolder === 'trash' || normFolder === 'spam') {
-    return true;
+  // Only received Inbox emails are eligible for Important; exclude Trash, Spam, Archive, Snoozed, and all non-Inbox folders
+  const rawFolder = String(email.folderName || '').trim();
+  if (rawFolder) {
+    const normFolder = normalizeFolderName(rawFolder, email);
+    if (normFolder !== 'inbox' && normFolder !== 'important' && normFolder !== 'all-inbox' && normFolder !== 'allinbox' && normFolder !== 'unread') {
+      return true;
+    }
   }
 
   if (
@@ -204,7 +218,11 @@ export const isExcludedFromImportant = (email, userOrEmail = null) => {
     email.isDeleted === true ||
     email.deleted === true ||
     email.isSpam === true ||
-    email.spam === true
+    email.spam === true ||
+    email.isArchive === true ||
+    email.archived === true ||
+    email.isSnoozed === true ||
+    email.snoozed === true
   ) {
     return true;
   }
@@ -498,6 +516,40 @@ export const saveStoredImportantEmail = (email, userOrEmail) => {
   const map = getStoredImportantEmailsMap(userOrEmail);
   map.set(primaryKey, { ...email, isImportant: true, important: true });
   saveStoredImportantEmailsMap(map, userOrEmail);
+};
+
+export const updateStoredImportantEmailReadState = (uid, isRead, userOrEmail, email = null) => {
+  const { keys } = getImportantLookupKeys(uid, email?.folderName || '', email);
+  const uidStr = String(uid ?? email?.uid ?? email?.id ?? '').trim();
+  const map = getStoredImportantEmailsMap(userOrEmail);
+  if (map.size === 0) return;
+  let changed = false;
+  const boolRead = Boolean(isRead);
+
+  keys.forEach((k) => {
+    if (map.has(k)) {
+      const existing = map.get(k);
+      if (existing && (existing.isRead !== boolRead || existing.read !== boolRead)) {
+        map.set(k, { ...existing, isRead: boolRead, read: boolRead });
+        changed = true;
+      }
+    }
+  });
+
+  if (uidStr) {
+    for (const [k, item] of map.entries()) {
+      if (String(item?.uid ?? item?.id ?? '').trim() === uidStr) {
+        if (item.isRead !== boolRead || item.read !== boolRead) {
+          map.set(k, { ...item, isRead: boolRead, read: boolRead });
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    saveStoredImportantEmailsMap(map, userOrEmail);
+  }
 };
 
 export const removeStoredImportantEmail = (uid, userOrEmail, email = null) => {

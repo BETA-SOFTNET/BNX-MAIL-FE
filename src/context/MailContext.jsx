@@ -41,6 +41,8 @@ import {
     recordGenuineEmailOpen,
     getStoredImportantEmailsMap,
     removeStoredImportantEmail,
+    saveStoredImportantEmail,
+    updateStoredImportantEmailReadState,
     isEmailClassifiedImportant,
     getImportantLookupKeys
 } from '../utils/importantStorage';
@@ -433,8 +435,9 @@ const removeStoredArchiveOrigin = (userEmail, emailObj, uid = null) => {
 const getStoredReadUids = (email) => {
     if (!email || typeof window === 'undefined') return new Set();
     try {
-        const raw = sessionStorage.getItem(`bnx_read_uids_${email}`);
-        return raw ? new Set(JSON.parse(raw)) : new Set();
+        const norm = normalizeEmailKey(email);
+        const raw = sessionStorage.getItem(`bnx_read_uids_${norm}`) ?? sessionStorage.getItem(`bnx_read_uids_${email}`);
+        return raw ? new Set(JSON.parse(raw).map(v => String(v))) : new Set();
     } catch {
         return new Set();
     }
@@ -443,15 +446,17 @@ const getStoredReadUids = (email) => {
 const saveStoredReadUids = (email, set) => {
     if (!email || typeof window === 'undefined') return;
     try {
-        sessionStorage.setItem(`bnx_read_uids_${email}`, JSON.stringify(Array.from(set)));
+        const norm = normalizeEmailKey(email);
+        sessionStorage.setItem(`bnx_read_uids_${norm}`, JSON.stringify(Array.from(set)));
     } catch { }
 };
 
 const getStoredUnreadUids = (email) => {
     if (!email || typeof window === 'undefined') return new Set();
     try {
-        const raw = sessionStorage.getItem(`bnx_unread_uids_${email}`);
-        return raw ? new Set(JSON.parse(raw)) : new Set();
+        const norm = normalizeEmailKey(email);
+        const raw = sessionStorage.getItem(`bnx_unread_uids_${norm}`) ?? sessionStorage.getItem(`bnx_unread_uids_${email}`);
+        return raw ? new Set(JSON.parse(raw).map(v => String(v))) : new Set();
     } catch {
         return new Set();
     }
@@ -460,7 +465,8 @@ const getStoredUnreadUids = (email) => {
 const saveStoredUnreadUids = (email, set) => {
     if (!email || typeof window === 'undefined') return;
     try {
-        sessionStorage.setItem(`bnx_unread_uids_${email}`, JSON.stringify(Array.from(set)));
+        const norm = normalizeEmailKey(email);
+        sessionStorage.setItem(`bnx_unread_uids_${norm}`, JSON.stringify(Array.from(set)));
     } catch { }
 };
 
@@ -1156,6 +1162,95 @@ export const MailProvider = ({ children }) => {
         return isEmailClassifiedImportant(strUid, resolvedFolder, email, activeUser, importantIdsRef.current);
     }, [user?.email]);
 
+    const computeImportantUnreadCount = useCallback((overrideImportantList = null) => {
+        const activeUser = userRef.current || user?.email;
+        const activeEmail = normalizeEmailKey(activeUser?.email || activeUser || getActiveEmail());
+        if (!activeEmail) return 0;
+
+        const excludedUids = new Set();
+        const excludedMids = new Set();
+        const collectExcluded = (list) => {
+            if (!Array.isArray(list)) return;
+            list.forEach((m) => {
+                const u = String(m?.uid ?? m?.id ?? '').trim();
+                if (u) excludedUids.add(u);
+                const mid = normalizeMessageId(m?.messageId);
+                if (mid) excludedMids.add(mid);
+            });
+        };
+        ['trash', 'spam', 'sent', 'draft', 'drafts', 'archive', 'snoozed', 'scheduled'].forEach((fk) => {
+            const fc = pagesCache.current?.[fk];
+            if (fc && typeof fc === 'object') {
+                Object.values(fc).forEach(collectExcluded);
+            }
+        });
+        if (pendingUndoDeleteRef.current?.items) {
+            pendingUndoDeleteRef.current.items.forEach((it) => {
+                if (it?.uid !== undefined && it?.uid !== null) excludedUids.add(String(it.uid).trim());
+                const mid = normalizeMessageId(it?.email?.messageId);
+                if (mid) excludedMids.add(mid);
+            });
+        }
+
+        let sourceItems = [];
+        if (Array.isArray(overrideImportantList)) {
+            sourceItems = overrideImportantList;
+        } else {
+            const impCache = pagesCache.current?.['important'];
+            const cachedImpItems = [];
+            if (impCache && typeof impCache === 'object') {
+                Object.values(impCache).forEach((pageArr) => {
+                    if (Array.isArray(pageArr)) cachedImpItems.push(...pageArr);
+                });
+            }
+            const inboxCache = pagesCache.current?.['inbox'];
+            const cachedInboxItems = [];
+            if (inboxCache && typeof inboxCache === 'object') {
+                Object.values(inboxCache).forEach((pageArr) => {
+                    if (Array.isArray(pageArr)) cachedInboxItems.push(...pageArr);
+                });
+            }
+            const storedMap = getStoredImportantEmailsMap(activeUser);
+            sourceItems = [
+                ...cachedImpItems,
+                ...cachedInboxItems,
+                ...Array.from(storedMap.values()),
+            ];
+        }
+
+        const seenKeys = new Set();
+        let unreadTotal = 0;
+        sourceItems.forEach((item) => {
+            if (!item) return;
+            const uidStr = String(item.uid ?? item.id ?? '').trim();
+            const mid = normalizeMessageId(item.messageId);
+            if ((uidStr && excludedUids.has(uidStr)) || (mid && excludedMids.has(mid))) {
+                return;
+            }
+            if (isExcludedFromImportant(item, activeUser)) {
+                return;
+            }
+            const normFolder = normalizeFolderName(item.folderName || 'inbox', item);
+            if (!isEmailClassifiedImportant(uidStr, normFolder, item, activeUser, importantIdsRef.current)) {
+                return;
+            }
+            const dedupeKey = mid ? `mid:${mid}` : (uidStr ? `uid:${uidStr}` : '');
+            if (dedupeKey && seenKeys.has(dedupeKey)) {
+                return;
+            }
+            if (dedupeKey) seenKeys.add(dedupeKey);
+
+            const effectiveRead = unreadUidsRef.current?.has(uidStr)
+                ? false
+                : (readUidsRef.current?.has(uidStr) ? true : Boolean(item.isRead ?? item.read));
+            if (!effectiveRead) {
+                unreadTotal += 1;
+            }
+        });
+
+        return Math.max(0, unreadTotal);
+    }, [user?.email]);
+
     const handleToggleImportant = useCallback(async (uid, folder = 'INBOX', emailObj = null, requestedStatus = null) => {
         if (!uid && uid !== 0 && !emailObj) return false;
         const activeUser = userRef.current || user?.email;
@@ -1170,12 +1265,19 @@ export const MailProvider = ({ children }) => {
         const currentStatus = isEmailImportant(strUid, emailObj, targetFolder);
         const nextStatus = requestedStatus !== null ? Boolean(requestedStatus) : !currentStatus;
 
-        setManualImportantPreference(strUid, targetFolder, emailObj, nextStatus, activeUser);
+        const currentReadStatus = unreadUidsRef.current?.has(strUid)
+            ? false
+            : (readUidsRef.current?.has(strUid) ? true : Boolean(emailObj?.isRead ?? emailObj?.read));
+        const normalizedEmailObj = emailObj
+            ? { ...emailObj, isRead: currentReadStatus, read: currentReadStatus }
+            : emailObj;
+
+        setManualImportantPreference(strUid, targetFolder, normalizedEmailObj, nextStatus, activeUser);
         const nextSet = getStoredImportantIds(activeUser);
         setImportantIds(nextSet);
         importantIdsRef.current = nextSet;
 
-        const targetKeys = new Set(getImportantLookupKeys(strUid, targetFolder, emailObj).keys);
+        const targetKeys = new Set(getImportantLookupKeys(strUid, targetFolder, normalizedEmailObj).keys);
         const matchesTarget = (m) => {
             if (!m) return false;
             const mKeys = getImportantLookupKeys(m.uid ?? m.id, m.folderName || targetFolder, m).keys;
@@ -1215,6 +1317,12 @@ export const MailProvider = ({ children }) => {
             }
         }
 
+        const updatedImportantUnread = computeImportantUnreadCount();
+        setUnreadCounts(c => ({
+            ...c,
+            important: updatedImportantUnread
+        }));
+
         invalidateCache('important');
         invalidateCache('all-mail');
         invalidateCache('allmail');
@@ -1226,18 +1334,22 @@ export const MailProvider = ({ children }) => {
         }
 
         return nextStatus;
-    }, [user?.email, isEmailImportant]);
+    }, [user?.email, isEmailImportant, computeImportantUnreadCount, invalidateCache]);
 
     const recordEmailOpen = useCallback((emailObj) => {
         if (!emailObj) return null;
         const activeUser = userRef.current || user?.email;
         const folder = emailObj.folderName || currentFolderRef.current || 'INBOX';
-        const outcome = recordGenuineEmailOpen(emailObj, activeUser, folder);
+        const uidStr = String(emailObj.uid ?? emailObj.id ?? '');
+        const currentReadStatus = unreadUidsRef.current?.has(uidStr)
+            ? false
+            : (readUidsRef.current?.has(uidStr) ? true : Boolean(emailObj.isRead ?? emailObj.read));
+        const normalizedEmailObj = { ...emailObj, isRead: currentReadStatus, read: currentReadStatus };
+        const outcome = recordGenuineEmailOpen(normalizedEmailObj, activeUser, folder);
         if (!outcome?.recorded) return outcome;
 
         if (outcome.becameImportant) {
-            const uidStr = String(emailObj.uid ?? emailObj.id ?? '');
-            const targetKeys = new Set(getImportantLookupKeys(uidStr, folder, emailObj).keys);
+            const targetKeys = new Set(getImportantLookupKeys(uidStr, folder, normalizedEmailObj).keys);
             const matchesTarget = (m) => {
                 if (!m) return false;
                 const mKeys = getImportantLookupKeys(m.uid ?? m.id, m.folderName || folder, m).keys;
@@ -1272,13 +1384,18 @@ export const MailProvider = ({ children }) => {
                 delete pagesCache.current['all-mail_total'];
             }
 
+            setUnreadCounts(c => ({
+                ...c,
+                important: computeImportantUnreadCount()
+            }));
+
             if (uidStr) {
                 mailAPI.toggleImportant(uidStr, folder, true).catch(() => {});
             }
         }
 
         return outcome;
-    }, [user?.email]);
+    }, [user?.email, computeImportantUnreadCount]);
 
     useEffect(() => {
         currentFolderRef.current = currentFolder;
@@ -2128,15 +2245,7 @@ export const MailProvider = ({ children }) => {
             }
         }
 
-        const cachedArchive = pagesCache.current?.['archive'];
-        const archiveEmails = [];
-        if (cachedArchive && typeof cachedArchive === 'object') {
-            Object.values(cachedArchive).forEach((pageArr) => {
-                if (Array.isArray(pageArr)) archiveEmails.push(...pageArr);
-            });
-        }
-
-        // Build known Trash/Spam exclusions from caches & pending undo delete
+        // Build known Trash/Spam/Sent/Draft/Archive/Snoozed/Scheduled exclusions from caches & local self-sent/pending records
         const excludedUids = new Set();
         const excludedMids = new Set();
         const collectExcluded = (list) => {
@@ -2148,12 +2257,13 @@ export const MailProvider = ({ children }) => {
                 if (mid) excludedMids.add(mid);
             });
         };
-        ['trash', 'spam'].forEach((fk) => {
+        ['trash', 'spam', 'sent', 'draft', 'drafts', 'archive', 'snoozed', 'scheduled'].forEach((fk) => {
             const fc = pagesCache.current?.[fk];
             if (fc && typeof fc === 'object') {
                 Object.values(fc).forEach(collectExcluded);
             }
         });
+        collectExcluded(getStoredSelfSentEmails(startedEmail));
         if (pendingUndoDeleteRef.current?.items) {
             pendingUndoDeleteRef.current.items.forEach((it) => {
                 if (it?.uid !== undefined && it?.uid !== null) excludedUids.add(String(it.uid).trim());
@@ -2165,7 +2275,6 @@ export const MailProvider = ({ children }) => {
         const storedMap = getStoredImportantEmailsMap(activeUser);
         const candidates = [
             ...inboxEmails,
-            ...archiveEmails,
             ...apiImportantEmails,
             ...Array.from(storedMap.values()),
         ];
@@ -2181,6 +2290,7 @@ export const MailProvider = ({ children }) => {
                 return;
             }
             if (isExcludedFromImportant(item, activeUser)) {
+                removeStoredImportantEmail(uidStr, activeUser, item);
                 return;
             }
             const normFolder = normalizeFolderName(item.folderName || 'inbox', item);
@@ -2192,9 +2302,16 @@ export const MailProvider = ({ children }) => {
                 return;
             }
             if (dedupeKey) seenKeys.add(dedupeKey);
+
+            const effectiveRead = unreadUidsRef.current?.has(uidStr)
+                ? false
+                : (readUidsRef.current?.has(uidStr) ? true : Boolean(item.isRead ?? item.read));
+
             filtered.push({
                 ...item,
                 folderName: item.folderName || 'INBOX',
+                isRead: effectiveRead,
+                read: effectiveRead,
                 important: true,
                 isImportant: true,
             });
@@ -2391,8 +2508,19 @@ export const MailProvider = ({ children }) => {
 
             if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(folderKey)) {
                 normalizedEmails = normalizedEmails.filter(m => {
-                    const isDraft = m.folderName?.toLowerCase() === 'draft' || m.folderName?.toLowerCase() === 'drafts' || m.isDraft === true || m.draft === true;
-                    if (isDraft) return false;
+                    const normF = normalizeFolderName(m.folderName || 'inbox', m);
+                    const isNonInbox = (m.folderName && !['inbox', 'all-inbox', 'allinbox', 'unread'].includes(normF))
+                        || normF === 'sent'
+                        || normF === 'draft'
+                        || normF === 'scheduled'
+                        || normF === 'outbox'
+                        || normF === 'trash'
+                        || normF === 'spam'
+                        || m.isDraft === true
+                        || m.draft === true
+                        || m.isSent === true
+                        || m.sent === true;
+                    if (isNonInbox) return false;
 
                     const targetSet = new Set(knownAddresses);
                     if (['all-inbox', 'allinbox'].includes(folderKey) && m.accountEmail) {
@@ -2403,7 +2531,7 @@ export const MailProvider = ({ children }) => {
                     if (!isSenderMe) return true;
 
                     const hasRecipientHeaders = Boolean(m.recipientEmail || m.to || m.cc || m.bcc);
-                    if (!hasRecipientHeaders) return true;
+                    if (!hasRecipientHeaders) return false;
 
                     const isRecipientMe = matchesAnyAddress(m.recipientEmail, targetSet) ||
                         matchesAnyAddress(m.to, targetSet) ||
@@ -2682,7 +2810,8 @@ export const MailProvider = ({ children }) => {
                     setUnreadCounts(prev => ({
                         ...prev,
                         inbox: unread,
-                        unread: unread
+                        unread: unread,
+                        important: computeImportantUnreadCount()
                     }));
                 } else if (countKey === 'spam') {
                     const unread = normalizedEmails.filter(e => !e.isRead).length;
@@ -2694,16 +2823,18 @@ export const MailProvider = ({ children }) => {
                     const unread = canAccessAllInbox(userRef.current) ? normalizedEmails.filter(e => !e.isRead).length : 0;
                     setUnreadCounts(prev => ({
                         ...prev,
-                        allinbox: unread
+                        allinbox: unread,
+                        important: computeImportantUnreadCount()
                     }));
                 } else if (countKey === 'allmail') {
                     const unread = normalizedEmails.filter(e => !e.isRead && !e.isDraft).length;
                     setUnreadCounts(prev => ({
                         ...prev,
-                        allmail: unread
+                        allmail: unread,
+                        important: computeImportantUnreadCount()
                     }));
                 } else if (countKey === 'important') {
-                    const unread = normalizedEmails.filter(e => !e.isRead).length;
+                    const unread = computeImportantUnreadCount(normalizedEmails);
                     setUnreadCounts(prev => ({
                         ...prev,
                         important: unread
@@ -2970,18 +3101,28 @@ export const MailProvider = ({ children }) => {
                     } else {
                         const unread = folderKey === 'spam'
                             ? normalizedEmails.filter(e => !e.isRead).length
-                            : (folderKey === 'scheduled' ? normalizedEmails.length : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length));
+                            : (folderKey === 'scheduled'
+                                ? normalizedEmails.length
+                                : (folderKey === 'important'
+                                    ? computeImportantUnreadCount(normalizedEmails)
+                                    : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length)));
 
                         setUnreadCounts(prev => {
                             const next = { ...prev, [countKey]: unread };
                             if (countKey === 'inbox') {
                                 next.unread = unread;
+                                next.important = computeImportantUnreadCount();
                             } else if (countKey === 'unread') {
                                 next.inbox = unread;
+                                next.important = computeImportantUnreadCount();
                             } else if (countKey === 'allinbox') {
                                 next.allinbox = canAccessAllInbox(userRef.current) ? unread : 0;
+                                next.important = computeImportantUnreadCount();
                             } else if (countKey === 'allmail') {
                                 next.allmail = unread;
+                                next.important = computeImportantUnreadCount();
+                            } else if (countKey === 'important') {
+                                next.important = unread;
                             }
                             return next;
                         });
@@ -3812,6 +3953,7 @@ export const MailProvider = ({ children }) => {
         saveStoredReadUids(user?.email, readUidsRef.current);
         saveStoredUnreadUids(user?.email, unreadUidsRef.current);
         updateSnoozedEmailReadState(user?.email, strUid, true, foundEmail?.messageId);
+        updateStoredImportantEmailReadState(strUid, true, user?.email, foundEmail);
 
         // 1. Immediately update active emails state
         const currentFolderLower = currentFolderRef.current?.toLowerCase() || '';
@@ -3853,14 +3995,22 @@ export const MailProvider = ({ children }) => {
         }
 
         // 3. Immediately decrement unread counts if this email was previously unread
+        const activeUserObj = userRef.current || user?.email;
+        const isTargetImportant = foundEmail
+            ? (!isExcludedFromImportant(foundEmail, activeUserObj) && isEmailClassifiedImportant(strUid, foundEmail.folderName || currentFolderLower || 'inbox', foundEmail, activeUserObj, importantIdsRef.current))
+            : (currentFolderLower === 'important');
         if (wasUnread) {
             const isSpamFolder = currentFolderLower === 'spam';
+            const recomputedImp = computeImportantUnreadCount();
             setUnreadCounts(counts => ({
                 ...counts,
                 inbox: !isSpamFolder ? Math.max(0, (counts.inbox || 0) - 1) : counts.inbox,
                 unread: !isSpamFolder ? Math.max(0, (counts.unread || 0) - 1) : counts.unread,
                 allinbox: !isSpamFolder ? Math.max(0, (counts.allinbox || 0) - 1) : counts.allinbox,
                 allmail: !isSpamFolder ? Math.max(0, (counts.allmail || 0) - 1) : counts.allmail,
+                important: !isSpamFolder
+                    ? (isTargetImportant ? Math.min(recomputedImp, Math.max(0, (counts.important || 0) - 1) === 0 ? 0 : recomputedImp) : recomputedImp)
+                    : counts.important,
                 spam: isSpamFolder ? Math.max(0, (counts.spam || 0) - 1) : counts.spam,
                 notification: Math.max(0, (counts.notification || 0) - 1)
             }));
@@ -3904,6 +4054,7 @@ export const MailProvider = ({ children }) => {
         saveStoredReadUids(user?.email, readUidsRef.current);
         saveStoredUnreadUids(user?.email, unreadUidsRef.current);
         updateSnoozedEmailReadState(user?.email, strUid, false, foundEmail?.messageId);
+        updateStoredImportantEmailReadState(strUid, false, user?.email, foundEmail);
 
         const currentFolderLower = currentFolderRef.current?.toLowerCase() || '';
         if (currentFolderLower === 'unread') {
@@ -3952,12 +4103,14 @@ export const MailProvider = ({ children }) => {
 
         if (wasRead) {
             const isSpamFolder = currentFolderLower === 'spam';
+            const recomputedImp = computeImportantUnreadCount();
             setUnreadCounts(counts => ({
                 ...counts,
                 inbox: !isSpamFolder ? (counts.inbox || 0) + 1 : counts.inbox,
                 unread: !isSpamFolder ? (counts.unread || 0) + 1 : counts.unread,
                 allinbox: !isSpamFolder ? (counts.allinbox || 0) + 1 : counts.allinbox,
                 allmail: !isSpamFolder ? (counts.allmail || 0) + 1 : counts.allmail,
+                important: !isSpamFolder ? recomputedImp : counts.important,
                 spam: isSpamFolder ? (counts.spam || 0) + 1 : counts.spam,
                 notification: (counts.notification || 0) + 1
             }));
@@ -4214,13 +4367,15 @@ export const MailProvider = ({ children }) => {
             setUnreadCounts(c => ({
                 ...c,
                 inbox: Math.max(0, (c.inbox || 0) - unreadRemoved),
-                unread: Math.max(0, (c.unread || 0) - unreadRemoved)
+                unread: Math.max(0, (c.unread || 0) - unreadRemoved),
+                important: computeImportantUnreadCount()
             }));
         }
         if (spamUnreadRemoved > 0) {
             setUnreadCounts(c => ({
                 ...c,
-                spam: Math.max(0, (c.spam || 0) - spamUnreadRemoved)
+                spam: Math.max(0, (c.spam || 0) - spamUnreadRemoved),
+                important: computeImportantUnreadCount()
             }));
         }
 
@@ -4250,7 +4405,8 @@ export const MailProvider = ({ children }) => {
         });
         setUnreadCounts(c => ({
             ...c,
-            snoozed: getActiveSnoozedCount(user?.email)
+            snoozed: getActiveSnoozedCount(user?.email),
+            important: computeImportantUnreadCount()
         }));
 
         // If part of rapid batch (< 150ms), append items to existing pending undo
@@ -4432,23 +4588,7 @@ export const MailProvider = ({ children }) => {
             setTotalEmails(prev => Math.max(0, prev - 1));
         }
 
-        // 3. Update unread & snoozed counts
-        const updatedSnoozedCount = getActiveSnoozedCount(user?.email);
-        if (!isInSnoozedFolder && !prevIsRead) {
-            setUnreadCounts(c => ({
-                ...c,
-                inbox: Math.max(0, (c.inbox || 0) - 1),
-                unread: Math.max(0, (c.unread || 0) - 1),
-                snoozed: updatedSnoozedCount
-            }));
-        } else {
-            setUnreadCounts(c => ({
-                ...c,
-                snoozed: updatedSnoozedCount
-            }));
-        }
-
-        // 4. Purge from in-memory pages cache (except snoozed and All Mail)
+        // 3. Purge from in-memory pages cache (except snoozed and All Mail) BEFORE recomputing Important unread counts
         if (!isInSnoozedFolder) {
             Object.keys(pagesCache.current).forEach(fKey => {
                 if (fKey !== 'snoozed' && fKey !== 'all-mail' && fKey !== 'allmail' && pagesCache.current[fKey]) {
@@ -4461,6 +4601,23 @@ export const MailProvider = ({ children }) => {
                     });
                 }
             });
+        }
+
+        // 4. Update unread & snoozed counts
+        const updatedSnoozedCount = getActiveSnoozedCount(user?.email);
+        if (!isInSnoozedFolder && !prevIsRead) {
+            setUnreadCounts(c => ({
+                ...c,
+                inbox: Math.max(0, (c.inbox || 0) - 1),
+                unread: Math.max(0, (c.unread || 0) - 1),
+                important: computeImportantUnreadCount(),
+                snoozed: updatedSnoozedCount
+            }));
+        } else {
+            setUnreadCounts(c => ({
+                ...c,
+                snoozed: updatedSnoozedCount
+            }));
         }
 
         const snoozeMsgId = normalizeMessageId(snoozedItem?.messageId);
@@ -4680,7 +4837,8 @@ export const MailProvider = ({ children }) => {
                 setUnreadCounts(c => ({
                     ...c,
                     inbox: (c.inbox || 0) + 1,
-                    unread: (c.unread || 0) + 1
+                    unread: (c.unread || 0) + 1,
+                    important: computeImportantUnreadCount()
                 }));
             }
 
@@ -5362,12 +5520,13 @@ export const MailProvider = ({ children }) => {
             }
         });
         const nextSnoozedCount = getActiveSnoozedCount(user?.email);
+        const recomputedImpAfterArchive = computeImportantUnreadCount();
         setUnreadCounts(c => ({
             ...c,
             inbox: Math.max(0, (c.inbox || 0) - unreadInboxDelta),
             unread: Math.max(0, (c.unread || 0) - unreadInboxDelta),
             spam: Math.max(0, (c.spam || 0) - unreadSpamDelta),
-            important: Math.max(0, (c.important || 0) - unreadImportantDelta),
+            important: recomputedImpAfterArchive,
             snoozed: nextSnoozedCount
         }));
 
@@ -6115,6 +6274,7 @@ export const MailProvider = ({ children }) => {
                     ...c,
                     inbox: Math.max(0, (c.inbox || 0) - 1),
                     unread: Math.max(0, (c.unread || 0) - 1),
+                    important: computeImportantUnreadCount(),
                     spam: (c.spam || 0) + 1
                 }));
             }

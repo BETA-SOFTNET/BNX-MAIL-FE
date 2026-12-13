@@ -77,14 +77,17 @@ const Important = ({ searchQuery }) => {
         }
         setSelectedEmailUid(uid);
         if (email) setSelectedEmailOverride(email);
-        if (email && !email.isRead && handleMarkRead) {
-          handleMarkRead(uid);
+        const unread = email && (typeof isEmailRead === 'function'
+          ? !isEmailRead(uid, email)
+          : (!email.isRead && !email.read));
+        if (unread && handleMarkRead) {
+          handleMarkRead(uid, true, email);
         }
       }
     };
     window.addEventListener('bnx-open-email', handleOpenEmail);
     return () => window.removeEventListener('bnx-open-email', handleOpenEmail);
-  }, [handleMarkRead, recordEmailOpen, selectedEmailUid]);
+  }, [handleMarkRead, isEmailRead, recordEmailOpen, selectedEmailUid]);
 
   useEffect(() => {
     const handleShortcutAction = (e) => {
