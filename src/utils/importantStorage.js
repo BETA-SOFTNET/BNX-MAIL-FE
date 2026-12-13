@@ -46,7 +46,20 @@ export const getImportantOpenThreshold = (userOrEmail = null) => {
   return IMPORTANT_OPEN_THRESHOLD;
 };
 
-export const buildAccountAddressSet = (userOrEmail) => {
+const registeredMailboxAddressesMap = new Map();
+
+export const registerResolvedMailboxAddress = (userOrEmail, mailboxEmail) => {
+  const userKey = resolveUserEmailString(userOrEmail) || '__default__';
+  if (!mailboxEmail || typeof mailboxEmail !== 'string') return;
+  const clean = mailboxEmail.trim().toLowerCase();
+  if (!clean) return;
+  if (!registeredMailboxAddressesMap.has(userKey)) {
+    registeredMailboxAddressesMap.set(userKey, new Set());
+  }
+  registeredMailboxAddressesMap.get(userKey).add(clean);
+};
+
+export const buildAccountAddressSet = (userOrEmail, extraAddresses = null) => {
   const set = new Set();
   const addAddr = (val) => {
     if (!val || typeof val !== 'string') return;
@@ -66,22 +79,37 @@ export const buildAccountAddressSet = (userOrEmail) => {
     }
   };
 
-  if (!userOrEmail) return set;
-  if (typeof userOrEmail === 'string') {
-    addAddr(userOrEmail);
-    return set;
-  }
-  if (typeof userOrEmail === 'object') {
-    addAddr(userOrEmail.email);
-    addAddr(userOrEmail.username);
-    addAddr(userOrEmail.mailboxEmail);
-    addAddr(userOrEmail.primaryEmail);
-    if (Array.isArray(userOrEmail.aliases)) {
-      userOrEmail.aliases.forEach((alias) => addAddr(typeof alias === 'string' ? alias : alias?.email));
+  const inspect = (target) => {
+    if (!target) return;
+    if (Array.isArray(target)) {
+      target.forEach(inspect);
+      return;
     }
-    if (Array.isArray(userOrEmail.mailboxes)) {
-      userOrEmail.mailboxes.forEach((mb) => addAddr(mb?.email));
+    if (typeof target === 'string') {
+      addAddr(target);
+      return;
     }
+    if (typeof target === 'object') {
+      addAddr(target.email);
+      addAddr(target.username);
+      addAddr(target.mailboxEmail);
+      addAddr(target.resolvedMailboxEmail);
+      addAddr(target.mailbox);
+      addAddr(target.primaryEmail);
+      if (Array.isArray(target.aliases)) {
+        target.aliases.forEach((alias) => addAddr(typeof alias === 'string' ? alias : alias?.email));
+      }
+      if (Array.isArray(target.mailboxes)) {
+        target.mailboxes.forEach((mb) => addAddr(mb?.email));
+      }
+    }
+  };
+
+  inspect(userOrEmail);
+  inspect(extraAddresses);
+  const resolvedKey = resolveUserEmailString(userOrEmail);
+  if (resolvedKey && registeredMailboxAddressesMap.has(resolvedKey)) {
+    registeredMailboxAddressesMap.get(resolvedKey).forEach((addr) => addAddr(addr));
   }
   return set;
 };
@@ -146,6 +174,71 @@ export const getImportantLookupKeys = (uid, folder = '', email = null) => {
   };
 };
 
+// Folder-aware + Message-ID read/unread state keys (prevents Sent/Trash UID 1 colliding with INBOX UID 1)
+export const getCanonicalReadFolder = (folder = '', email = null) => {
+  const emailFolder = email?.folderName ? normalizeFolderName(email.folderName, email) : '';
+  const argFolder = folder ? normalizeFolderName(folder, email) : '';
+  let resolved = emailFolder || argFolder || 'inbox';
+
+  if (email && typeof email === 'object') {
+    if (email.isTrash || email.isDeleted || email.deleted) return 'trash';
+    if (email.isSpam || email.spam) return 'spam';
+    if (email.isArchive || email.archived) return 'archive';
+    if (email.isSnoozed || email.snoozed) return 'snoozed';
+    if (email.isDraft || email.draft) return 'draft';
+    if (email.isScheduled || email.scheduled) return 'scheduled';
+    if (email.isSent || email.sent || String(email.direction || '').trim().toUpperCase() === 'OUTGOING') return 'sent';
+    const cat = String(email.category || '').trim().toUpperCase();
+    if (cat === 'SENT' || cat === 'OUTGOING') return 'sent';
+    if (cat === 'TRASH') return 'trash';
+    if (cat === 'SPAM' || cat === 'JUNK') return 'spam';
+    if (cat === 'DRAFTS' || cat === 'DRAFT') return 'draft';
+  }
+
+  if (
+    resolved === 'important' ||
+    resolved === 'unread' ||
+    resolved === 'all-inbox' ||
+    resolved === 'allinbox' ||
+    resolved === 'all' ||
+    resolved === 'starred'
+  ) {
+    resolved = 'inbox';
+  }
+  return resolved || 'inbox';
+};
+
+export const getReadOverrideLookupKeys = (uid, folder = '', email = null) => {
+  const rawUid = uid ?? email?.uid ?? email?.id ?? '';
+  const uidStr = String(rawUid).trim();
+  const mid = getNormalizedMessageId(email);
+  const canonicalFolder = getCanonicalReadFolder(folder, email);
+  const keys = [];
+  if (mid) keys.push(`mid:${mid}`);
+  if (uidStr && canonicalFolder) keys.push(`${canonicalFolder}:${uidStr}`);
+  return keys;
+};
+
+export const matchesReadOverrideSet = (set, uid, folder = '', email = null) => {
+  if (!set || set.size === 0) return false;
+  const keys = getReadOverrideLookupKeys(uid, folder, email);
+  return keys.some((k) => set.has(k));
+};
+
+export const addToReadOverrideSet = (set, uid, folder = '', email = null) => {
+  if (!set) return;
+  const keys = getReadOverrideLookupKeys(uid, folder, email);
+  keys.forEach((k) => set.add(k));
+};
+
+export const removeFromReadOverrideSet = (set, uid, folder = '', email = null) => {
+  if (!set) return;
+  const keys = getReadOverrideLookupKeys(uid, folder, email);
+  keys.forEach((k) => set.delete(k));
+  const rawUid = String(uid ?? email?.uid ?? email?.id ?? '').trim();
+  if (rawUid) set.delete(rawUid);
+};
+
 export const isOutgoingEmailForImportant = (email, userOrEmail = null) => {
   if (!email || typeof email !== 'object') return false;
 
@@ -191,6 +284,11 @@ export const isOutgoingEmailForImportant = (email, userOrEmail = null) => {
   // Fallback metadata check: outgoing record with sentDate/status but no receivedDate
   const statusUpper = String(email.status || '').trim().toUpperCase();
   if (['SENT', 'PENDING_UNDO', 'SENDING', 'SCHEDULED', 'DRAFT'].includes(statusUpper)) {
+    return true;
+  }
+
+  const catUpper = String(email.category || '').trim().toUpperCase();
+  if (['SENT', 'OUTBOX', 'DRAFT', 'DRAFTS', 'SCHEDULED', 'OUTGOING'].includes(catUpper)) {
     return true;
   }
 
@@ -519,6 +617,8 @@ export const saveStoredImportantEmail = (email, userOrEmail) => {
 };
 
 export const updateStoredImportantEmailReadState = (uid, isRead, userOrEmail, email = null) => {
+  if (email && isExcludedFromImportant(email, userOrEmail)) return;
+  const targetFolder = normalizeFolderName(email?.folderName || 'inbox', email);
   const { keys } = getImportantLookupKeys(uid, email?.folderName || '', email);
   const uidStr = String(uid ?? email?.uid ?? email?.id ?? '').trim();
   const map = getStoredImportantEmailsMap(userOrEmail);
@@ -527,6 +627,7 @@ export const updateStoredImportantEmailReadState = (uid, isRead, userOrEmail, em
   const boolRead = Boolean(isRead);
 
   keys.forEach((k) => {
+    if (k === uidStr) return; // Require midKey or folderUidKey here to avoid cross-folder UID collision
     if (map.has(k)) {
       const existing = map.get(k);
       if (existing && (existing.isRead !== boolRead || existing.read !== boolRead)) {
@@ -537,8 +638,14 @@ export const updateStoredImportantEmailReadState = (uid, isRead, userOrEmail, em
   });
 
   if (uidStr) {
+    const targetMid = getNormalizedMessageId(email);
     for (const [k, item] of map.entries()) {
-      if (String(item?.uid ?? item?.id ?? '').trim() === uidStr) {
+      const itemUid = String(item?.uid ?? item?.id ?? '').trim();
+      const itemMid = getNormalizedMessageId(item);
+      const itemFolder = normalizeFolderName(item?.folderName || 'inbox', item);
+      const midMatches = targetMid && itemMid && targetMid === itemMid;
+      const sameFolderUidMatch = itemUid === uidStr && itemFolder === targetFolder;
+      if (midMatches || sameFolderUidMatch) {
         if (item.isRead !== boolRead || item.read !== boolRead) {
           map.set(k, { ...item, isRead: boolRead, read: boolRead });
           changed = true;
@@ -557,14 +664,21 @@ export const removeStoredImportantEmail = (uid, userOrEmail, email = null) => {
   if (keys.length === 0) return;
   const map = getStoredImportantEmailsMap(userOrEmail);
   let changed = false;
+  const targetFolder = normalizeFolderName(email?.folderName || 'inbox', email);
+  const uidStr = String(uid ?? email?.uid ?? email?.id ?? '').trim();
   keys.forEach((k) => {
+    if (k === uidStr && email && targetFolder !== 'inbox') return;
     if (map.delete(k)) changed = true;
   });
-  const uidStr = String(uid ?? email?.uid ?? email?.id ?? '').trim();
   if (uidStr) {
+    const targetMid = getNormalizedMessageId(email);
     for (const [k, item] of map.entries()) {
       const itemUid = String(item?.uid ?? item?.id ?? '').trim();
-      if (itemUid === uidStr) {
+      const itemMid = getNormalizedMessageId(item);
+      const itemFolder = normalizeFolderName(item?.folderName || 'inbox', item);
+      const midMatches = targetMid && itemMid && targetMid === itemMid;
+      const sameFolderUidMatch = itemUid === uidStr && (!email || itemFolder === targetFolder);
+      if (midMatches || sameFolderUidMatch) {
         map.delete(k);
         changed = true;
       }
@@ -596,9 +710,12 @@ export const isEmailClassifiedImportant = (uid, folder = '', email = null, userO
   }
 
   if (importantIdsSet && importantIdsSet instanceof Set) {
-    const { keys } = getImportantLookupKeys(uid, folder, email);
-    for (const key of keys) {
-      if (importantIdsSet.has(key)) return true;
+    const normFolder = normalizeFolderName(folder || email?.folderName || 'inbox', email);
+    const { midKey, folderUidKey, uidStr } = getImportantLookupKeys(uid, folder, email);
+    if (midKey && importantIdsSet.has(midKey)) return true;
+    if (folderUidKey && importantIdsSet.has(folderUidKey)) return true;
+    if (uidStr && (normFolder === 'inbox' || normFolder === 'important') && importantIdsSet.has(uidStr)) {
+      return true;
     }
   }
 
