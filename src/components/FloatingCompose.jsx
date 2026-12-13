@@ -38,6 +38,7 @@ import {
   isVideoFileName,
   prepareUploadFile,
   isDuplicateAttachment,
+  uploadDraftAttachmentFile,
   formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
@@ -1907,42 +1908,24 @@ const ComposeWindow = ({
       uploadControllersRef.current.set(tempId, controller);
     }
 
+    let activeDraftId = null;
     try {
-      const activeDraftId = await ensureComposeDraftId(extraMeta?.subjectOverride || null);
+      activeDraftId = await ensureComposeDraftId(extraMeta?.subjectOverride || null);
       if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         return null;
       }
 
-      const fileForm = new FormData();
-      fileForm.append("file", preparedFile, preparedFile.name);
-
       toast.loading(`Uploading ${preparedFile.name}...`, { id: `upload-${tempId}` });
-      const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm, {
+      const { info, storedName, size } = await uploadDraftAttachmentFile(activeDraftId, preparedFile, {
         signal: controller?.signal,
-        onUploadProgress: (progressEvt) => {
-          const totalBytes = progressEvt?.total || preparedFile.size || 0;
-          if (totalBytes > 0) {
-            const pct = Math.min(99, Math.max(1, Math.round((progressEvt.loaded * 100) / totalBytes)));
-            setAttachments((prev) =>
-              prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
-            );
-          }
+        onProgress: (pct) => {
+          setAttachments((prev) =>
+            prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
+          );
         },
       });
-      if (!uploadRes.data?.success || !uploadRes.data?.data) {
-        throw new Error(uploadRes.data?.message || `Failed to upload ${preparedFile.name}`);
-      }
-
-      const info = uploadRes.data.data;
-      const storedName = info.fileName || preparedFile.name;
-      if (!info.filePath) {
-        throw new Error(`Upload succeeded without server path for ${storedName}`);
-      }
-      if (preparedFile instanceof Blob) {
-        storeInMemoryFile(storedName, preparedFile);
-      }
 
       if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
         cancelledAttachmentIdsRef.current.delete(tempId);
@@ -1957,7 +1940,7 @@ const ComposeWindow = ({
         tempId,
         ...info,
         fileName: storedName,
-        size: typeof info.size === 'number' && info.size > 0 ? info.size : (preparedFile.size || 0),
+        size,
         filePath: info.filePath || '',
         thumbnailPath: info.thumbnailPath || '',
         rawFile: preparedFile,
@@ -1988,7 +1971,15 @@ const ComposeWindow = ({
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
-      console.error("Attachment upload error:", err);
+      console.error("Attachment upload error:", {
+        endpoint: activeDraftId ? `/api/mail/drafts/${activeDraftId}/attachments` : "/api/mail/drafts",
+        fileName: preparedFile.name,
+        fileType: preparedFile.type,
+        fileSize: preparedFile.size,
+        status: err?.response?.status,
+        responseData: err?.response?.data,
+        message: err?.message,
+      });
       const errMsg = formatUploadErrorMessage(err, preparedFile.name);
       setAttachments((prev) =>
         prev.map((item) =>
@@ -4340,7 +4331,7 @@ const ComposeWindow = ({
                 <div className="inline-flex items-center rounded-full overflow-hidden shadow-sm hover:shadow transition-all bg-blue-600 hover:bg-blue-700 text-white shrink-0">
                   <button
                     type="submit"
-                    disabled={sending || uploading}
+                    disabled={sending || uploading || attachments.some((a) => Boolean(a?.uploadError))}
                     className="flex items-center gap-1.5 pl-4 pr-2.5 py-2 text-white text-xs sm:text-sm font-semibold whitespace-nowrap disabled:opacity-60 cursor-pointer"
                   >
                     <MdSend size={14} className="shrink-0" />
@@ -4349,7 +4340,7 @@ const ComposeWindow = ({
                   {(composeMode === "mail" || composeMode === "email") && (
                     <button
                       type="button"
-                      disabled={sending || uploading}
+                      disabled={sending || uploading || attachments.some((a) => Boolean(a?.uploadError))}
                       onClick={() => {
                         setShowScheduleMenu(!showScheduleMenu);
                         setShowCustomSchedule(false);
@@ -4588,7 +4579,7 @@ const ComposeWindow = ({
                 <div className="inline-flex rounded-full shadow-md hover:shadow-lg transition-all shrink-0">
                   <button
                     type="submit"
-                    disabled={sending || uploading}
+                    disabled={sending || uploading || attachments.some((a) => Boolean(a?.uploadError))}
                     className={`flex items-center gap-1.5 px-3.5 sm:px-4 py-1.5 sm:py-2 text-white text-xs font-semibold whitespace-nowrap disabled:opacity-60 cursor-pointer ${(composeMode === "mail" || composeMode === "email") ? "rounded-l-full border-r border-white/20" : "rounded-full"}`}
                     style={{ background: `linear-gradient(135deg, ${theme.accent || '#135bec'} 0%, #3b82f6 100%)` }}
                   >
@@ -4602,7 +4593,7 @@ const ComposeWindow = ({
                   {(composeMode === "mail" || composeMode === "email") && (
                     <button
                       type="button"
-                      disabled={sending || uploading}
+                      disabled={sending || uploading || attachments.some((a) => Boolean(a?.uploadError))}
                       onClick={() => {
                         setShowScheduleMenu(!showScheduleMenu);
                         setShowCustomSchedule(false);

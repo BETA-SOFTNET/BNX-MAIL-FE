@@ -97,6 +97,7 @@ import {
   isVideoFileName,
   prepareUploadFile,
   isDuplicateAttachment,
+  uploadDraftAttachmentFile,
   formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
@@ -1132,9 +1133,14 @@ const EmailDetails = ({
 
   const ensureReplyDraftId = useCallback(async (overrideMode = null) => {
     if (draftIdRef.current) return draftIdRef.current;
+    if (draftId) {
+      draftIdRef.current = draftId;
+      return draftId;
+    }
     if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
 
     const effectiveMode = overrideMode || replyMode;
+    const startedSessionKey = emailSessionKeyRef.current;
     const initPromise = (async () => {
       const bodyToSave = hasVisibleContentOrInlineImage(replyBody) ? replyBody : "<p>&nbsp;</p>";
       const subj = email?.subject || "";
@@ -1152,8 +1158,10 @@ const EmailDetails = ({
       const draftRes = await mailAPI.createDbDraft(payload);
       if (draftRes.data?.success && draftRes.data?.data?.id) {
         const createdId = draftRes.data.data.id;
-        draftIdRef.current = createdId;
-        setDraftId(createdId);
+        if (emailSessionKeyRef.current === startedSessionKey) {
+          draftIdRef.current = createdId;
+          setDraftId(createdId);
+        }
         return createdId;
       }
       throw new Error(draftRes.data?.message || "Failed to initialize draft session");
@@ -1167,7 +1175,7 @@ const EmailDetails = ({
         draftInitPromiseRef.current = null;
       }
     }
-  }, [replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, email?.subject, hasVisibleContentOrInlineImage]);
+  }, [draftId, replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, email?.subject, hasVisibleContentOrInlineImage]);
 
   const uploadSingleReplyFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const preparedFile = prepareUploadFile(file);
@@ -1213,8 +1221,9 @@ const EmailDetails = ({
       uploadControllersRef.current.set(tempId, controller);
     }
 
+    let activeDraftId = null;
     try {
-      const activeDraftId = await ensureReplyDraftId(extraMeta?.modeOverride || null);
+      activeDraftId = await ensureReplyDraftId(extraMeta?.modeOverride || null);
       if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
@@ -1224,34 +1233,15 @@ const EmailDetails = ({
       const recipient = (extraMeta?.modeOverride || replyMode) === "forward" ? forwardTo : cleanSenderEmail;
       const subjectVal = buildReplySubject();
 
-      const fileForm = new FormData();
-      fileForm.append("file", preparedFile, preparedFile.name);
-
       toast.loading(`Uploading ${preparedFile.name}...`, { id: `upload-${tempId}` });
-      const uploadRes = await mailAPI.uploadDraftAttachment(activeDraftId, fileForm, {
+      const { info, storedName, size } = await uploadDraftAttachmentFile(activeDraftId, preparedFile, {
         signal: controller?.signal,
-        onUploadProgress: (progressEvt) => {
-          const totalBytes = progressEvt?.total || preparedFile.size || 0;
-          if (totalBytes > 0) {
-            const pct = Math.min(99, Math.max(1, Math.round((progressEvt.loaded * 100) / totalBytes)));
-            updateAttachmentsState((prev) =>
-              prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
-            );
-          }
+        onProgress: (pct) => {
+          updateAttachmentsState((prev) =>
+            prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
+          );
         },
       });
-      if (!uploadRes.data?.success || !uploadRes.data?.data) {
-        throw new Error(uploadRes.data?.message || `Failed to upload ${preparedFile.name}`);
-      }
-
-      const info = uploadRes.data.data;
-      const storedName = info.fileName || preparedFile.name;
-      if (!info.filePath) {
-        throw new Error(`Upload succeeded without server path for ${storedName}`);
-      }
-      if (preparedFile instanceof Blob) {
-        storeInMemoryFile(storedName, preparedFile);
-      }
 
       if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
         cancelledAttachmentIdsRef.current.delete(tempId);
@@ -1266,7 +1256,7 @@ const EmailDetails = ({
         tempId,
         ...info,
         fileName: storedName,
-        size: typeof info.size === "number" && info.size > 0 ? info.size : (preparedFile.size || 0),
+        size,
         filePath: info.filePath || "",
         thumbnailPath: info.thumbnailPath || "",
         rawFile: preparedFile,
@@ -1296,7 +1286,15 @@ const EmailDetails = ({
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
-      console.error("Attachment upload error:", err);
+      console.error("Attachment upload error:", {
+        endpoint: activeDraftId ? `/api/mail/drafts/${activeDraftId}/attachments` : "/api/mail/drafts",
+        fileName: preparedFile.name,
+        fileType: preparedFile.type,
+        fileSize: preparedFile.size,
+        status: err?.response?.status,
+        responseData: err?.response?.data,
+        message: err?.message,
+      });
       const errMsg = formatUploadErrorMessage(err, preparedFile.name);
       updateAttachmentsState((prev) =>
         prev.map((item) =>
@@ -3947,7 +3945,13 @@ const EmailDetails = ({
                     />
                   )}
                   <span 
-                    onClick={() => handlePreviewAttachment(file)}
+                    onClick={() => {
+                      if (!hasError || file.rawFile instanceof Blob) {
+                        handlePreviewAttachment(file);
+                      } else {
+                        toast.error(file.uploadError);
+                      }
+                    }}
                     className={`truncate max-w-[150px] cursor-pointer hover:underline ${
                       hasError ? "text-red-600 dark:text-red-400" : "text-blue-600 dark:text-blue-400"
                     }`}
@@ -4023,8 +4027,14 @@ const EmailDetails = ({
               <button
                 type="button"
                 onClick={handleSendReply}
-                disabled={sendingReply || uploading}
-                title={uploading ? "Waiting for attachments to upload..." : ""}
+                disabled={sendingReply || uploading || attachments.some((a) => Boolean(a?.uploadError))}
+                title={
+                  uploading
+                    ? "Waiting for attachments to upload..."
+                    : attachments.some((a) => Boolean(a?.uploadError))
+                    ? "Remove or retry failed attachments before sending"
+                    : ""
+                }
                 className="px-6 py-2.5 text-white text-xs font-bold rounded-full shadow-sm hover:shadow transition-all bg-[#0b57d0] hover:bg-[#0b57d0]/90 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shrink-0"
               >
                 {sendingReply

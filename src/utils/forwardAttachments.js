@@ -133,6 +133,46 @@ export const isDuplicateAttachment = (attachmentsList, file) => {
   });
 };
 
+export const uploadDraftAttachmentFile = async (draftId, file, { signal, onProgress } = {}) => {
+  if (!draftId) {
+    throw new Error("Missing draft ID for attachment upload");
+  }
+  const preparedFile = prepareUploadFile(file);
+  const fileForm = new FormData();
+  fileForm.append("file", preparedFile, preparedFile.name);
+
+  const uploadRes = await mailAPI.uploadDraftAttachment(draftId, fileForm, {
+    signal,
+    onUploadProgress: (progressEvt) => {
+      const totalBytes = progressEvt?.total || preparedFile.size || 0;
+      if (totalBytes > 0 && typeof onProgress === "function") {
+        const pct = Math.min(99, Math.max(1, Math.round((progressEvt.loaded * 100) / totalBytes)));
+        onProgress(pct, progressEvt);
+      }
+    },
+  });
+
+  if (!uploadRes.data?.success || !uploadRes.data?.data) {
+    throw new Error(uploadRes.data?.message || `Failed to upload ${preparedFile.name}`);
+  }
+
+  const info = uploadRes.data.data;
+  const storedName = info.fileName || preparedFile.name;
+  if (!info.filePath) {
+    throw new Error(`Upload succeeded without server path for ${storedName}`);
+  }
+  if (preparedFile instanceof Blob) {
+    storeInMemoryFile(storedName, preparedFile);
+  }
+
+  return {
+    preparedFile,
+    info,
+    storedName,
+    size: typeof info.size === "number" && info.size > 0 ? info.size : (preparedFile.size || 0),
+  };
+};
+
 export const formatUploadErrorMessage = (err, fileName = "file") => {
   const status = err?.response?.status;
   const respData = err?.response?.data;
@@ -156,11 +196,13 @@ export const formatUploadErrorMessage = (err, fileName = "file") => {
   if (err?.code === "ERR_NETWORK_OFFLINE" || err?.code === "ERR_NETWORK" || err?.message === "Network Error") {
     return `Network error while uploading "${fileName}". Check your internet connection and retry.`;
   }
+  if (status >= 500) {
+    return backendMsg
+      ? `Server error (${status}) while uploading "${fileName}": ${backendMsg}`
+      : `Server error (${status}) while uploading "${fileName}". Please try again.`;
+  }
   if (backendMsg && typeof backendMsg === "string") {
     return backendMsg;
-  }
-  if (status >= 500) {
-    return `Server error (${status}) while uploading "${fileName}". Please try again.`;
   }
   return err?.message || `Failed to upload "${fileName}".`;
 };
