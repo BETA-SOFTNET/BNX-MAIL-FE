@@ -42,6 +42,8 @@ const Important = ({ searchQuery }) => {
     handleSnooze,
     openCompose,
     matchesDateFilter,
+    dateFilter,
+    currentPage,
     isEmailRead,
     isEmailPinned,
     pinnedIds
@@ -66,6 +68,32 @@ const Important = ({ searchQuery }) => {
     setSelectedEmailOverride(null);
     setSelectedIds(new Set());
   }, [location.pathname]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [currentPage]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set();
+      sortedEmails.forEach((e) => {
+        if (e._rowKey) {
+          validKeys.add(e._rowKey);
+          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
+        }
+        validKeys.add(`${e.uid}__${e.folderName || ''}`);
+        validKeys.add(String(e.uid));
+      });
+      const next = new Set();
+      prev.forEach((id) => {
+        if (validKeys.has(String(id))) {
+          next.add(id);
+        }
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sortedEmails]);
 
   useEffect(() => {
     const handleOpenEmail = (e) => {
@@ -324,7 +352,7 @@ const Important = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
-        totalEmailsOverride={sortedEmails.length}
+        totalEmailsOverride={dateFilter && dateFilter !== 'ALL' ? sortedEmails.length : undefined}
       />
     </div>
   );

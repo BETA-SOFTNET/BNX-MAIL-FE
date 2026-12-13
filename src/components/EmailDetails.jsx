@@ -186,11 +186,33 @@ const EmailDetails = ({
   emailList = [],
   onNavigate,
 }) => {
-  const { theme, readingPaneMode, sidebarPreferences, customLabelPreferences, labelPrefsVersion } = useTheme();
+  const { theme, readingPaneMode, emailsPerPage, sidebarPreferences, customLabelPreferences, labelPrefsVersion } = useTheme();
   const { sentNotifications } = useNotificationPreferences();
   const { user } = useAuth();
   const { t } = useTranslation();
-  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, startUndoSend } = useMail();
+  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, totalEmails, currentPage, handlePageChange, dateFilter, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, startUndoSend } = useMail();
+  const pendingPageNavRef = useRef(null);
+
+  useEffect(() => {
+    const pending = pendingPageNavRef.current;
+    if (!pending) return;
+    if (Number(currentPage) !== pending.targetPage) return;
+    if (!Array.isArray(emailList) || emailList.length === 0) return;
+    const isStillOldPage = emailList.some(
+      (e) => String(e.uid ?? e.id) === String(email?.uid ?? email?.id)
+    );
+    if (isStillOldPage) return;
+    pendingPageNavRef.current = null;
+    const targetEmail = pending.direction === 'prev'
+      ? emailList[emailList.length - 1]
+      : emailList[0];
+    if (targetEmail) {
+      if (!targetEmail.isRead && !targetEmail.read) {
+        handleMarkRead?.(targetEmail.uid ?? targetEmail.id, true, targetEmail);
+      }
+      onNavigate?.(targetEmail);
+    }
+  }, [currentPage, emailList, email?.uid, email?.id, handleMarkRead, onNavigate]);
 
   const [prefsTick, setPrefsTick] = useState(0);
   useEffect(() => {
@@ -4262,51 +4284,75 @@ const EmailDetails = ({
             </div>
           )}
 
-          {emailList && emailList.length > 0 && (
-            <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400 ml-auto">
-              <span className="font-medium">
-                {emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id)) + 1} of {emailList.length}
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  onClick={() => {
-                    const idx = emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id));
-                    if (idx > 0) {
-                      const prevEmail = emailList[idx - 1];
-                      if (!prevEmail.isRead && !prevEmail.read) {
-                        handleMarkRead?.(prevEmail.uid ?? prevEmail.id, true, prevEmail);
+          {(() => {
+            if (!emailList || emailList.length === 0) return null;
+            const folderLower = (currentFolder || '').toLowerCase();
+            const isClientPaginatedView = Boolean(
+              isScheduled ||
+              ['scheduled', 'all-mail', 'allmail'].includes(folderLower) ||
+              (dateFilter && dateFilter !== 'ALL')
+            );
+            const pageSize = Math.max(1, Number(emailsPerPage) || 20);
+            const safePage = isClientPaginatedView ? 1 : Math.max(1, Number(currentPage) || 1);
+            const startOffset = isClientPaginatedView ? 0 : (safePage - 1) * pageSize;
+            const localIdx = emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id));
+            const globalPos = localIdx !== -1 ? startOffset + localIdx + 1 : 0;
+            const globalTotal = isClientPaginatedView
+              ? emailList.length
+              : Math.max(Number(totalEmails) || 0, startOffset + emailList.length);
+            const canGoPrev = localIdx > 0 || (!isClientPaginatedView && localIdx === 0 && safePage > 1 && typeof handlePageChange === 'function');
+            const canGoNext = (localIdx !== -1 && localIdx < emailList.length - 1) || (!isClientPaginatedView && localIdx !== -1 && globalPos < globalTotal && typeof handlePageChange === 'function');
+
+            return (
+              <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400 ml-auto">
+                <span className="font-medium">
+                  {globalPos} of {globalTotal}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => {
+                      if (localIdx > 0) {
+                        const prevEmail = emailList[localIdx - 1];
+                        if (!prevEmail.isRead && !prevEmail.read) {
+                          handleMarkRead?.(prevEmail.uid ?? prevEmail.id, true, prevEmail);
+                        }
+                        onNavigate?.(prevEmail);
+                      } else if (!isClientPaginatedView && localIdx === 0 && safePage > 1 && typeof handlePageChange === 'function') {
+                        pendingPageNavRef.current = { direction: 'prev', targetPage: safePage - 1 };
+                        handlePageChange(safePage - 1);
                       }
-                      onNavigate?.(prevEmail);
-                    }
-                  }}
-                  disabled={emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id)) <= 0}
-                  className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  title={t("common.previous", "Previous email")}
-                  aria-label="Previous email"
-                >
-                  <MdChevronLeft size={20} />
-                </button>
-                <button
-                  onClick={() => {
-                    const idx = emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id));
-                    if (idx < emailList.length - 1 && idx !== -1) {
-                      const nextEmail = emailList[idx + 1];
-                      if (!nextEmail.isRead && !nextEmail.read) {
-                        handleMarkRead?.(nextEmail.uid ?? nextEmail.id, true, nextEmail);
+                    }}
+                    disabled={!canGoPrev}
+                    className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    title={t("common.previous", "Previous email")}
+                    aria-label="Previous email"
+                  >
+                    <MdChevronLeft size={20} />
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (localIdx < emailList.length - 1 && localIdx !== -1) {
+                        const nextEmail = emailList[localIdx + 1];
+                        if (!nextEmail.isRead && !nextEmail.read) {
+                          handleMarkRead?.(nextEmail.uid ?? nextEmail.id, true, nextEmail);
+                        }
+                        onNavigate?.(nextEmail);
+                      } else if (!isClientPaginatedView && localIdx !== -1 && globalPos < globalTotal && typeof handlePageChange === 'function') {
+                        pendingPageNavRef.current = { direction: 'next', targetPage: safePage + 1 };
+                        handlePageChange(safePage + 1);
                       }
-                      onNavigate?.(nextEmail);
-                    }
-                  }}
-                  disabled={emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id)) >= emailList.length - 1 || emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id)) === -1}
-                  className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                  title={t("common.next", "Next email")}
-                  aria-label="Next email"
-                >
-                  <MdChevronRight size={20} />
-                </button>
+                    }}
+                    disabled={!canGoNext}
+                    className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    title={t("common.next", "Next email")}
+                    aria-label="Next email"
+                  >
+                    <MdChevronRight size={20} />
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>
