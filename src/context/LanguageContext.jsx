@@ -1,16 +1,16 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
-import axios from 'axios';
 import en from '../locales/en.json';
-import ta from '../locales/ta.json';
-import hi from '../locales/hi.json';
-import te from '../locales/te.json';
-import ml from '../locales/ml.json';
-import kn from '../locales/kn.json';
 import { settingsAPI, isSessionInvalidated } from '../services/api';
 import { getAccessToken, isAuthRoute, isJwtExpired } from '../utils/tokenStorage';
 import { useAuth } from './AuthContext';
 
-const translations = { en, ta, hi, te, ml, kn };
+const localeLoaders = {
+  ta: () => import('../locales/ta.json'),
+  hi: () => import('../locales/hi.json'),
+  te: () => import('../locales/te.json'),
+  ml: () => import('../locales/ml.json'),
+  kn: () => import('../locales/kn.json'),
+};
 
 export const normalizeLang = (code) => {
   if (!code) return 'en';
@@ -28,6 +28,27 @@ const LanguageContext = createContext();
 export const LanguageProvider = ({ children }) => {
   const { isAuthenticated } = useAuth();
   const [currentLanguage, setCurrentLanguage] = useState('en');
+  const [translations, setTranslations] = useState({ en });
+
+  const ensureLocaleLoaded = async (lang) => {
+    const normalized = normalizeLang(lang);
+    if (normalized === 'en' || translations[normalized]) return;
+    const loader = localeLoaders[normalized];
+    if (!loader) return;
+    try {
+      const mod = await loader();
+      const dict = mod?.default || mod;
+      if (dict && typeof dict === 'object') {
+        setTranslations((prev) => (prev[normalized] ? prev : { ...prev, [normalized]: dict }));
+      }
+    } catch (err) {
+      console.warn(`Could not load locale "${normalized}", falling back to English:`, err);
+    }
+  };
+
+  useEffect(() => {
+    ensureLocaleLoaded(currentLanguage);
+  }, [currentLanguage]);
 
   const fetchUserLanguage = async () => {
     if (isAuthRoute() || isSessionInvalidated()) return;

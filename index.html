@@ -12,6 +12,110 @@
       to { transform: rotate(360deg); }
     }
   </style>
+  <script>
+    (function () {
+      var RETRY_COUNT_KEY = 'bnx_boot_retry_count';
+      var RETRY_TS_KEY = 'bnx_boot_retry_ts';
+      var MAX_RETRIES = 2;
+      var RETRY_WINDOW_MS = 60000;
+      var recoveryScheduled = false;
+
+      window.__bnxShowBootFallback = function (message) {
+        window.__BNX_BOOT_FAILED_MSG = message || 'Connection is taking longer than expected.';
+        var spinner = document.getElementById('bnx-boot-spinner');
+        var fallback = document.getElementById('bnx-boot-fallback');
+        var msgEl = document.getElementById('bnx-boot-fallback-msg');
+        if (msgEl && message) msgEl.textContent = message;
+        if (spinner) spinner.style.display = 'none';
+        if (fallback) fallback.style.display = 'flex';
+      };
+
+      window.__bnxManualRetry = function () {
+        try {
+          sessionStorage.removeItem(RETRY_COUNT_KEY);
+          sessionStorage.removeItem(RETRY_TS_KEY);
+          sessionStorage.removeItem('bnx_chunk_reload');
+          sessionStorage.removeItem('bnx_asset_reload');
+        } catch (e) {}
+        window.location.reload();
+      };
+
+      function scheduleAssetRecovery(reason) {
+        if (recoveryScheduled || window.__BNX_BOOT_COMPLETE) return;
+        recoveryScheduled = true;
+
+        var now = Date.now();
+        var count = 0;
+        var lastTs = 0;
+        try {
+          count = parseInt(sessionStorage.getItem(RETRY_COUNT_KEY) || '0', 10) || 0;
+          lastTs = parseInt(sessionStorage.getItem(RETRY_TS_KEY) || '0', 10) || 0;
+          if (!lastTs || now - lastTs > RETRY_WINDOW_MS) {
+            count = 0;
+          }
+          if (count >= MAX_RETRIES) {
+            window.__bnxShowBootFallback('Unable to load application files due to a connection reset. Please retry.');
+            return;
+          }
+          count += 1;
+          sessionStorage.setItem(RETRY_COUNT_KEY, String(count));
+          sessionStorage.setItem(RETRY_TS_KEY, String(now));
+        } catch (e) {
+          window.__bnxShowBootFallback('Unable to load application files. Please retry.');
+          return;
+        }
+
+        var delayMs = count === 1 ? 600 : 1800;
+        console.warn('[BNXmail] Asset load failed (' + reason + '). Scheduling retry #' + count + ' in ' + delayMs + 'ms...');
+        window.setTimeout(function () {
+          if (!window.__BNX_BOOT_COMPLETE) {
+            window.location.reload();
+          }
+        }, delayMs);
+      }
+
+      function isChunkFailureMessage(msg) {
+        if (typeof msg !== 'string') return false;
+        return (
+          msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+          msg.indexOf('Importing a module script failed') !== -1 ||
+          msg.indexOf('error loading dynamically imported module') !== -1 ||
+          msg.indexOf('Loading chunk') !== -1 ||
+          msg.indexOf('ERR_HTTP2_PING_FAILED') !== -1 ||
+          msg.indexOf('ERR_CONNECTION_RESET') !== -1
+        );
+      }
+
+      window.addEventListener('vite:preloadError', function (event) {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        scheduleAssetRecovery('vite:preloadError');
+      });
+
+      window.addEventListener('error', function (event) {
+        var target = event && event.target;
+        var targetUrl = (target && (target.src || target.href)) || '';
+        var isSameOriginAppAsset = typeof targetUrl === 'string' &&
+          targetUrl.indexOf('/assets/') !== -1 &&
+          (targetUrl.charAt(0) === '/' || targetUrl.indexOf(window.location.origin) === 0);
+        var isTagFailure = Boolean(
+          target &&
+          (target.tagName === 'SCRIPT' || target.tagName === 'LINK') &&
+          isSameOriginAppAsset
+        );
+        if (isTagFailure || isChunkFailureMessage(event && event.message)) {
+          scheduleAssetRecovery(targetUrl || (event && event.message) || 'asset-error');
+        }
+      }, true);
+
+      window.addEventListener('unhandledrejection', function (event) {
+        var reason = event && event.reason;
+        var msg = (reason && reason.message) || (typeof reason === 'string' ? reason : '');
+        if (isChunkFailureMessage(msg)) {
+          scheduleAssetRecovery(msg);
+        }
+      });
+    })();
+  </script>
 
   <link href="https://fonts.googleapis.com" rel="preconnect" />
   <link crossorigin="" href="https://fonts.gstatic.com" rel="preconnect" />
@@ -30,57 +134,21 @@
       </div>
       <div id="bnx-boot-spinner" style="width:40px;height:40px;border:3px solid #e2e8f0;border-top-color:#135bec;border-radius:50%;animation:bnx-spin 0.8s linear infinite;"></div>
       <div id="bnx-boot-fallback" style="display:none;flex-direction:column;align-items:center;gap:12px;margin-top:8px;text-align:center;padding:0 24px;">
-        <p style="margin:0;font-size:14px;color:#475569;">Connection is taking longer than expected.</p>
-        <button type="button" onclick="window.location.reload()" style="padding:8px 18px;border-radius:8px;border:none;background:#135bec;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;">Retry</button>
+        <p id="bnx-boot-fallback-msg" style="margin:0;font-size:14px;color:#475569;">Connection is taking longer than expected.</p>
+        <button type="button" onclick="window.__bnxManualRetry ? window.__bnxManualRetry() : window.location.reload()" style="padding:8px 18px;border-radius:8px;border:none;background:#135bec;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;">Retry</button>
       </div>
     </div>
   </div>
   <script>
+    if (window.__BNX_BOOT_FAILED_MSG && window.__bnxShowBootFallback) {
+      window.__bnxShowBootFallback(window.__BNX_BOOT_FAILED_MSG);
+    }
     window.__bnxBootTimer = window.setTimeout(function () {
       if (window.__BNX_BOOT_COMPLETE) return;
-      var spinner = document.getElementById('bnx-boot-spinner');
-      var fallback = document.getElementById('bnx-boot-fallback');
-      if (spinner) spinner.style.display = 'none';
-      if (fallback) fallback.style.display = 'flex';
+      if (window.__bnxShowBootFallback) {
+        window.__bnxShowBootFallback(window.__BNX_BOOT_FAILED_MSG || 'Connection is taking longer than expected.');
+      }
     }, 12000);
-
-    // Automatic recovery from transient HTTP/2 stream drops and dynamic chunk load failures
-    window.addEventListener('vite:preloadError', (event) => {
-      console.warn('Vite preload error detected, reloading to recover:', event);
-      const reloadKey = 'bnx_chunk_reload';
-      const lastReload = sessionStorage.getItem(reloadKey);
-      const now = Date.now();
-      if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
-        sessionStorage.setItem(reloadKey, String(now));
-        window.location.reload();
-      }
-    });
-
-    window.addEventListener('error', (event) => {
-      const isChunkError = event?.message && (
-        event.message.includes('Failed to fetch dynamically imported module') ||
-        event.message.includes('Loading chunk') ||
-        event.message.includes('ERR_HTTP2_PING_FAILED')
-      );
-      const targetUrl = event?.target?.src || event?.target?.href || '';
-      const isSameOriginAppAsset = typeof targetUrl === 'string' &&
-        targetUrl.indexOf('/assets/') !== -1 &&
-        (targetUrl.startsWith('/') || targetUrl.startsWith(window.location.origin));
-      const isScriptTagError = Boolean(
-        event?.target &&
-        (event.target.tagName === 'SCRIPT' || event.target.tagName === 'LINK') &&
-        isSameOriginAppAsset
-      );
-      if (isChunkError || isScriptTagError) {
-        const reloadKey = 'bnx_asset_reload';
-        const lastReload = sessionStorage.getItem(reloadKey);
-        const now = Date.now();
-        if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
-          sessionStorage.setItem(reloadKey, String(now));
-          window.location.reload();
-        }
-      }
-    }, true);
   </script>
   <script type="module" src="/src/main.jsx"></script>
 </body>

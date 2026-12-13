@@ -9,13 +9,13 @@ if (typeof window !== 'undefined') {
         clearTimeout(window.__bnxBootTimer);
         window.__bnxBootTimer = null;
     }
+    try {
+        sessionStorage.removeItem('bnx_boot_retry_count');
+        sessionStorage.removeItem('bnx_boot_retry_ts');
+        sessionStorage.removeItem('bnx_chunk_reload');
+        sessionStorage.removeItem('bnx_asset_reload');
+    } catch {}
 }
-
-// Automatically reload if Vite dynamic chunk fails to load due to a new deployment
-window.addEventListener('vite:preloadError', (event) => {
-    console.warn('[Vite] Preload error detected. Reloading page...', event);
-    window.location.reload();
-});
 
 ReactDOM.createRoot(document.getElementById('root')).render(
     <React.StrictMode>
