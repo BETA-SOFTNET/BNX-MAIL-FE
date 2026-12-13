@@ -111,6 +111,8 @@ import {
   getLocalDatetimeInputString,
   parseLocalDatetimeString,
 } from "../utils/snoozeStorage";
+import { attachLinkValidation } from "../utils/quillPatch";
+import { validateAndNormalizeUrl } from "../utils/urlValidator";
 
 const getFileIcon = (fileName) => {
   const ext = fileName.split('.').pop().toLowerCase();
@@ -1010,6 +1012,57 @@ const EmailDetails = ({
   // File Upload states and ref
   const fileInputRef = React.useRef(null);
   const replyQuillRef = React.useRef(null);
+  const handleInlineQuillLink = useCallback(function (value) {
+    if (value) {
+      const range = this.quill.getSelection(true);
+      if (!range) return;
+      let preview = '';
+      if (range.length > 0) {
+        const format = this.quill.getFormat(range);
+        if (format.link) {
+          preview = typeof format.link === 'string' ? format.link : '';
+        } else {
+          const text = this.quill.getText(range);
+          if (/^\S+@\S+\.\S+$/.test(text) && !text.startsWith('mailto:')) {
+            preview = 'mailto:' + text;
+          } else {
+            const valRes = validateAndNormalizeUrl(text);
+            if (valRes.isValid) {
+              preview = valRes.normalizedUrl;
+            }
+          }
+        }
+      }
+      const { tooltip } = this.quill.theme;
+      if (tooltip) {
+        attachLinkValidation(tooltip);
+        tooltip.edit('link', preview);
+      }
+      requestAnimationFrame(() => {
+        if (tooltip && tooltip.root) {
+          const container = tooltip.quill.root.parentElement;
+          const containerRect = container ? container.getBoundingClientRect() : null;
+          const bounds = tooltip.quill.getBounds(range);
+
+          let top = (bounds ? bounds.bottom : 0) + 8;
+          let left = 12;
+          if (bounds) {
+            left = Math.max(12, bounds.left);
+            if (containerRect && left + tooltip.root.offsetWidth > containerRect.width - 12) {
+              left = Math.max(12, containerRect.width - tooltip.root.offsetWidth - 12);
+            }
+            if (containerRect && top + tooltip.root.offsetHeight > containerRect.height - 8) {
+              top = Math.max(8, (bounds ? bounds.top : 0) - tooltip.root.offsetHeight - 8);
+            }
+          }
+          tooltip.root.style.left = `${left}px`;
+          tooltip.root.style.top = `${top}px`;
+        }
+      });
+    } else {
+      this.quill.format('link', false);
+    }
+  }, []);
   const replyQuillModules = useMemo(() => ({
     toolbar: {
       container: "#inline-reply-toolbar",
@@ -1027,10 +1080,11 @@ const EmailDetails = ({
           if (!range) return;
           const format = this.quill.getFormat(range);
           this.quill.format('blockquote', !format.blockquote, 'user');
-        }
+        },
+        link: handleInlineQuillLink
       }
     }
-  }), []);
+  }), [handleInlineQuillLink]);
   const [draftId, setDraftId] = useState(null);
   const [attachments, setAttachments] = useState([]);
   const attachmentsRef = React.useRef([]);
@@ -1055,7 +1109,8 @@ const EmailDetails = ({
     userAPI.getSettings()
       .then((res) => {
         if (!active || !res?.data?.success) return;
-        const delay = Number(res.data?.data?.undoSendDelay || 0);
+        const delayRaw = res.data?.data?.undoSendDelay ?? res.data?.data?.settings?.undoSendDelay ?? 0;
+        const delay = Number(delayRaw);
         if (Number.isFinite(delay) && delay >= 0) {
           setUndoSendDelay(delay);
         }
@@ -1985,6 +2040,8 @@ const EmailDetails = ({
       }
       if (activeDraftId) {
         payload.draftId = activeDraftId;
+        payload.draftUid = String(activeDraftId);
+        payload.uid = String(activeDraftId);
       }
 
       const sendId = (typeof crypto !== 'undefined' && crypto.randomUUID)
@@ -2007,6 +2064,7 @@ const EmailDetails = ({
         draftUid: activeDraftId ? String(activeDraftId) : null,
         inReplyTo,
         references,
+        originalEmail: email,
         mode: 'mail',
       };
 
@@ -2015,12 +2073,8 @@ const EmailDetails = ({
         try {
           await mailAPI.createDbDraft({
             id: activeDraftId,
-            to: recipient,
-            cc: ccHeader,
+            ...payload,
             bcc: "",
-            subject: payload.subject,
-            body: finalBody,
-            attachments: cleanAttachments,
             isHtml: true,
           });
         } catch (draftSyncErr) {
@@ -2045,6 +2099,18 @@ const EmailDetails = ({
         const resolvedDelay = isQueuedPending
           ? (Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || 5)
           : 0;
+
+        let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
+        if (respData.expiresAt) {
+          if (typeof respData.expiresAt === 'number') {
+            resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
+          } else {
+            const parsed = Date.parse(respData.expiresAt);
+            if (!Number.isNaN(parsed)) {
+              resolvedExpiresAt = parsed;
+            }
+          }
+        }
 
         readyAttachments.forEach((att) => {
           if (att?.fileName && att?.rawFile instanceof Blob) {
@@ -2071,7 +2137,7 @@ const EmailDetails = ({
         if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
           startUndoSend({
             sendId: resolvedSendId,
-            expiresAt: respData.expiresAt || (Date.now() + resolvedDelay * 1000),
+            expiresAt: resolvedExpiresAt,
             delaySeconds: resolvedDelay,
             emailData: sentEmailData,
             rawComposeSnapshot,
@@ -2109,6 +2175,7 @@ const EmailDetails = ({
             sentEmail: {
               ...respData,
               sendId: resolvedSendId,
+              expiresAt: resolvedExpiresAt,
               delaySeconds: resolvedDelay,
               isPendingUndo: respData.status === 'PENDING_UNDO' || (Boolean(resolvedSendId) && resolvedDelay > 0),
             },
@@ -3810,8 +3877,11 @@ const EmailDetails = ({
           />
 
           {/* Body */}
-          <div className="flex-1 mt-1 overflow-y-auto w-full inline-reply-quill" style={{ minHeight: "120px" }}>
+          <div className="flex-1 mt-1 overflow-y-auto w-full inline-reply-quill relative" style={{ minHeight: "120px" }}>
             <style>{`
+              .inline-reply-quill .ql-tooltip {
+                z-index: 60 !important;
+              }
               .inline-reply-quill .ql-toolbar {
                 display: none !important;
               }

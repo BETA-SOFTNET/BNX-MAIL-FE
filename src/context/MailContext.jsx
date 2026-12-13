@@ -6842,6 +6842,9 @@ const handleUndoSend = useCallback(async (sendId) => {
                     attachments: restoredAttachments,
                     draftId: backendData.draftId || snapshot.draftId || null,
                     draftUid: backendData.draftUid || snapshot.draftUid || null,
+                    inReplyTo: backendData.inReplyTo || snapshot.inReplyTo || undefined,
+                    references: backendData.references || snapshot.references || undefined,
+                    originalEmail: snapshot.originalEmail || undefined,
                     isStarred: Boolean(backendData.isStarred || snapshot.isStarred)
                 });
             }
