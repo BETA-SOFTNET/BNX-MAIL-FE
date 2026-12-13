@@ -6806,6 +6806,7 @@ export const MailProvider = ({ children }) => {
                 .map((att) => (typeof att === 'string' ? att : (att?.fileName || att?.name || '')))
                 .filter(Boolean);
 
+            const explicitReceiptRequested = sentEmail?.readReceiptRequested === true || emailData?.readReceiptRequested === true;
             sentEmailObj = {
                 ...(emailData || {}),
                 ...(sentEmail || {}),
@@ -6827,6 +6828,13 @@ export const MailProvider = ({ children }) => {
                 isStarred: isSentStarred,
                 important: false,
                 isImportant: false,
+                readReceiptRequested: explicitReceiptRequested,
+                readReceiptId: explicitReceiptRequested ? (sentEmail?.readReceiptId || emailData?.readReceiptId || null) : null,
+                readReceiptStatus: explicitReceiptRequested ? (sentEmail?.readReceiptStatus || 'PENDING') : null,
+                readReceiptRespondedAt: null,
+                readReceiptRecipient: null,
+                readReceiptRecipientName: null,
+                readReceiptAcceptedRecipients: [],
                 isRead: true,
                 read: true,
                 sentDate: rawSentDate,

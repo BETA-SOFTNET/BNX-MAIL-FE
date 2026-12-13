@@ -1594,6 +1594,8 @@ const ComposeWindow = ({
         lastComposeDataRef.current = composeData;
         signatureInjectedRef.current = false;
         preloadedForwardKeyRef.current = null;
+        // Always reset Read Receipt per compose/reply/forward/draft session so it is opt-in only
+        setRequestReadReceipt(false);
       }
 
       // Only reset initial draft/attachment state once per composeData open (do not clear when opening existing draft or restoring attachments)
@@ -2578,6 +2580,8 @@ const ComposeWindow = ({
           setDraftId(null);
           selectedDraftIdRef.current = null;
           isEditingExistingDraftRef.current = false;
+          const requestedReceiptForThisSend = Boolean(isBusiness && requestReadReceipt && response.data?.data?.readReceiptRequested === true);
+          setRequestReadReceipt(false);
 
           if (handleEmailSent) {
             handleEmailSent({
@@ -2600,6 +2604,10 @@ const ComposeWindow = ({
                 isHtml: true,
                 isStarred: isStarredDraft,
                 starred: isStarredDraft,
+                isImportant: false,
+                important: false,
+                readReceiptRequested: requestedReceiptForThisSend,
+                readReceiptId: requestedReceiptForThisSend ? (response.data?.data?.readReceiptId || null) : null,
                 attachments: cleanAttachments
               }
             });

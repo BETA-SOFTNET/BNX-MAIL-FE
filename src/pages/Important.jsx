@@ -33,6 +33,7 @@ const Important = ({ searchQuery }) => {
     handleToggleStar,
     handleToggleImportant,
     isEmailImportant,
+    isEmailImportantEligible,
     recordEmailOpen,
     handleMoveToTrash,
     handleMarkRead,
@@ -72,28 +73,6 @@ const Important = ({ searchQuery }) => {
   useEffect(() => {
     setSelectedIds(new Set());
   }, [currentPage]);
-
-  useEffect(() => {
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const validKeys = new Set();
-      sortedEmails.forEach((e) => {
-        if (e._rowKey) {
-          validKeys.add(e._rowKey);
-          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
-        }
-        validKeys.add(`${e.uid}__${e.folderName || ''}`);
-        validKeys.add(String(e.uid));
-      });
-      const next = new Set();
-      prev.forEach((id) => {
-        if (validKeys.has(String(id))) {
-          next.add(id);
-        }
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [sortedEmails]);
 
   useEffect(() => {
     const handleOpenEmail = (e) => {
@@ -157,6 +136,9 @@ const Important = ({ searchQuery }) => {
 
   const visibleEmails = emails.filter((e) => {
     if (isExcludedFromImportant(e, user)) return false;
+    if (typeof isEmailImportantEligible === 'function' && !isEmailImportantEligible(e, 'important')) {
+      return false;
+    }
 
     const isItemImportant = typeof isEmailImportant === 'function'
       ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'important')
@@ -213,6 +195,28 @@ const Important = ({ searchQuery }) => {
     });
     return [...pinned, ...unpinned];
   }, [visibleEmails, pinnedIds, isEmailPinned]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set();
+      sortedEmails.forEach((e) => {
+        if (e._rowKey) {
+          validKeys.add(e._rowKey);
+          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
+        }
+        validKeys.add(`${e.uid}__${e.folderName || ''}`);
+        validKeys.add(String(e.uid));
+      });
+      const next = new Set();
+      prev.forEach((id) => {
+        if (validKeys.has(String(id))) {
+          next.add(id);
+        }
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sortedEmails]);
 
   const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);

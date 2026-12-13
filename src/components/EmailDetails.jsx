@@ -12,7 +12,12 @@ import {
   resolveViewFolderForVisibility,
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
-import { isEligibleForImportantOption } from "../utils/importantStorage";
+import {
+  isEligibleForImportantOption,
+  buildAccountAddressSet,
+  isOutgoingEmailForImportant,
+  getNormalizedMessageId,
+} from "../utils/importantStorage";
 
 const Size = Quill.import('attributors/style/size');
 Size.whitelist = [
@@ -560,38 +565,114 @@ const EmailDetails = ({
 
   // Read Receipt state and handlers
   const isBusinessUser = isBusinessAccount(user);
-  const isSender = Boolean(cleanSenderEmail && user?.email && cleanSenderEmail.toLowerCase() === user.email.toLowerCase());
+  const accountAddressSet = useMemo(() => buildAccountAddressSet(user), [user, email?.uid, email?.messageId]);
+  const isSender = Boolean(cleanSenderEmail && accountAddressSet.has(cleanSenderEmail.toLowerCase()));
+  const isNonReceiptFolder = Boolean(
+    isTrashMode ||
+    isSpamMode ||
+    isScheduledMode ||
+    email?.isDraft === true ||
+    email?.draft === true ||
+    String(email?.folderName || '').toLowerCase().includes('draft')
+  );
   const isSentMail = Boolean(
     isSender ||
+    isOutgoingEmailForImportant(email, user) ||
     (currentFolder && currentFolder.toLowerCase() === 'sent') ||
     (email?.category && String(email.category).toUpperCase() === 'SENT') ||
     (email?.folderName && email.folderName.toLowerCase().includes('sent'))
   );
 
+  const currentEmailKey = String(
+    `${email?.folderName || currentFolder || ''}:${email?.uid ?? email?.id ?? ''}::${getNormalizedMessageId(email) || ''}`
+  );
+
   const [isRespondingReceipt, setIsRespondingReceipt] = useState(false);
   const [receiptDismissed, setReceiptDismissed] = useState(false);
-  const [localReceiptStatus, setLocalReceiptStatus] = useState(null);
-  const [liveReceiptData, setLiveReceiptData] = useState(null);
+  const [localReceiptStatusState, setLocalReceiptStatusState] = useState({ key: '', status: null });
+  const [liveReceiptState, setLiveReceiptState] = useState({ key: '', data: null, mismatch: false });
   const [showDeclineModal, setShowDeclineModal] = useState(false);
   const dismissedReceiptUidsRef = useRef(new Set());
+  const localReceiptStatusMapRef = useRef(new Map());
 
-  const currentEmailKey = String(email?.uid ?? email?.id ?? email?.messageId ?? '');
-  const isReceiptDismissed = receiptDismissed || (Boolean(currentEmailKey) && dismissedReceiptUidsRef.current.has(currentEmailKey));
+  const currentLocalReceiptStatus =
+    localReceiptStatusMapRef.current.get(currentEmailKey) ||
+    (localReceiptStatusState.key === currentEmailKey ? localReceiptStatusState.status : null);
+  const liveReceiptData = liveReceiptState.key === currentEmailKey ? liveReceiptState.data : null;
+  const isLiveReceiptMismatch = liveReceiptState.key === currentEmailKey && liveReceiptState.mismatch;
+
+  const isReceiptDismissed =
+    receiptDismissed ||
+    (Boolean(currentEmailKey) && dismissedReceiptUidsRef.current.has(currentEmailKey));
 
   useEffect(() => {
     dismissedReceiptUidsRef.current.clear();
+    localReceiptStatusMapRef.current.clear();
   }, [user?.email]);
 
   useEffect(() => {
     setReceiptDismissed(false);
-    setLocalReceiptStatus(null);
-    setLiveReceiptData(null);
+    setLocalReceiptStatusState({ key: currentEmailKey, status: localReceiptStatusMapRef.current.get(currentEmailKey) || null });
+    setLiveReceiptState({ key: currentEmailKey, data: null, mismatch: false });
     setShowDeclineModal(false);
-  }, [email?.uid, email?.messageId, user?.email]);
+  }, [currentEmailKey, email?.uid, email?.id, email?.folderName, email?.messageId, email?.readReceiptId, user?.email]);
 
-  // Fetch latest live Read Receipt record from backend when sender opens a Sent email
+  const validateReceiptAgainstEmail = useCallback((emailObj, receiptRecord = null, senderSide = false) => {
+    if (!emailObj || emailObj.readReceiptRequested !== true || isNonReceiptFolder) {
+      return { valid: false, mismatch: false };
+    }
+
+    const emailMid = getNormalizedMessageId(emailObj);
+    if (receiptRecord) {
+      const recMid = getNormalizedMessageId(receiptRecord);
+      if (emailMid && recMid && emailMid !== recMid) {
+        return { valid: false, mismatch: true };
+      }
+      const emailSubj = String(emailObj.subject || '').trim().toLowerCase();
+      const recSubj = String(receiptRecord.subject || '').trim().toLowerCase();
+      if (emailSubj && recSubj && emailSubj !== recSubj) {
+        return { valid: false, mismatch: true };
+      }
+      if (senderSide && receiptRecord.senderEmail) {
+        const recSender = normalizeEmail(receiptRecord.senderEmail);
+        if (recSender && !accountAddressSet.has(recSender)) {
+          return { valid: false, mismatch: true };
+        }
+      }
+    }
+
+    // Causality guard: reject historical recycled-UID receipt records that predate this email
+    const emailRawDate = emailObj.sentDate || emailObj.receivedDate || emailObj.date;
+    const emailTs = emailRawDate ? Date.parse(emailRawDate) : NaN;
+    if (!Number.isNaN(emailTs)) {
+      const toleranceMs = 10 * 60 * 1000;
+      const reqRaw = receiptRecord?.requestedAt;
+      const reqTs = reqRaw ? Date.parse(reqRaw) : NaN;
+      if (!Number.isNaN(reqTs) && reqTs < emailTs - toleranceMs) {
+        return { valid: false, mismatch: true };
+      }
+      const respRaw = receiptRecord?.respondedAt || emailObj.readReceiptRespondedAt;
+      const respTs = respRaw ? Date.parse(respRaw) : NaN;
+      if (!Number.isNaN(respTs) && respTs < emailTs - toleranceMs) {
+        return { valid: false, mismatch: true };
+      }
+    }
+
+    return { valid: true, mismatch: false };
+  }, [isNonReceiptFolder, accountAddressSet]);
+
+  const receiptCheck = useMemo(() => {
+    if (isLiveReceiptMismatch) return { valid: false, mismatch: true };
+    return validateReceiptAgainstEmail(email, liveReceiptData, isSentMail);
+  }, [email, liveReceiptData, isLiveReceiptMismatch, isSentMail, validateReceiptAgainstEmail]);
+
+  // Fetch latest live Read Receipt record from backend when sender opens a Sent email with explicit receipt request
   useEffect(() => {
-    if (!isBusinessUser || !isSentMail || !email?.readReceiptRequested) {
+    if (!isBusinessUser || !isSentMail || isNonReceiptFolder || email?.readReceiptRequested !== true) {
+      return;
+    }
+    const baseCheck = validateReceiptAgainstEmail(email, null, true);
+    if (!baseCheck.valid) {
       return;
     }
     const rId = email?.readReceiptId;
@@ -600,6 +681,8 @@ const EmailDetails = ({
       return;
     }
 
+    const requestEmailKey = currentEmailKey;
+    const targetEmailSnapshot = email;
     let cancelled = false;
     readReceiptAPI.queryStatus({
       ...(rId ? { receiptId: rId } : {}),
@@ -609,32 +692,59 @@ const EmailDetails = ({
         if (cancelled) return;
         const record = res?.data?.data;
         if (record && typeof record === 'object') {
-          setLiveReceiptData(record);
+          const verified = validateReceiptAgainstEmail(targetEmailSnapshot, record, true);
+          if (verified.valid) {
+            setLiveReceiptState({ key: requestEmailKey, data: record, mismatch: false });
+          } else {
+            setLiveReceiptState({ key: requestEmailKey, data: null, mismatch: true });
+          }
+        } else if (res?.data?.success && !record) {
+          setLiveReceiptState({ key: requestEmailKey, data: null, mismatch: true });
         }
       })
-      .catch(() => {
-        // Keep existing DTO metadata on transient error
+      .catch((err) => {
+        if (cancelled) return;
+        if (err?.response?.status === 404) {
+          setLiveReceiptState({ key: requestEmailKey, data: null, mismatch: true });
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isBusinessUser, isSentMail, email?.readReceiptRequested, email?.readReceiptId, email?.messageId, user?.email]);
+  }, [
+    isBusinessUser,
+    isSentMail,
+    isNonReceiptFolder,
+    currentEmailKey,
+    email?.readReceiptRequested,
+    email?.readReceiptId,
+    email?.messageId,
+    user?.email,
+    validateReceiptAgainstEmail,
+  ]);
 
   const handleAcceptReadReceipt = async (e) => {
     if (e) {
       e.preventDefault();
       e.stopPropagation();
     }
+    if (isSentMail || isSender || isNonReceiptFolder || email?.readReceiptRequested !== true || !receiptCheck.valid) {
+      return;
+    }
     const receiptId = email?.readReceiptId || email?.uid || email?.id;
     if (!receiptId || isRespondingReceipt) return;
+    const targetKey = currentEmailKey;
     setIsRespondingReceipt(true);
     try {
       await readReceiptAPI.respond(receiptId, 'ACCEPT');
       toast.success("Read receipt sent.");
-      setLocalReceiptStatus('READ');
+      if (targetKey) {
+        dismissedReceiptUidsRef.current.add(targetKey);
+        localReceiptStatusMapRef.current.set(targetKey, 'READ');
+      }
+      setLocalReceiptStatusState({ key: targetKey, status: 'READ' });
       setReceiptDismissed(true);
-      if (currentEmailKey) dismissedReceiptUidsRef.current.add(currentEmailKey);
     } catch (err) {
       console.error("Error sending read receipt:", err);
       toast.error("Failed to send read receipt.");
@@ -648,6 +758,9 @@ const EmailDetails = ({
       e.preventDefault();
       e.stopPropagation();
     }
+    if (isSentMail || isSender || isNonReceiptFolder || email?.readReceiptRequested !== true || !receiptCheck.valid) {
+      return;
+    }
     setShowDeclineModal(true);
   };
 
@@ -656,7 +769,10 @@ const EmailDetails = ({
       e.preventDefault();
       e.stopPropagation();
     }
-    if (isRespondingReceipt) return;
+    if (isRespondingReceipt || isSentMail || isSender || isNonReceiptFolder || email?.readReceiptRequested !== true || !receiptCheck.valid) {
+      return;
+    }
+    const targetKey = currentEmailKey;
     setIsRespondingReceipt(true);
 
     try {
@@ -669,10 +785,11 @@ const EmailDetails = ({
         }
       }
 
-      if (currentEmailKey) {
-        dismissedReceiptUidsRef.current.add(currentEmailKey);
+      if (targetKey) {
+        dismissedReceiptUidsRef.current.add(targetKey);
+        localReceiptStatusMapRef.current.set(targetKey, 'DECLINED');
       }
-      setLocalReceiptStatus('DECLINED');
+      setLocalReceiptStatusState({ key: targetKey, status: 'DECLINED' });
       setReceiptDismissed(true);
       setShowDeclineModal(false);
       toast.success("Read receipt request dismissed.");
@@ -2165,6 +2282,12 @@ const EmailDetails = ({
           inReplyTo,
           references,
           attachments: cleanAttachments,
+          isImportant: false,
+          important: false,
+          readReceiptRequested: false,
+          readReceiptId: null,
+          readReceiptStatus: null,
+          readReceiptRespondedAt: null,
         };
 
         if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
@@ -3201,8 +3324,8 @@ const EmailDetails = ({
             {/* INNER CARD CONTENT */}
             <div className="px-4 sm:px-8 lg:px-9 pt-5 sm:pt-6 pb-6 sm:pb-8 lg:pb-9 min-w-0">
 
-              {/* Read Receipt Request Banner for Recipient */}
-              {!isSentMail && !isSender && email?.readReceiptRequested && !isReceiptDismissed && (!email?.readReceiptStatus || email?.readReceiptStatus === 'PENDING') && (
+              {/* Read Receipt Request Banner for Recipient (shown only for valid incoming receipt requests) */}
+              {!isSentMail && !isSender && !isNonReceiptFolder && email?.readReceiptRequested === true && receiptCheck.valid && !isReceiptDismissed && !currentLocalReceiptStatus && (!email?.readReceiptStatus || String(email.readReceiptStatus).toUpperCase() === 'PENDING') && (
                 <div className="mb-4 p-3.5 rounded-xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs animate-in fade-in duration-200">
                   <div className="flex items-center gap-2.5 text-blue-900 dark:text-blue-200 text-xs sm:text-sm">
                     <MdRemoveRedEye className="text-blue-600 dark:text-blue-400 shrink-0 text-lg" />
@@ -3231,9 +3354,9 @@ const EmailDetails = ({
                 </div>
               )}
 
-              {/* Read Receipt Status Indicator for Business Senders */}
-              {isBusinessUser && isSentMail && email?.readReceiptRequested && (() => {
-                const status = (localReceiptStatus || liveReceiptData?.status || email?.readReceiptStatus || 'PENDING').toUpperCase();
+              {/* Read Receipt Status Indicator for Business Senders (hidden unless explicitly requested & verified for this message) */}
+              {isBusinessUser && isSentMail && !isNonReceiptFolder && email?.readReceiptRequested === true && receiptCheck.valid && (() => {
+                const status = (currentLocalReceiptStatus || liveReceiptData?.status || email?.readReceiptStatus || 'PENDING').toUpperCase();
                 const acceptedList =
                   (Array.isArray(liveReceiptData?.acceptedRecipients) && liveReceiptData.acceptedRecipients.length > 0)
                     ? liveReceiptData.acceptedRecipients
