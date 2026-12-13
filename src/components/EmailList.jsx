@@ -100,6 +100,11 @@ const EmailList = ({
     location.pathname?.startsWith('/all-mail/') ||
     location.pathname?.startsWith('/allmail/')
   );
+  const isImportantFolder = Boolean(
+    currentFolder?.toLowerCase() === 'important' ||
+    location.pathname === '/important' ||
+    location.pathname?.startsWith('/important/')
+  );
   const snoozeAction = onSnooze || contextHandleSnooze;
   const unsnoozeAction = onUnsnooze || contextHandleUnsnooze;
 
@@ -109,7 +114,7 @@ const EmailList = ({
   const [snoozeCoords, setSnoozeCoords] = useState({ top: 0, right: 0 });
 
   // Pagination logic
-  const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder);
+  const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder || isImportantFolder);
   const resolvedTotal = totalEmailsOverride !== undefined && totalEmailsOverride !== null
     ? totalEmailsOverride
     : totalEmails;

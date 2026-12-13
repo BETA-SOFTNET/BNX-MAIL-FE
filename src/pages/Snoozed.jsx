@@ -38,7 +38,8 @@ const Snoozed = ({ searchQuery }) => {
     handleUnsnooze,
     isEmailRead,
     openCompose,
-    matchesDateFilter
+    matchesDateFilter,
+    recordEmailOpen
   } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
@@ -136,6 +137,9 @@ const Snoozed = ({ searchQuery }) => {
 
   const handleSelectEmail = (email) => {
     const targetUid = email?.uid ?? email?.id;
+    if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailOverride(null);
     setSelectedEmailUid(targetUid);
     const unread = typeof isEmailRead === 'function'
@@ -170,6 +174,9 @@ const Snoozed = ({ searchQuery }) => {
       emailList={visibleEmails}
       onNavigate={(email) => {
         const targetUid = email?.uid ?? email?.id;
+        if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(targetUid);
         const unread = typeof isEmailRead === 'function'

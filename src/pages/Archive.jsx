@@ -14,7 +14,7 @@ import { getTodayDateString } from "../utils/dateFilter";
 const Archive = ({ searchQuery }) => {
   const { t } = useTranslation();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleUnarchive, handleSnooze, handleApplyLabel, matchesDateFilter } = useMail();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleUnarchive, handleSnooze, handleApplyLabel, matchesDateFilter, recordEmailOpen } = useMail();
 
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
@@ -149,6 +149,10 @@ const Archive = ({ searchQuery }) => {
   }, []);
 
   const handleSelectEmail = (email) => {
+    const targetUid = email?.uid ?? email?.id;
+    if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailOverride(null);
     setSelectedEmailUid(email.uid);
   };
@@ -177,6 +181,10 @@ const Archive = ({ searchQuery }) => {
     <EmailDetails
       emailList={visibleEmails}
       onNavigate={(email) => {
+        const targetUid = email?.uid ?? email?.id;
+        if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(email.uid);
         if (!email.isRead && !email.read) {

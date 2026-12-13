@@ -23,7 +23,7 @@ const Starred = ({ searchQuery }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, isEmailStarred } = useMail();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, isEmailStarred, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -121,6 +121,10 @@ const Starred = ({ searchQuery }) => {
       openCompose({ draft: enrichedEmail });
       return;
     }
+    const targetUid = email.uid ?? email.id;
+    if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailUid(email.uid);
   };
 
@@ -162,6 +166,10 @@ const Starred = ({ searchQuery }) => {
     <EmailDetails
       emailList={sortedEmails}
       onNavigate={(email) => {
+        const targetUid = email?.uid ?? email?.id;
+        if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(email.uid);
         if (!email.isRead && !email.read) {

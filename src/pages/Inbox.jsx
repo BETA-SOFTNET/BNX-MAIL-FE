@@ -21,7 +21,8 @@ const Inbox = ({ searchQuery }) => {
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
   const { user } = useAuth();
-  const { emails, loading, isRefreshing, currentPage, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleSnooze, handleApplyLabel, handleArchive, openCompose, matchesDateFilter, dateFilter, customDateRange, resetDateFilter, isEmailRead, isEmailPinned, pinnedIds } = useMail();
+  const { emails, loading, isRefreshing, currentPage, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleSnooze, handleApplyLabel, handleArchive, openCompose, matchesDateFilter, dateFilter, customDateRange, resetDateFilter, isEmailRead, isEmailPinned, pinnedIds, isEmailImportant, recordEmailOpen } = useMail();
+  const lastDeepLinkedOpenRef = React.useRef(null);
 
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
@@ -92,21 +93,19 @@ const Inbox = ({ searchQuery }) => {
   }, [fetchEmails, currentFolder]);
 
   const getTabCategory = (e) => {
-    if (user?.email && e.cc) {
-      const escapedEmail = user.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const regex = new RegExp(`\\b${escapedEmail}\\b`, 'i');
-      if (regex.test(e.cc)) {
-        return 'IMPORTANT';
-      }
-    }
     const cat = (e.category || 'ALL').toUpperCase();
+    if (cat === 'IMPORTANT') return 'ALL';
     return cat === 'PRIMARY' ? 'ALL' : cat;
   };
 
   const visibleEmails = emails.filter(
     (e) => {
       const matchesTab = isCategoryTab
-        ? (activeTab === 'ALL' || getTabCategory(e) === activeTab)
+        ? (activeTab === 'ALL'
+            ? true
+            : activeTab === 'IMPORTANT'
+              ? (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false)
+              : getTabCategory(e) === activeTab)
         : true;
       return matchesTab &&
         (typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true);
@@ -162,6 +161,12 @@ const Inbox = ({ searchQuery }) => {
     const stateUid = location.state?.openEmailUid;
     const stateEmail = location.state?.openEmail;
     if (stateUid !== undefined && stateUid !== null) {
+      if (String(lastDeepLinkedOpenRef.current) !== String(stateUid)) {
+        lastDeepLinkedOpenRef.current = String(stateUid);
+        if (stateEmail && recordEmailOpen) {
+          recordEmailOpen(stateEmail);
+        }
+      }
       setSelectedEmailUid(stateUid);
       if (stateEmail) setSelectedEmailOverride(stateEmail);
       if (stateEmail && !stateEmail.isRead && handleMarkRead) {
@@ -169,13 +174,16 @@ const Inbox = ({ searchQuery }) => {
       }
       navigate(location.pathname, { replace: true, state: {} });
     }
-  }, [location.state, location.pathname, handleMarkRead, navigate]);
+  }, [location.state, location.pathname, handleMarkRead, navigate, recordEmailOpen]);
 
   useEffect(() => {
     const handleOpenEmail = (e) => {
       const email = e.detail?.email;
       const uid = e.detail?.uid;
       if (uid !== undefined && uid !== null) {
+        if (String(selectedEmailUid) !== String(uid) && email && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailUid(uid);
         if (email) setSelectedEmailOverride(email);
         if (email && !email.isRead && handleMarkRead) {
@@ -185,7 +193,7 @@ const Inbox = ({ searchQuery }) => {
     };
     window.addEventListener('bnx-open-email', handleOpenEmail);
     return () => window.removeEventListener('bnx-open-email', handleOpenEmail);
-  }, [handleMarkRead]);
+  }, [handleMarkRead, recordEmailOpen, selectedEmailUid]);
 
   useEffect(() => {
     const handleShortcutAction = (e) => {
@@ -222,6 +230,10 @@ const Inbox = ({ searchQuery }) => {
   }, [selectedEmailUid, selectedIds, currentFolder, handleMoveToTrash, handleArchive]);
 
   const handleSelectEmail = (email) => {
+    const targetUid = email?.uid ?? email?.id;
+    if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailOverride(null);
     setSelectedEmailUid(email.uid);
     const unread = typeof isEmailRead === 'function'
@@ -394,6 +406,10 @@ const Inbox = ({ searchQuery }) => {
       visibilityFolder={activeTab === 'IMPORTANT' ? 'important' : currentFolder}
       emailList={sortedEmails}
       onNavigate={(email) => {
+        const targetUid = email?.uid ?? email?.id;
+        if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(email.uid);
         const unread = typeof isEmailRead === 'function'

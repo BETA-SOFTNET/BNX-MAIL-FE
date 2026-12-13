@@ -15,7 +15,7 @@ const Unread = ({ searchQuery }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, unreadCounts, isEmailRead } = useMail();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, unreadCounts, isEmailRead, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -65,6 +65,9 @@ const Unread = ({ searchQuery }) => {
       const emailToOpen = event?.detail?.email;
       if (!emailToOpen) return;
       const uidStr = String(emailToOpen.uid ?? emailToOpen.id ?? '');
+      if (String(selectedEmailUid) !== uidStr && recordEmailOpen) {
+        recordEmailOpen(emailToOpen);
+      }
       setSelectedEmailOverride(emailToOpen);
       if (uidStr) setSelectedEmailUid(uidStr);
       if ((!emailToOpen.isRead && !emailToOpen.read) && uidStr) {
@@ -73,7 +76,7 @@ const Unread = ({ searchQuery }) => {
     };
     window.addEventListener("bnx-open-email", handleBnxOpenEmail);
     return () => window.removeEventListener("bnx-open-email", handleBnxOpenEmail);
-  }, [handleMarkRead]);
+  }, [handleMarkRead, recordEmailOpen, selectedEmailUid]);
 
   const visibleEmails = unreadEmails.filter((e) =>
     typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true
@@ -103,6 +106,9 @@ const Unread = ({ searchQuery }) => {
 
   const handleSelectEmail = (email) => {
     const uidStr = String(email.uid ?? email.id ?? '');
+    if (String(selectedEmailUid) !== uidStr && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailOverride(email);
     setSelectedEmailUid(uidStr);
     if (!email.isRead && !email.read) {
@@ -132,6 +138,10 @@ const Unread = ({ searchQuery }) => {
     <EmailDetails
       emailList={visibleEmails}
       onNavigate={(email) => {
+        const uidStr = String(email?.uid ?? email?.id ?? '');
+        if (String(selectedEmailUid) !== uidStr && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(email);
         setSelectedEmailUid(email.uid);
         if (!email.isRead && !email.read) {

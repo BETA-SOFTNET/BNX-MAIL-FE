@@ -19,7 +19,7 @@ const AllMail = ({ searchQuery }) => {
   const navigate = useNavigate();
   const { labelId } = useParams();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, fetchLabelEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleSnooze, labels, currentFolder, handleArchive, handleUnarchive, openCompose, matchesDateFilter } = useMail();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, fetchLabelEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleSnooze, labels, currentFolder, handleArchive, handleUnarchive, openCompose, matchesDateFilter, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -188,8 +188,12 @@ const AllMail = ({ searchQuery }) => {
       if (emailToOpen.folderName?.toLowerCase() === "drafts" || emailToOpen.folderName?.toLowerCase() === "draft") {
         openCompose({ draft: emailToOpen });
       } else {
+        const rowId = `${emailToOpen.uid}__${emailToOpen.folderName || ''}`;
+        if (String(selectedEmailUid) !== rowId && recordEmailOpen) {
+          recordEmailOpen(emailToOpen);
+        }
         setSelectedEmailOverride(emailToOpen);
-        if (emailToOpen.uid) setSelectedEmailUid(`${emailToOpen.uid}__${emailToOpen.folderName || ''}`);
+        if (emailToOpen.uid) setSelectedEmailUid(rowId);
         if (!emailToOpen.isRead && emailToOpen.uid) {
           handleMarkRead(emailToOpen.uid);
         }
@@ -197,14 +201,18 @@ const AllMail = ({ searchQuery }) => {
     };
     window.addEventListener("bnx-open-email", handleBnxOpenEmail);
     return () => window.removeEventListener("bnx-open-email", handleBnxOpenEmail);
-  }, [openCompose, handleMarkRead]);
+  }, [openCompose, handleMarkRead, recordEmailOpen, selectedEmailUid]);
 
   const handleSelectEmail = (email) => {
     if (email.folderName?.toLowerCase() === "drafts" || email.folderName?.toLowerCase() === "draft") {
       openCompose({ draft: email });
     } else {
+      const rowId = `${email.uid}__${email.folderName || ''}`;
+      if (String(selectedEmailUid) !== rowId && recordEmailOpen) {
+        recordEmailOpen(email);
+      }
       setSelectedEmailOverride(null);
-      setSelectedEmailUid(`${email.uid}__${email.folderName || ''}`);
+      setSelectedEmailUid(rowId);
       if (!email.isRead) {
         handleMarkRead(email.uid);
       }
@@ -234,6 +242,10 @@ const AllMail = ({ searchQuery }) => {
 <EmailDetails
       emailList={visibleEmails}
       onNavigate={(email) => {
+        const rowId = `${email.uid}__${email.folderName || ''}`;
+        if (String(selectedEmailUid) !== rowId && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(email.uid);
         if (!email.isRead && !email.read) {

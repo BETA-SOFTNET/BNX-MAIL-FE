@@ -2,6 +2,7 @@ import { useTranslation } from "../context/LanguageContext";
 import React, { useEffect, useState, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { useMail } from "../context/MailContext";
+import { useAuth } from "../context/AuthContext";
 import { MdLabelImportant } from "react-icons/md";
 import EmailList from "../components/EmailList";
 import EmailDetails from "../components/EmailDetails";
@@ -9,6 +10,7 @@ import { useTheme } from "../context/ThemeContext";
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
 import { getDraftAttachments } from "../utils/draftAttachmentStorage";
+import { isExcludedFromImportant } from "../utils/importantStorage";
 
 const isDraftEmail = (email) => {
   if (!email) return false;
@@ -20,6 +22,7 @@ const Important = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
+  const { user } = useAuth();
   const { theme, readingPaneMode } = useTheme();
   const {
     emails,
@@ -30,6 +33,7 @@ const Important = ({ searchQuery }) => {
     handleToggleStar,
     handleToggleImportant,
     isEmailImportant,
+    recordEmailOpen,
     handleMoveToTrash,
     handleMarkRead,
     handleApplyLabel,
@@ -68,6 +72,9 @@ const Important = ({ searchQuery }) => {
       const email = e.detail?.email;
       const uid = e.detail?.uid;
       if (uid !== undefined && uid !== null) {
+        if (String(selectedEmailUid) !== String(uid) && email && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailUid(uid);
         if (email) setSelectedEmailOverride(email);
         if (email && !email.isRead && handleMarkRead) {
@@ -77,7 +84,7 @@ const Important = ({ searchQuery }) => {
     };
     window.addEventListener('bnx-open-email', handleOpenEmail);
     return () => window.removeEventListener('bnx-open-email', handleOpenEmail);
-  }, [handleMarkRead]);
+  }, [handleMarkRead, recordEmailOpen, selectedEmailUid]);
 
   useEffect(() => {
     const handleShortcutAction = (e) => {
@@ -118,9 +125,11 @@ const Important = ({ searchQuery }) => {
   }, [fetchEmails]);
 
   const visibleEmails = emails.filter((e) => {
+    if (isExcludedFromImportant(e, user)) return false;
+
     const isItemImportant = typeof isEmailImportant === 'function'
       ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'important')
-      : Boolean(e.isImportant || e.important);
+      : false;
     if (!isItemImportant) return false;
 
     return typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true;
@@ -192,6 +201,10 @@ const Important = ({ searchQuery }) => {
       openCompose({ draft: enrichedEmail });
       return;
     }
+    const targetUid = email.uid ?? email.id;
+    if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+      recordEmailOpen(email);
+    }
     setSelectedEmailOverride(null);
     setSelectedEmailUid(email.uid);
     const unread = typeof isEmailRead === 'function'
@@ -232,6 +245,10 @@ const Important = ({ searchQuery }) => {
       visibilityFolder="important"
       emailList={sortedEmails}
       onNavigate={(email) => {
+        const targetUid = email.uid ?? email.id;
+        if (String(selectedEmailUid) !== String(targetUid) && recordEmailOpen) {
+          recordEmailOpen(email);
+        }
         setSelectedEmailOverride(null);
         setSelectedEmailUid(email.uid);
         const unread = typeof isEmailRead === 'function'
@@ -304,6 +321,7 @@ const Important = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
+        totalEmailsOverride={sortedEmails.length}
       />
     </div>
   );
