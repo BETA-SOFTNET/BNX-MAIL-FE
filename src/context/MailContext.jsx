@@ -45,6 +45,7 @@ import {
     updateStoredImportantEmailReadState,
     isEmailClassifiedImportant,
     getImportantLookupKeys,
+    isEligibleForImportantOption,
     getCanonicalReadFolder,
     matchesReadOverrideSet,
     addToReadOverrideSet,
@@ -1202,6 +1203,12 @@ export const MailProvider = ({ children }) => {
         return isEmailClassifiedImportant(strUid, resolvedFolder, email, activeUser, importantIdsRef.current);
     }, [getEffectiveUserIdentity]);
 
+    const isEmailImportantEligible = useCallback((email, folder = '') => {
+        if (!email || typeof email !== 'object') return false;
+        const activeUser = getEffectiveUserIdentity();
+        return isEligibleForImportantOption(email, activeUser, folder || email?.folderName || currentFolderRef.current || '');
+    }, [getEffectiveUserIdentity]);
+
     const computeImportantUnreadCount = useCallback((overrideImportantList = null) => {
         const activeUser = getEffectiveUserIdentity();
         const activeEmail = normalizeEmailKey(activeUser?.email || activeUser || getActiveEmail());
@@ -1317,11 +1324,38 @@ export const MailProvider = ({ children }) => {
         const strUid = String(uid ?? emailObj?.uid ?? emailObj?.id ?? '');
         if (!strUid) return false;
 
-        if (emailObj && isExcludedFromImportant(emailObj, activeUser)) {
-            return false;
+        let resolvedEmail = emailObj || emailsRef.current.find(m => String(m.uid ?? m.id) === strUid);
+        if (!resolvedEmail && pagesCache.current) {
+            const pref = [String(folder || currentFolderRef.current || '').toLowerCase(), 'inbox', 'important', 'sent', 'all-mail', 'allmail', 'starred'];
+            for (const fk of pref) {
+                if (!fk || !pagesCache.current[fk]) continue;
+                for (const p of Object.keys(pagesCache.current[fk])) {
+                    const list = pagesCache.current[fk][p];
+                    if (Array.isArray(list)) {
+                        const match = list.find(m => String(m.uid ?? m.id) === strUid);
+                        if (match) {
+                            resolvedEmail = match;
+                            break;
+                        }
+                    }
+                }
+                if (resolvedEmail) break;
+            }
         }
 
-        const targetFolder = folder || emailObj?.folderName || currentFolderRef.current || 'INBOX';
+        const targetFolder = folder || resolvedEmail?.folderName || currentFolderRef.current || 'INBOX';
+        if (resolvedEmail) {
+            if (!isEligibleForImportantOption(resolvedEmail, activeUser, targetFolder)) {
+                return false;
+            }
+        } else {
+            const normTarget = normalizeFolderName(targetFolder);
+            if (!['inbox', 'important', 'all-inbox', 'allinbox', 'unread'].includes(normTarget)) {
+                return false;
+            }
+        }
+
+        emailObj = resolvedEmail;
         const targetCanon = getCanonicalReadFolder(targetFolder, emailObj);
         const targetMid = normalizeMessageId(emailObj?.messageId);
         const currentStatus = isEmailImportant(strUid, emailObj, targetFolder);
@@ -7540,6 +7574,7 @@ return (
         starredIds,
         handleToggleImportant,
         isEmailImportant,
+        isEmailImportantEligible,
         importantIds,
         recordEmailOpen,
         pinnedIds,
@@ -7638,6 +7673,7 @@ export const useMail = () => {
             starredIds: new Set(),
             handleToggleImportant: async () => false,
             isEmailImportant: () => false,
+            isEmailImportantEligible: () => false,
             importantIds: new Set(),
             recordEmailOpen: () => null,
             pinnedIds: new Set(),

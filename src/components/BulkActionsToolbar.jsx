@@ -2,6 +2,7 @@ import { useTranslation } from "../context/LanguageContext";
 import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useMail } from "../context/MailContext";
+import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import {
   MdArchive,
@@ -36,6 +37,7 @@ import {
   resolveViewFolderForVisibility,
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
+import { isEligibleForImportantOption } from "../utils/importantStorage";
 
 const BulkActionsToolbar = ({
   selectedIds,
@@ -45,6 +47,7 @@ const BulkActionsToolbar = ({
   visibilityFolder = null,
 }) => {
   const { t } = useTranslation();
+  const { user } = useAuth();
   const { theme, sidebarPreferences, customLabelPreferences, labelPrefsVersion } = useTheme();
   const {
     labels,
@@ -72,6 +75,7 @@ const BulkActionsToolbar = ({
     handleUnpinEmails,
     pinnedIds,
     isEmailImportant,
+    isEmailImportantEligible,
     handleToggleImportant
   } = useMail();
 
@@ -272,19 +276,33 @@ const BulkActionsToolbar = ({
     setSelectedIds(new Set());
   }, [uniqueSelectedEmails, allSelectedArePinned, handleUnpinEmails, handlePinEmails, setSelectedIds]);
 
-  // Check if all selected emails are currently important
-  const allSelectedAreImportant = useMemo(() => {
-    if (!uniqueSelectedEmails.length || !isEmailImportant) return false;
-    return uniqueSelectedEmails.every((e) => isEmailImportant(e.uid ?? e.id, e, e.folderName || folder));
-  }, [uniqueSelectedEmails, isEmailImportant, folder]);
+  // Filter selected emails eligible for Important (only received Inbox emails; exclude outgoing Sent/Reply/Forward & non-Inbox)
+  const eligibleImportantEmails = useMemo(() => {
+    if (!uniqueSelectedEmails.length) return [];
+    const viewFolder = activeVisibilityFolder || folder || '';
+    return uniqueSelectedEmails.filter((e) => {
+      if (typeof isEmailImportantEligible === 'function') {
+        return isEmailImportantEligible(e, viewFolder);
+      }
+      return isEligibleForImportantOption(e, user, viewFolder);
+    });
+  }, [uniqueSelectedEmails, isEmailImportantEligible, activeVisibilityFolder, folder, user]);
 
-  // Bulk Important / Not Important
+  const hasEligibleImportantTarget = eligibleImportantEmails.length > 0;
+
+  // Check if all eligible selected emails are currently important
+  const allSelectedAreImportant = useMemo(() => {
+    if (!eligibleImportantEmails.length || !isEmailImportant) return false;
+    return eligibleImportantEmails.every((e) => isEmailImportant(e.uid ?? e.id, e, e.folderName || folder));
+  }, [eligibleImportantEmails, isEmailImportant, folder]);
+
+  // Bulk Important / Not Important (never applies to outgoing/non-Inbox messages)
   const handleBulkImportant = useCallback(async (markImportant) => {
     setShowMoreMenu(false);
-    if (!uniqueSelectedEmails.length) return;
+    if (!eligibleImportantEmails.length) return;
     toast.loading(markImportant ? "Marking as important..." : "Marking as not important...", { id: "bulk-important" });
     try {
-      await Promise.all(uniqueSelectedEmails.map((e) =>
+      await Promise.all(eligibleImportantEmails.map((e) =>
         handleToggleImportant?.(e.uid ?? e.id, e.folderName || folder, e, markImportant)
       ));
       setSelectedIds(new Set());
@@ -292,7 +310,7 @@ const BulkActionsToolbar = ({
     } catch (err) {
       toast.error("Failed to update importance", { id: "bulk-important" });
     }
-  }, [uniqueSelectedEmails, handleToggleImportant, folder, setSelectedIds]);
+  }, [eligibleImportantEmails, handleToggleImportant, folder, setSelectedIds]);
 
   // Bulk Archive
   const handleBulkArchive = useCallback(async () => {
@@ -971,23 +989,25 @@ const BulkActionsToolbar = ({
                   </div>
                 )}
 
-                {/* Mark as important / not important */}
-                {allSelectedAreImportant ? (
-                  <button
-                    onClick={() => handleBulkImportant(false)}
-                    onMouseEnter={() => { setShowSnoozeSub(false); setShowLabelSub(false); }}
-                    className="w-full px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-center gap-2.5 text-gray-700 dark:text-gray-300 cursor-pointer"
-                  >
-                    <MdLabelImportantOutline size={16} className="text-gray-400" /> {t("common.mark_not_important", "Mark as not important")}
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleBulkImportant(true)}
-                    onMouseEnter={() => { setShowSnoozeSub(false); setShowLabelSub(false); }}
-                    className="w-full px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-center gap-2.5 text-gray-700 dark:text-gray-300 cursor-pointer"
-                  >
-                    <MdLabelImportant size={16} className="text-yellow-500" /> {t("common.mark_important", "Mark as important")}
-                  </button>
+                {/* Mark as important / not important (only for eligible received Inbox emails) */}
+                {hasEligibleImportantTarget && (
+                  allSelectedAreImportant ? (
+                    <button
+                      onClick={() => handleBulkImportant(false)}
+                      onMouseEnter={() => { setShowSnoozeSub(false); setShowLabelSub(false); }}
+                      className="w-full px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-center gap-2.5 text-gray-700 dark:text-gray-300 cursor-pointer"
+                    >
+                      <MdLabelImportantOutline size={16} className="text-gray-400" /> {t("common.mark_not_important", "Mark as not important")}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => handleBulkImportant(true)}
+                      onMouseEnter={() => { setShowSnoozeSub(false); setShowLabelSub(false); }}
+                      className="w-full px-4 py-2 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors flex items-center gap-2.5 text-gray-700 dark:text-gray-300 cursor-pointer"
+                    >
+                      <MdLabelImportant size={16} className="text-yellow-500" /> {t("common.mark_important", "Mark as important")}
+                    </button>
+                  )
                 )}
 
                 {/* Unsubscribe */}

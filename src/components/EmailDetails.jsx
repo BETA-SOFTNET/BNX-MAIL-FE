@@ -12,6 +12,7 @@ import {
   resolveViewFolderForVisibility,
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
+import { isEligibleForImportantOption } from "../utils/importantStorage";
 
 const Size = Quill.import('attributors/style/size');
 Size.whitelist = [
@@ -189,7 +190,7 @@ const EmailDetails = ({
   const { sentNotifications } = useNotificationPreferences();
   const { user } = useAuth();
   const { t } = useTranslation();
-  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, handleToggleImportant, startUndoSend } = useMail();
+  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, startUndoSend } = useMail();
 
   const [prefsTick, setPrefsTick] = useState(0);
   useEffect(() => {
@@ -250,10 +251,20 @@ const EmailDetails = ({
   }, [isTrashMode, isSpamMode]);
   const snoozeAction = onSnooze || contextHandleSnooze;
   const unsnoozeAction = onUnsnooze || contextHandleUnsnooze;
+  const canUseImportantOption = useMemo(() => {
+    if (!email || isTrashMode || isSpamMode || isScheduledMode) return false;
+    const viewFolder = activeVisibilityFolder || currentFolder || '';
+    if (typeof isEmailImportantEligible === 'function') {
+      return isEmailImportantEligible(email, viewFolder);
+    }
+    return isEligibleForImportantOption(email, user, viewFolder);
+  }, [email, isTrashMode, isSpamMode, isScheduledMode, activeVisibilityFolder, currentFolder, isEmailImportantEligible, user]);
+
   const isStarred = typeof isEmailStarred === 'function' ? isEmailStarred(email?.uid ?? email?.id, email?.folderName || currentFolder, email) : Boolean(email?.starred || email?.isStarred);
-  const isImportant = typeof isEmailImportant === 'function' ? isEmailImportant(email?.uid ?? email?.id, email, email?.folderName || currentFolder) : Boolean(email?.isImportant || email?.important);
+  const isImportant = canUseImportantOption && (typeof isEmailImportant === 'function' ? isEmailImportant(email?.uid ?? email?.id, email, email?.folderName || currentFolder) : Boolean(email?.isImportant || email?.important));
 
   const handleImportantClick = () => {
+    if (!canUseImportantOption) return;
     const targetUid = email?.uid ?? email?.id;
     const targetFolder = email?.folderName || currentFolder || 'INBOX';
     if (handleToggleImportant) {
@@ -2747,19 +2758,21 @@ const EmailDetails = ({
                 />
               </button>
 
-              <button
-                type="button"
-                onClick={handleImportantClick}
-                className="p-2 rounded-full cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                title={isImportant ? t("common.mark_not_important", "Important (click to mark not important)") : t("common.mark_important", "Not important (click to mark important)")}
-                aria-label={isImportant ? "Mark as not important" : "Mark as important"}
-              >
-                {isImportant ? (
-                  <MdLabelImportant size={20} className="text-yellow-500 fill-current drop-shadow-sm" />
-                ) : (
-                  <MdLabelImportantOutline size={20} className="text-gray-400 dark:text-gray-500 hover:text-yellow-500" />
-                )}
-              </button>
+              {canUseImportantOption && (
+                <button
+                  type="button"
+                  onClick={handleImportantClick}
+                  className="p-2 rounded-full cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                  title={isImportant ? t("common.mark_not_important", "Important (click to mark not important)") : t("common.mark_important", "Not important (click to mark important)")}
+                  aria-label={isImportant ? "Mark as not important" : "Mark as important"}
+                >
+                  {isImportant ? (
+                    <MdLabelImportant size={20} className="text-yellow-500 fill-current drop-shadow-sm" />
+                  ) : (
+                    <MdLabelImportantOutline size={20} className="text-gray-400 dark:text-gray-500 hover:text-yellow-500" />
+                  )}
+                </button>
+              )}
 
               <div className="relative" ref={snoozeRef}>
                 <button
@@ -3466,20 +3479,22 @@ const EmailDetails = ({
                     )}
                   </button>
 
-                  {/* Important Button */}
-                  <button
-                    type="button"
-                    onClick={handleImportantClick}
-                    className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200 transition-colors cursor-pointer"
-                    title={isImportant ? t("common.mark_not_important", "Important (click to mark not important)") : t("common.mark_important", "Not important (click to mark important)")}
-                    aria-label={isImportant ? "Mark as not important" : "Mark as important"}
-                  >
-                    {isImportant ? (
-                      <MdLabelImportant size={18} className="text-yellow-500 fill-current drop-shadow-xs" />
-                    ) : (
-                      <MdLabelImportantOutline size={18} className="text-gray-400 dark:text-gray-500 hover:text-yellow-500" />
-                    )}
-                  </button>
+                  {/* Important Button (only shown for eligible received Inbox messages) */}
+                  {canUseImportantOption && (
+                    <button
+                      type="button"
+                      onClick={handleImportantClick}
+                      className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200 transition-colors cursor-pointer"
+                      title={isImportant ? t("common.mark_not_important", "Important (click to mark not important)") : t("common.mark_important", "Not important (click to mark important)")}
+                      aria-label={isImportant ? "Mark as not important" : "Mark as important"}
+                    >
+                      {isImportant ? (
+                        <MdLabelImportant size={18} className="text-yellow-500 fill-current drop-shadow-xs" />
+                      ) : (
+                        <MdLabelImportantOutline size={18} className="text-gray-400 dark:text-gray-500 hover:text-yellow-500" />
+                      )}
+                    </button>
+                  )}
 
                   {/* Add Reaction Button */}
                   <div className="relative" ref={reactionMenuRef}>

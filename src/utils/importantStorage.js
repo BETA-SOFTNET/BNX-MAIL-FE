@@ -91,6 +91,7 @@ export const buildAccountAddressSet = (userOrEmail, extraAddresses = null) => {
     }
     if (typeof target === 'object') {
       addAddr(target.email);
+      addAddr(target.recoveryEmail);
       addAddr(target.username);
       addAddr(target.mailboxEmail);
       addAddr(target.resolvedMailboxEmail);
@@ -331,6 +332,30 @@ export const isExcludedFromImportant = (email, userOrEmail = null) => {
   }
 
   return false;
+};
+
+export const isEligibleForImportantOption = (email, userOrEmail = null, folder = '') => {
+  if (!email || typeof email !== 'object') return false;
+
+  if (isExcludedFromImportant(email, userOrEmail)) {
+    return false;
+  }
+
+  const nonInboxFolders = ['sent', 'draft', 'scheduled', 'outbox', 'trash', 'spam', 'archive', 'snoozed'];
+  const normViewFolder = folder ? normalizeFolderName(folder, email) : '';
+  if (normViewFolder && nonInboxFolders.includes(normViewFolder)) {
+    return false;
+  }
+
+  // Require received Inbox classification (either explicit INBOX/Important/Unread metadata or absent folderName in non-excluded folder)
+  if (email.folderName) {
+    const normEmailFolder = normalizeFolderName(email.folderName, email);
+    if (!['inbox', 'important', 'all-inbox', 'allinbox', 'unread'].includes(normEmailFolder)) {
+      return false;
+    }
+  }
+
+  return true;
 };
 
 export const getStoredImportantIds = (userOrEmail) => {
