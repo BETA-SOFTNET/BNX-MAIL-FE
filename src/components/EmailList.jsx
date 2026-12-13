@@ -46,6 +46,7 @@ const EmailList = ({
   isTrash = false,
   isScheduled = false,
   isSpam = false,
+  totalEmailsOverride,
 }) => {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -109,9 +110,12 @@ const EmailList = ({
 
   // Pagination logic
   const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder);
+  const resolvedTotal = totalEmailsOverride !== undefined && totalEmailsOverride !== null
+    ? totalEmailsOverride
+    : totalEmails;
   const effectiveTotal = isClientPaginated
     ? emails.length
-    : Math.max(totalEmails || 0, emails.length);
+    : Math.max(resolvedTotal || 0, emails.length);
   const totalPages = Math.ceil(effectiveTotal / emailsPerPage) || 1;
   const safeCurrentPage = Math.min(Math.max(1, currentPage || 1), totalPages);
   const startIndex = (safeCurrentPage - 1) * emailsPerPage;

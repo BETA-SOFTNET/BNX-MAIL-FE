@@ -16,7 +16,7 @@ const Snoozed = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme, readingPaneMode } = useTheme();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
   const { user } = useAuth();
   const {
     emails,
@@ -24,6 +24,7 @@ const Snoozed = ({ searchQuery }) => {
     isRefreshing,
     fetchError,
     totalEmails,
+    currentPage,
     dateFilter,
     fetchEmails,
     refreshEmails,
@@ -93,6 +94,38 @@ const Snoozed = ({ searchQuery }) => {
       typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true
     );
   }, [emails, user?.email, matchesDateFilter]);
+
+  const effectiveSnoozedTotal = useMemo(() => {
+    if (dateFilter && dateFilter !== 'ALL') {
+      return visibleEmails.length;
+    }
+    if ((currentPage || 1) === 1 && visibleEmails.length < (emailsPerPage || 20)) {
+      return visibleEmails.length;
+    }
+    return Math.max(totalEmails || 0, visibleEmails.length);
+  }, [dateFilter, currentPage, emailsPerPage, totalEmails, visibleEmails.length]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set();
+      visibleEmails.forEach((e) => {
+        if (e._rowKey) {
+          validKeys.add(e._rowKey);
+          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
+        }
+        validKeys.add(`${e.uid}__${e.folderName || ''}`);
+        validKeys.add(String(e.uid));
+      });
+      const next = new Set();
+      prev.forEach((id) => {
+        if (validKeys.has(String(id))) {
+          next.add(id);
+        }
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [visibleEmails]);
 
   const baseSelectedEmail = selectedEmailOverride || visibleEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid));
   const selectedEmail = baseSelectedEmail ? {
@@ -209,7 +242,7 @@ const Snoozed = ({ searchQuery }) => {
           className="ml-2 text-xs font-normal"
           style={{ color: theme.subText }}
         >
-          ({dateFilter && dateFilter !== 'ALL' ? visibleEmails.length : Math.max(totalEmails || 0, visibleEmails.length)})
+          ({effectiveSnoozedTotal})
         </span>
       </h2>
       <button
@@ -246,6 +279,7 @@ const Snoozed = ({ searchQuery }) => {
       ) : (
         <EmailList
           emails={visibleEmails}
+          totalEmailsOverride={effectiveSnoozedTotal}
           selectedEmailId={selectedEmailUid}
           onSelectEmail={handleSelectEmail}
           onStar={(uid) => handleToggleStar(uid, "snoozed")}

@@ -2301,7 +2301,7 @@ export const MailProvider = ({ children }) => {
         let calculatedTotal = normalizedEmails.length;
         if (['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled'].includes(folderKey)) {
             calculatedTotal = normalizedEmails.length;
-        } else if (folderKey === 'snoozed' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
+        } else if (folderKey === 'snoozed' && targetPage === 1 && (!data?.hasMore || normalizedEmails.length < limit)) {
             calculatedTotal = normalizedEmails.length;
         } else if (folderKey === 'unread' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
             calculatedTotal = normalizedEmails.length;
