@@ -362,6 +362,62 @@ export const isMailboxAuthError = (error) => {
     );
 };
 
+// Track temporary per-account IMAP connection-limit cooldowns (e.g., Dovecot mail_max_userip_connections=10)
+const imapCooldownUntilByAccount = new Map();
+
+export const isImapConnectionLimitError = (error) => {
+    if (!error) return false;
+    const status = error?.response?.status;
+    const data = error?.response?.data || {};
+    const code = String(data?.errorCode || data?.data?.errorCode || '').toUpperCase();
+    if (code === 'IMAP_CONNECTION_LIMIT') return true;
+    const rawMsg = [
+        data?.message,
+        data?.error,
+        data?.data?.message,
+        error?.message
+    ].filter(Boolean).join(' ').toLowerCase();
+    if (
+        rawMsg.includes('mail_max_userip_connections') ||
+        rawMsg.includes('maximum number of connections') ||
+        rawMsg.includes('too many simultaneous connections') ||
+        rawMsg.includes('connection limit reached') ||
+        (status === 503 && rawMsg.includes('imap'))
+    ) {
+        return true;
+    }
+    return false;
+};
+
+export const notifyImapRateLimitCooldown = (email = null, cooldownMs = 15000) => {
+    const key = normalizeEmailKey(email || getActiveEmail()) || '__default__';
+    const nextUntil = Date.now() + Math.max(1000, cooldownMs);
+    const prevUntil = imapCooldownUntilByAccount.get(key) || 0;
+    if (nextUntil > prevUntil) {
+        imapCooldownUntilByAccount.set(key, nextUntil);
+    }
+};
+
+export const getImapCooldownRemainingMs = (email = null) => {
+    const key = normalizeEmailKey(email || getActiveEmail()) || '__default__';
+    const until = imapCooldownUntilByAccount.get(key) || 0;
+    const remaining = until - Date.now();
+    if (remaining <= 0) {
+        imapCooldownUntilByAccount.delete(key);
+        return 0;
+    }
+    return remaining;
+};
+
+export const clearImapCooldown = (email = null) => {
+    if (!email) {
+        imapCooldownUntilByAccount.clear();
+        return;
+    }
+    const key = normalizeEmailKey(email) || '__default__';
+    imapCooldownUntilByAccount.delete(key);
+};
+
 export const isTerminalAuthError = (error) => {
     if (!error) return false;
     if (error.isTerminalAuthFailure || error.isSessionExpired) return true;
@@ -925,10 +981,15 @@ api.interceptors.response.use(
                 errMsg.includes('ERR_CONNECTION_CLOSED') ||
                 errMsg.includes('ERR_CONNECTION_ABORTED')
             );
-        const isServerUnavailable = status === 502 || status === 503 || status === 504;
+        const isImapLimit = isImapConnectionLimitError(error);
+        if (isImapLimit) {
+            notifyImapRateLimitCooldown(getActiveEmail(), 15000);
+        }
+
+        const isServerUnavailable = !isImapLimit && (status === 502 || status === 503 || status === 504);
 
         const elapsedMs = originalRequest?._requestStartedAt ? (Date.now() - originalRequest._requestStartedAt) : 0;
-        const canRetryThisError = isNetworkOrHttp2Error || isServerUnavailable || (isTimeout && elapsedMs < 25000);
+        const canRetryThisError = !isImapLimit && (isNetworkOrHttp2Error || isServerUnavailable || (isTimeout && elapsedMs < 25000));
 
         if (originalRequest && isGetRequest && !isAuthReq && !originalRequest.skipRetry && !sessionInvalidated && !originalRequest.signal?.aborted && canRetryThisError) {
             const retryCount = originalRequest._retryCount || 0;

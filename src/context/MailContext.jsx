@@ -1,5 +1,5 @@
 import React, { createContext, useState, useContext, useEffect, useCallback, useRef } from 'react';
-import { mailAPI, api, isSessionInvalidated, isMailboxAuthError, isTerminalAuthError } from '../services/api';
+import { mailAPI, api, isSessionInvalidated, isMailboxAuthError, isTerminalAuthError, isImapConnectionLimitError, getImapCooldownRemainingMs, clearImapCooldown } from '../services/api';
 import { API_ENDPOINTS } from '../Data/constants';
 import { useAuth } from './AuthContext';
 import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
@@ -483,6 +483,9 @@ const createCancelError = (message = 'canceled') => {
 
 const formatMailFetchError = (error, fallbackMsg = 'Failed to load emails') => {
     if (!error) return fallbackMsg;
+    if (isImapConnectionLimitError(error)) {
+        return 'Mailbox server is temporarily busy (connection limit reached). Retrying shortly.';
+    }
     const code = String(error?.code || '').toUpperCase();
     const msg = String(error?.message || '');
     if (code === 'ERR_NETWORK_OFFLINE') {
@@ -505,6 +508,39 @@ const formatMailFetchError = (error, fallbackMsg = 'Failed to load emails') => {
         return 'Server took too long to respond. Please retry.';
     }
     return error?.response?.data?.message || msg || fallbackMsg;
+};
+
+const runWithConcurrency = async (taskFns = [], maxConcurrent = 2, signal = null) => {
+    if (!Array.isArray(taskFns) || taskFns.length === 0) return [];
+    const results = new Array(taskFns.length);
+    let nextIndex = 0;
+    let abortedOrLimitedError = null;
+    const workerCount = Math.min(Math.max(1, maxConcurrent), taskFns.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+        while (true) {
+            if (abortedOrLimitedError) return;
+            if (signal?.aborted) {
+                abortedOrLimitedError = createCancelError('canceled');
+                return;
+            }
+            const idx = nextIndex++;
+            if (idx >= taskFns.length) return;
+            try {
+                results[idx] = await taskFns[idx]();
+            } catch (err) {
+                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) {
+                    abortedOrLimitedError = err;
+                    return;
+                }
+                throw err;
+            }
+        }
+    });
+
+    await Promise.all(workers);
+    if (abortedOrLimitedError) throw abortedOrLimitedError;
+    return results;
 };
 
 const sortEmailsByDateDesc = (list) => {
@@ -643,6 +679,7 @@ export const MailProvider = ({ children }) => {
     const folderFetchedAtRef = useRef(new Map());
     const activeFolderAbortControllerRef = useRef(null);
     const silentFetchAbortControllersRef = useRef(new Map());
+    const silentRefreshQueueRef = useRef(Promise.resolve());
     const activeExplicitFetchIdRef = useRef(0);
 
     const getFolderMutationVersion = useCallback((folder) => {
@@ -1731,54 +1768,14 @@ export const MailProvider = ({ children }) => {
         const startedEmail = normalizeEmailKey(userRef.current?.email || getActiveEmail());
         let mergedEmails = [];
 
-        // Fetch retained core folders (/all-mail covers Inbox, Sent, Drafts, Archive, Snoozed)
-        // AND always fetch Spam, Starred, Important, Scheduled, and Custom Labels across all pages in parallel
-        const allMailPromise = fetchAllPages((p, l, cfg) => mailAPI.getAllMail(p, l, cfg), 200, signal)
-            .catch(err => {
-                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                console.warn('[AllMail] /api/mail/all-mail unavailable, falling back to per-folder full pagination:', err?.message || err);
-                return { success: false, emails: [], error: err };
-            });
-
-        const spamPromise = fetchAllPages((p, l, cfg) => mailAPI.getSpam(p, l, cfg), 200, signal)
-            .catch(err => {
-                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                console.warn('[AllMail] Failed to fetch Spam emails:', err?.message || err);
-                return { success: false, emails: [] };
-            });
-
-        const starredPromise = fetchAllPages((p, l, cfg) => mailAPI.getStarred(p, l, cfg), 200, signal)
-            .catch(err => {
-                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                console.warn('[AllMail] Failed to fetch Starred emails:', err?.message || err);
-                return { success: false, emails: [] };
-            });
-
-        const importantPromise = fetchAllPages((p, l, cfg) => mailAPI.getImportant(p, l, cfg), 200, signal)
-            .catch(err => {
-                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                console.warn('[AllMail] Failed to fetch Important emails:', err?.message || err);
-                return { success: false, emails: [] };
-            });
-
-        const scheduledPromise = mailAPI.getScheduled(signal ? { signal } : {})
-            .catch(err => {
-                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                console.warn('[AllMail] Failed to fetch Scheduled emails:', err?.message || err);
-                return null;
-            });
+        // Fetch retained core folders sequentially/bounded (max 2 concurrent) to prevent Dovecot IMAP connection-limit exhaustion
+        const runSafeAllMailSource = (fn, label) => () => fn().catch(err => {
+            if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
+            console.warn(`[AllMail] Failed to fetch ${label}:`, err?.message || err);
+            return label === 'scheduled' ? null : (label === 'labels' ? [] : { success: false, emails: [], error: err });
+        });
 
         const currentLabels = labelsRef.current;
-        const labelsListPromise = (Array.isArray(currentLabels) && currentLabels.length > 0)
-            ? Promise.resolve(currentLabels)
-            : mailAPI.getLabels(signal ? { signal } : {})
-                .then(r => (r?.data?.success ? (r.data.data || []) : []))
-                .catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
-                    console.warn('[AllMail] Failed to fetch custom labels list:', err?.message || err);
-                    return [];
-                });
-
         const [
             backendAll,
             spamRes,
@@ -1786,14 +1783,20 @@ export const MailProvider = ({ children }) => {
             importantRes,
             scheduledRes,
             resolvedLabels
-        ] = await Promise.all([
-            allMailPromise,
-            spamPromise,
-            starredPromise,
-            importantPromise,
-            scheduledPromise,
-            labelsListPromise
-        ]);
+        ] = await runWithConcurrency([
+            () => fetchAllPages((p, l, cfg) => mailAPI.getAllMail(p, l, cfg), 200, signal).catch(err => {
+                if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
+                console.warn('[AllMail] /api/mail/all-mail unavailable, falling back to per-folder full pagination:', err?.message || err);
+                return { success: false, emails: [], error: err };
+            }),
+            runSafeAllMailSource(() => fetchAllPages((p, l, cfg) => mailAPI.getSpam(p, l, cfg), 200, signal), 'Spam emails'),
+            runSafeAllMailSource(() => fetchAllPages((p, l, cfg) => mailAPI.getStarred(p, l, cfg), 200, signal), 'Starred emails'),
+            runSafeAllMailSource(() => fetchAllPages((p, l, cfg) => mailAPI.getImportant(p, l, cfg), 200, signal), 'Important emails'),
+            runSafeAllMailSource(() => mailAPI.getScheduled(signal ? { signal } : {}), 'scheduled'),
+            runSafeAllMailSource(() => (Array.isArray(currentLabels) && currentLabels.length > 0)
+                ? Promise.resolve(currentLabels)
+                : mailAPI.getLabels(signal ? { signal } : {}).then(r => (r?.data?.success ? (r.data.data || []) : [])), 'labels')
+        ], 2, signal);
 
         if (signal?.aborted) throw createCancelError('canceled');
 
@@ -1820,28 +1823,28 @@ export const MailProvider = ({ children }) => {
                 };
             }));
         } else {
-            const [inboxRes, sentRes, draftRes, archiveRes, snoozedRes] = await Promise.all([
-                fetchAllPages((p, l, cfg) => mailAPI.getInbox(p, l, cfg), 200, signal).catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
+            const [inboxRes, sentRes, draftRes, archiveRes, snoozedRes] = await runWithConcurrency([
+                () => fetchAllPages((p, l, cfg) => mailAPI.getInbox(p, l, cfg), 200, signal).catch(err => {
+                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
                     return { success: false, emails: [], error: err };
                 }),
-                fetchAllPages((p, l, cfg) => mailAPI.getSent(p, l, cfg), 200, signal).catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
+                () => fetchAllPages((p, l, cfg) => mailAPI.getSent(p, l, cfg), 200, signal).catch(err => {
+                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
                     return { success: false, emails: [], error: err };
                 }),
-                fetchAllPages((p, l, cfg) => mailAPI.getDrafts(p, l, cfg), 200, signal).catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
+                () => fetchAllPages((p, l, cfg) => mailAPI.getDrafts(p, l, cfg), 200, signal).catch(err => {
+                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
                     return { success: false, emails: [], error: err };
                 }),
-                fetchAllPages((p, l, cfg) => mailAPI.getArchive(p, l, cfg), 200, signal).catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
+                () => fetchAllPages((p, l, cfg) => mailAPI.getArchive(p, l, cfg), 200, signal).catch(err => {
+                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
                     return { success: false, emails: [], error: err };
                 }),
-                fetchAllPages((p, l, cfg) => mailAPI.getSnoozed(p, l, cfg), 200, signal).catch(err => {
-                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') throw err;
+                () => fetchAllPages((p, l, cfg) => mailAPI.getSnoozed(p, l, cfg), 200, signal).catch(err => {
+                    if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || isImapConnectionLimitError(err)) throw err;
                     return { success: false, emails: [], error: err };
                 })
-            ]);
+            ], 2, signal);
 
             if (!inboxRes.success && !sentRes.success && !draftRes.success && !archiveRes.success && !snoozedRes.success && !spamRes.success && !starredRes.success && !importantRes.success) {
                 throw backendAll.error || inboxRes.error || new Error('Unable to load All Mail messages.');
@@ -1976,9 +1979,9 @@ export const MailProvider = ({ children }) => {
             })));
         }
 
-        // Custom Labels across all pages (batched to avoid request flooding)
+        // Custom Labels across all pages (bounded concurrency to avoid IMAP connection bursts)
         if (Array.isArray(resolvedLabels) && resolvedLabels.length > 0) {
-            const LABEL_BATCH_SIZE = 4;
+            const LABEL_BATCH_SIZE = 2;
             for (let i = 0; i < resolvedLabels.length; i += LABEL_BATCH_SIZE) {
                 const slice = resolvedLabels.slice(i, i + LABEL_BATCH_SIZE);
                 const labelResults = await Promise.all(
@@ -2556,6 +2559,9 @@ export const MailProvider = ({ children }) => {
         if (!activeUser || isAuthRoute() || isSessionInvalidated() || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
         const startedGen = getSessionGeneration();
         const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
+        if (getImapCooldownRemainingMs(startedEmail) > 0) {
+            return;
+        }
         const folderKey = folder.toLowerCase();
         const dedupKeyFolder = normalizeFolderKeyForDedup(folderKey);
         const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
@@ -2568,6 +2574,18 @@ export const MailProvider = ({ children }) => {
             return;
         }
         silentFetchInFlight.current.add(reqKey);
+
+        const runSilentTask = async () => {
+        if (
+            isAuthRoute() ||
+            isSessionInvalidated() ||
+            getSessionGeneration() !== startedGen ||
+            normalizeEmailKey(getActiveEmail()) !== startedEmail ||
+            getImapCooldownRemainingMs(startedEmail) > 0
+        ) {
+            silentFetchInFlight.current.delete(reqKey);
+            return;
+        }
         const silentController = typeof AbortController !== 'undefined' ? new AbortController() : null;
         if (silentController) {
             silentFetchAbortControllersRef.current.set(reqKey, silentController);
@@ -2723,6 +2741,11 @@ export const MailProvider = ({ children }) => {
                 silentFetchAbortControllersRef.current.delete(reqKey);
             }
         }
+        };
+
+        const queued = silentRefreshQueueRef.current.catch(() => { }).then(runSilentTask);
+        silentRefreshQueueRef.current = queued;
+        return queued;
     }, [activeUserKey, limit, getFolderMutationVersion]);
 
     fetchEmailsSilentlyRef.current = fetchEmailsSilently;
@@ -2757,6 +2780,10 @@ export const MailProvider = ({ children }) => {
         const silentKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}`;
 
         if (force) {
+            if (activeFetchInFlight.current.has(reqKey) && isRefreshingRef.current) {
+                return activeFetchInFlight.current.get(reqKey);
+            }
+            clearImapCooldown(startedEmail);
             // Preserve existing cached folder pages until the forced refresh actually succeeds
             setIsRefreshing(true);
             isRefreshingRef.current = true;
@@ -3145,17 +3172,31 @@ export const MailProvider = ({ children }) => {
 
         let isSyncing = false;
         const syncAllMailStatus = async () => {
+            const activeAccountKey = normalizeEmailKey(userRef.current?.email || getActiveEmail());
             if (
                 isSyncing ||
                 isRefreshingRef.current ||
                 activeFetchInFlight.current.size > 0 ||
+                silentFetchInFlight.current.size > 0 ||
                 activeFolderAbortControllerRef.current != null ||
                 isAuthRoute() ||
                 isSessionInvalidated() ||
-                document.hidden ||
+                (typeof document !== 'undefined' && (document.hidden || document.visibilityState === 'hidden')) ||
+                getImapCooldownRemainingMs(activeAccountKey) > 0 ||
                 (typeof navigator !== 'undefined' && !navigator.onLine)
             ) {
                 return;
+            }
+            // Cross-tab background refresh lease: avoid duplicate periodic polling across open tabs for the same account
+            const crossTabLockKey = activeAccountKey ? `bnx_mail_bg_sync_${activeAccountKey}` : null;
+            if (crossTabLockKey && typeof localStorage !== 'undefined') {
+                try {
+                    const lastSyncAt = Number(localStorage.getItem(crossTabLockKey) || 0);
+                    if (lastSyncAt > 0 && (Date.now() - lastSyncAt) < 35000) {
+                        return;
+                    }
+                    localStorage.setItem(crossTabLockKey, String(Date.now()));
+                } catch { }
             }
             const isChatMode = typeof window !== 'undefined' &&
                 (window.location.pathname.startsWith('/colab') ||
