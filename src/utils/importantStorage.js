@@ -544,9 +544,13 @@ export const recordGenuineEmailOpen = (email, userOrEmail = null, folder = '') =
   const now = Date.now();
 
   let prevMsgCount = 0;
+  let prevLastOpenedAt = 0;
   for (const key of keys) {
-    const count = Number(interactions.messages?.[key]?.openCount || 0);
+    const entry = interactions.messages?.[key];
+    const count = Number(entry?.openCount || 0);
+    const openedAt = Number(entry?.lastOpenedAt || 0);
     if (count > prevMsgCount) prevMsgCount = count;
+    if (openedAt > prevLastOpenedAt) prevLastOpenedAt = openedAt;
   }
 
   const senderEmail = getNormalizedSenderEmail(email);
@@ -556,6 +560,19 @@ export const recordGenuineEmailOpen = (email, userOrEmail = null, folder = '') =
   const prevSenderCount = Number(prevSenderEntry?.openCount || 0);
 
   const wasThresholdMet = prevMsgCount >= threshold || prevSenderCount >= threshold;
+
+  // Ignore duplicate rapid dispatches / React double-invocations for the same message within 250ms
+  if (prevLastOpenedAt > 0 && now - prevLastOpenedAt < 250) {
+    const isImportantNow = manualPref === false ? false : (manualPref === true || wasThresholdMet);
+    return {
+      recorded: false,
+      messageOpenCount: prevMsgCount,
+      senderOpenCount: prevSenderCount,
+      thresholdMet: wasThresholdMet,
+      becameImportant: false,
+      isImportant: isImportantNow,
+    };
+  }
 
   const nextMsgCount = prevMsgCount + 1;
   keys.forEach((key) => {
