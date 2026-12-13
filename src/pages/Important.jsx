@@ -10,7 +10,7 @@ import { useTheme } from "../context/ThemeContext";
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
 import { getDraftAttachments } from "../utils/draftAttachmentStorage";
-import { isExcludedFromImportant } from "../utils/importantStorage";
+import { isExcludedFromImportant, buildSortedImportantEmailList } from "../utils/importantStorage";
 
 const isDraftEmail = (email) => {
   if (!email) return false;
@@ -134,67 +134,16 @@ const Important = ({ searchQuery }) => {
     fetchEmails('important');
   }, [fetchEmails]);
 
-  const visibleEmails = emails.filter((e) => {
-    if (isExcludedFromImportant(e, user)) return false;
-    if (typeof isEmailImportantEligible === 'function' && !isEmailImportantEligible(e, 'important')) {
-      return false;
-    }
-
-    const isItemImportant = typeof isEmailImportant === 'function'
-      ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'important')
-      : false;
-    if (!isItemImportant) return false;
-
-    return typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true;
-  });
-
   const sortedEmails = useMemo(() => {
-    // Deduplicate by UID so there are zero duplicate records
-    const seenUids = new Set();
-    const uniqueEmails = [];
-
-    visibleEmails.forEach((email) => {
-      const uidStr = String(email.uid ?? email.id ?? '');
-      if (!uidStr || !seenUids.has(uidStr)) {
-        if (uidStr) seenUids.add(uidStr);
-        uniqueEmails.push(email);
-      }
+    return buildSortedImportantEmailList(emails, {
+      user,
+      isEmailImportant,
+      isEmailImportantEligible,
+      isEmailPinned,
+      matchesDateFilter,
+      viewFolder: 'important',
     });
-
-    const getTimestamp = (item) => {
-      if (!item) return 0;
-      const raw = item.receivedDate || item.sentDate || item.date || item.createdAt || item.timestamp;
-      if (!raw) return 0;
-      const t = new Date(raw).getTime();
-      return isNaN(t) ? 0 : t;
-    };
-
-    const sorted = uniqueEmails.sort((a, b) => {
-      const timeA = getTimestamp(a);
-      const timeB = getTimestamp(b);
-      if (timeA === 0 && timeB === 0) return 0;
-      if (timeA === 0) return 1;
-      if (timeB === 0) return -1;
-      if (timeB !== timeA) return timeB - timeA;
-      const uidA = Number(a.uid);
-      const uidB = Number(b.uid);
-      if (!isNaN(uidA) && !isNaN(uidB)) return uidB - uidA;
-      return 0;
-    });
-
-    const pinned = [];
-    const unpinned = [];
-    sorted.forEach((email) => {
-      const uid = email.uid ?? email.id;
-      const isPinned = typeof isEmailPinned === 'function' ? isEmailPinned(uid, email) : false;
-      if (isPinned) {
-        pinned.push({ ...email, isPinned: true });
-      } else {
-        unpinned.push({ ...email, isPinned: false });
-      }
-    });
-    return [...pinned, ...unpinned];
-  }, [visibleEmails, pinnedIds, isEmailPinned]);
+  }, [emails, user, isEmailImportant, isEmailImportantEligible, isEmailPinned, pinnedIds, matchesDateFilter]);
 
   useEffect(() => {
     setSelectedIds((prev) => {

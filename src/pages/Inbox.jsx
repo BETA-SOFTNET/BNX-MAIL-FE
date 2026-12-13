@@ -13,7 +13,7 @@ import { MdRefresh, MdInbox, MdLocalOffer, MdPeople, MdInfo, MdLabelImportant, M
 import toast from "react-hot-toast";
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
-import { isExcludedFromImportant } from "../utils/importantStorage";
+import { isExcludedFromImportant, buildSortedImportantEmailList } from "../utils/importantStorage";
 import { canAccessAllInbox } from "../utils/accountUtils";
 
 const Inbox = ({ searchQuery }) => {
@@ -22,7 +22,7 @@ const Inbox = ({ searchQuery }) => {
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
   const { user } = useAuth();
-  const { emails, loading, isRefreshing, currentPage, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleSnooze, handleApplyLabel, handleArchive, openCompose, matchesDateFilter, dateFilter, customDateRange, resetDateFilter, isEmailRead, isEmailPinned, pinnedIds, isEmailImportant, recordEmailOpen } = useMail();
+  const { emails, loading, isRefreshing, currentPage, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleSnooze, handleApplyLabel, handleArchive, openCompose, matchesDateFilter, dateFilter, customDateRange, resetDateFilter, isEmailRead, isEmailPinned, pinnedIds, isEmailImportant, isEmailImportantEligible, unreadCounts, recordEmailOpen } = useMail();
   const lastDeepLinkedOpenRef = React.useRef(null);
 
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
@@ -45,12 +45,6 @@ const Inbox = ({ searchQuery }) => {
       setActiveTab(t.toUpperCase());
     }
   }, [location.search]);
-  const baseSelectedEmail = emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
-    (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
-  const selectedEmail = baseSelectedEmail ? {
-    ...baseSelectedEmail,
-    isRead: typeof isEmailRead === 'function' ? isEmailRead(baseSelectedEmail.uid ?? baseSelectedEmail.id, baseSelectedEmail) : Boolean(baseSelectedEmail.isRead ?? baseSelectedEmail.read)
-  } : null;
 
   const [selectedIds, setSelectedIds] = useState(new Set());
   const handleToggleSelect = (uid) => {
@@ -85,9 +79,12 @@ const Inbox = ({ searchQuery }) => {
     }
   }, [isAllInbox, user, navigate]);
 
+  const isInboxImportantTab = !isAllInbox && activeTab === 'IMPORTANT';
   const currentFolder = isAllInbox
     ? 'all-inbox'
-    : (availableTabs.find(t => t.id === activeTab)?.category ? 'inbox' : activeTab.toLowerCase());
+    : (activeTab === 'IMPORTANT'
+        ? 'important'
+        : (availableTabs.find(t => t.id === activeTab)?.category ? 'inbox' : activeTab.toLowerCase()));
 
   useEffect(() => {
     fetchEmails(currentFolder);
@@ -99,26 +96,28 @@ const Inbox = ({ searchQuery }) => {
     return cat === 'PRIMARY' ? 'ALL' : cat;
   };
 
-  const visibleEmails = emails.filter(
-    (e) => {
+  const sortedEmails = React.useMemo(() => {
+    if (activeTab === 'IMPORTANT') {
+      return buildSortedImportantEmailList(emails, {
+        user,
+        isEmailImportant,
+        isEmailImportantEligible,
+        isEmailPinned,
+        matchesDateFilter,
+        viewFolder: 'important',
+      });
+    }
+    const visible = emails.filter((e) => {
       const matchesTab = isCategoryTab
-        ? (activeTab === 'ALL'
-            ? true
-            : activeTab === 'IMPORTANT'
-              ? (!isExcludedFromImportant(e, user) && (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false))
-              : getTabCategory(e) === activeTab)
+        ? (activeTab === 'ALL' ? true : getTabCategory(e) === activeTab)
         : true;
       return matchesTab &&
         (typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true);
-    }
-  );
-
-  // Pinned emails appear at the TOP of the Inbox list, preserving relative order among pinned and among unpinned
-  const sortedEmails = React.useMemo(() => {
-    if (!visibleEmails || visibleEmails.length === 0) return [];
+    });
+    if (!visible || visible.length === 0) return [];
     const pinned = [];
     const unpinned = [];
-    visibleEmails.forEach((email) => {
+    visible.forEach((email) => {
       const uid = email.uid ?? email.id;
       const isPinned = typeof isEmailPinned === 'function' ? isEmailPinned(uid, email) : false;
       if (isPinned) {
@@ -128,7 +127,15 @@ const Inbox = ({ searchQuery }) => {
       }
     });
     return [...pinned, ...unpinned];
-  }, [visibleEmails, pinnedIds, isEmailPinned]);
+  }, [emails, activeTab, isCategoryTab, user, isEmailImportant, isEmailImportantEligible, isEmailPinned, pinnedIds, matchesDateFilter]);
+
+  const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
+    emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
+    (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
+  const selectedEmail = baseSelectedEmail ? {
+    ...baseSelectedEmail,
+    isRead: typeof isEmailRead === 'function' ? isEmailRead(baseSelectedEmail.uid ?? baseSelectedEmail.id, baseSelectedEmail) : Boolean(baseSelectedEmail.isRead ?? baseSelectedEmail.read)
+  } : null;
 
   useEffect(() => {
     setSelectedEmailUid(null);
@@ -171,7 +178,7 @@ const Inbox = ({ searchQuery }) => {
       setSelectedEmailUid(stateUid);
       if (stateEmail) setSelectedEmailOverride(stateEmail);
       if (stateEmail && !stateEmail.isRead && handleMarkRead) {
-        handleMarkRead(stateUid);
+        handleMarkRead(stateUid, true, stateEmail);
       }
       navigate(location.pathname, { replace: true, state: {} });
     }
@@ -188,7 +195,7 @@ const Inbox = ({ searchQuery }) => {
         setSelectedEmailUid(uid);
         if (email) setSelectedEmailOverride(email);
         if (email && !email.isRead && handleMarkRead) {
-          handleMarkRead(uid);
+          handleMarkRead(uid, true, email);
         }
       }
     };
@@ -302,6 +309,9 @@ const Inbox = ({ searchQuery }) => {
         : (!e?.isRead && !e?.read);
     };
     if (tabId === 'IMPORTANT') {
+      if (!isAllInbox && typeof unreadCounts?.important === 'number') {
+        return unreadCounts.important;
+      }
       return emails.filter(e =>
         !isExcludedFromImportant(e, user) &&
         (typeof isEmailImportant === 'function' ? isEmailImportant(e.uid ?? e.id, e, e.folderName || 'inbox') : false) &&
@@ -323,6 +333,7 @@ const Inbox = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
+        totalEmailsOverride={isInboxImportantTab ? sortedEmails.length : undefined}
       />
     </div>
   );

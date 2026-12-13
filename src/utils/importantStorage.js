@@ -750,3 +750,85 @@ export const isEmailClassifiedImportant = (uid, folder = '', email = null, userO
 export const isEmailIdImportant = (uid, folder = '', email = null, importantIdsSet = null, userOrEmail = null) => {
   return isEmailClassifiedImportant(uid, folder, email, userOrEmail, importantIdsSet);
 };
+
+/**
+ * Builds the single shared, deduplicated, chronologically sorted (pinned-first) Important email list
+ * used by both the Sidebar Important folder and the Inbox Important tab.
+ */
+export const buildSortedImportantEmailList = (
+  emailsList,
+  {
+    user = null,
+    isEmailImportant = null,
+    isEmailImportantEligible = null,
+    isEmailPinned = null,
+    matchesDateFilter = null,
+    viewFolder = 'important',
+  } = {}
+) => {
+  if (!Array.isArray(emailsList) || emailsList.length === 0) return [];
+
+  const visible = emailsList.filter((e) => {
+    if (!e) return false;
+    if (isExcludedFromImportant(e, user)) return false;
+    if (typeof isEmailImportantEligible === 'function' && !isEmailImportantEligible(e, viewFolder)) {
+      return false;
+    }
+    const isItemImp = typeof isEmailImportant === 'function'
+      ? isEmailImportant(e.uid ?? e.id, e, e.folderName || viewFolder)
+      : false;
+    if (!isItemImp) return false;
+    if (typeof matchesDateFilter === 'function' && !matchesDateFilter(e)) {
+      return false;
+    }
+    return true;
+  });
+
+  const seenKeys = new Set();
+  const uniqueEmails = [];
+  visible.forEach((email) => {
+    const uidStr = String(email.uid ?? email.id ?? '').trim();
+    const mid = getNormalizedMessageId(email);
+    const normFolder = normalizeFolderName(email.folderName || 'inbox', email);
+    const dedupeKey = mid ? `mid:${mid}` : (uidStr ? `${normFolder}:${uidStr}` : '');
+    if (!dedupeKey || !seenKeys.has(dedupeKey)) {
+      if (dedupeKey) seenKeys.add(dedupeKey);
+      uniqueEmails.push(email);
+    }
+  });
+
+  const getTimestamp = (item) => {
+    if (!item) return 0;
+    const raw = item.receivedDate || item.sentDate || item.date || item.createdAt || item.timestamp;
+    if (!raw) return 0;
+    const t = new Date(raw).getTime();
+    return Number.isNaN(t) ? 0 : t;
+  };
+
+  uniqueEmails.sort((a, b) => {
+    const timeA = getTimestamp(a);
+    const timeB = getTimestamp(b);
+    if (timeA === 0 && timeB === 0) return 0;
+    if (timeA === 0) return 1;
+    if (timeB === 0) return -1;
+    if (timeB !== timeA) return timeB - timeA;
+    const uidA = Number(a.uid);
+    const uidB = Number(b.uid);
+    if (!Number.isNaN(uidA) && !Number.isNaN(uidB)) return uidB - uidA;
+    return 0;
+  });
+
+  const pinned = [];
+  const unpinned = [];
+  uniqueEmails.forEach((email) => {
+    const uid = email.uid ?? email.id;
+    const isPinned = typeof isEmailPinned === 'function' ? isEmailPinned(uid, email) : false;
+    if (isPinned) {
+      pinned.push({ ...email, isPinned: true });
+    } else {
+      unpinned.push({ ...email, isPinned: false });
+    }
+  });
+
+  return [...pinned, ...unpinned];
+};
