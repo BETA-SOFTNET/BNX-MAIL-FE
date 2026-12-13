@@ -71,7 +71,7 @@ import { useNotificationPreferences } from "../context/NotificationPreferenceCon
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTranslation } from "../context/LanguageContext";
-import { mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI } from "../services/api";
+import { mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI, userAPI } from "../services/api";
 import { isBusinessAccount } from "../utils/accountUtils";
 import toast from "react-hot-toast";
 import logo from "../assets/bnx-remove.png";
@@ -100,6 +100,7 @@ import {
   formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
+  resolveEmailFolderForAttachment,
   buildCleanAttachmentsPayload,
   hasIncompleteOrMissingServerPath,
 } from "../utils/forwardAttachments";
@@ -672,6 +673,7 @@ const EmailDetails = ({
       prev.forEach((item) => {
         if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
       });
+      attachmentsRef.current = [];
       return [];
     });
   }, [email?.uid, email?.id]);
@@ -1032,6 +1034,34 @@ const EmailDetails = ({
   const [attachments, setAttachments] = useState([]);
   const attachmentsRef = React.useRef([]);
   attachmentsRef.current = attachments;
+  const updateAttachmentsState = useCallback((updater) => {
+    setAttachments((prev) => {
+      const next = typeof updater === "function" ? updater(prev) : updater;
+      attachmentsRef.current = Array.isArray(next) ? next : [];
+      return next;
+    });
+  }, []);
+  const [undoSendDelay, setUndoSendDelay] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem("bnx_setting_undoSendDelay") || 0);
+      return Number.isFinite(saved) && saved > 0 ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+  useEffect(() => {
+    let active = true;
+    userAPI.getSettings()
+      .then((res) => {
+        if (!active || !res?.data?.success) return;
+        const delay = Number(res.data?.data?.undoSendDelay || 0);
+        if (Number.isFinite(delay) && delay >= 0) {
+          setUndoSendDelay(delay);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [user?.email]);
   const [uploading, setUploading] = useState(false);
   const draftIdRef = React.useRef(null);
   const draftInitPromiseRef = React.useRef(null);
@@ -1150,7 +1180,7 @@ const EmailDetails = ({
       storeInMemoryFile(preparedFile.name, preparedFile);
     }
 
-    setAttachments((prev) => {
+    updateAttachmentsState((prev) => {
       const existing = prev.find((a) => a.tempId === tempId);
       if (existing?.previewUrl && localPreviewUrl && existing.previewUrl !== localPreviewUrl) {
         URL.revokeObjectURL(existing.previewUrl);
@@ -1204,7 +1234,7 @@ const EmailDetails = ({
           const totalBytes = progressEvt?.total || preparedFile.size || 0;
           if (totalBytes > 0) {
             const pct = Math.min(99, Math.max(1, Math.round((progressEvt.loaded * 100) / totalBytes)));
-            setAttachments((prev) =>
+            updateAttachmentsState((prev) =>
               prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
             );
           }
@@ -1246,7 +1276,7 @@ const EmailDetails = ({
         uploadError: null,
       };
 
-      setAttachments((prev) => {
+      updateAttachmentsState((prev) => {
         const next = prev.map((item) => (item.tempId === tempId ? uploadedAtt : item));
         saveDraftAttachments({
           draftId: activeDraftId,
@@ -1268,7 +1298,7 @@ const EmailDetails = ({
       }
       console.error("Attachment upload error:", err);
       const errMsg = formatUploadErrorMessage(err, preparedFile.name);
-      setAttachments((prev) =>
+      updateAttachmentsState((prev) =>
         prev.map((item) =>
           item.tempId === tempId ? { ...item, uploading: false, progress: 0, uploadError: errMsg } : item
         )
@@ -1280,7 +1310,7 @@ const EmailDetails = ({
       activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
       setUploading(activeUploadsCountRef.current > 0);
     }
-  }, [ensureReplyDraftId, replyMode, forwardTo, cleanSenderEmail, buildReplySubject]);
+  }, [ensureReplyDraftId, replyMode, forwardTo, cleanSenderEmail, buildReplySubject, updateAttachmentsState]);
 
   const preloadInlineForwardAttachments = useCallback(async (targetEmail) => {
     const names = getForwardableAttachmentNames(targetEmail);
@@ -1300,7 +1330,7 @@ const EmailDetails = ({
     const startedSessionKey = emailSessionKeyRef.current;
     const tasks = names.map(async (fileName, idx) => {
       const tempId = `fwd-att-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`;
-      setAttachments((prev) => {
+      updateAttachmentsState((prev) => {
         if (prev.some((a) => (a.fileName || a.name) === fileName && (a.uploading || a.filePath))) {
           return prev;
         }
@@ -1327,7 +1357,7 @@ const EmailDetails = ({
         const fetchedFile = await fetchOriginalAttachmentFile(targetEmail, fileName, resolveFallbackFolder());
         if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
           cancelledAttachmentIdsRef.current.delete(tempId);
-          setAttachments((prev) => prev.filter((a) => a.tempId !== tempId));
+          updateAttachmentsState((prev) => prev.filter((a) => a.tempId !== tempId));
           return;
         }
         await uploadSingleReplyFile(fetchedFile, tempId, {
@@ -1338,7 +1368,7 @@ const EmailDetails = ({
       } catch (err) {
         const errMsg = err?.response?.data?.message || err?.message || `Failed to load ${fileName}`;
         if (!cancelledAttachmentIdsRef.current.has(tempId) && emailSessionKeyRef.current === startedSessionKey) {
-          setAttachments((prev) =>
+          updateAttachmentsState((prev) =>
             prev.map((a) =>
               a.tempId === tempId ? { ...a, uploading: false, uploadError: errMsg } : a
             )
@@ -1354,11 +1384,11 @@ const EmailDetails = ({
     });
 
     await Promise.all(tasks);
-  }, [currentFolder, isArchiveFolder, isSentMail, uploadSingleReplyFile]);
+  }, [currentFolder, isArchiveFolder, isSentMail, uploadSingleReplyFile, updateAttachmentsState]);
 
   const clearPreloadedForwardAttachments = useCallback(() => {
     forwardPreloadedKeyRef.current = null;
-    setAttachments((prev) => {
+    updateAttachmentsState((prev) => {
       let changed = false;
       const kept = [];
       for (const item of prev) {
@@ -1374,7 +1404,7 @@ const EmailDetails = ({
       }
       return changed ? kept : prev;
     });
-  }, []);
+  }, [updateAttachmentsState]);
 
   const handleFileChange = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -1415,7 +1445,7 @@ const EmailDetails = ({
       }
     }
 
-    setAttachments((prev) => {
+    updateAttachmentsState((prev) => {
       const removed = prev.filter((a) =>
         targetTempId ? a.tempId === targetTempId : a.fileName === fileName
       );
@@ -1963,8 +1993,11 @@ const EmailDetails = ({
         ? crypto.randomUUID()
         : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
 
+      const delayNum = Number(undoSendDelay);
+      const effectiveUndoDelay = Number.isFinite(delayNum) && delayNum > 0 ? delayNum : 0;
+
       payload.sendId = sendId;
-      payload.undoDelay = 5;
+      payload.undoDelay = effectiveUndoDelay;
 
       const rawComposeSnapshot = {
         to: recipient,
@@ -1989,6 +2022,7 @@ const EmailDetails = ({
             bcc: "",
             subject: payload.subject,
             body: finalBody,
+            attachments: cleanAttachments,
             isHtml: true,
           });
         } catch (draftSyncErr) {
@@ -2003,8 +2037,16 @@ const EmailDetails = ({
         if (toastId) toast.dismiss(toastId);
 
         const respData = res.data?.data || {};
-        const resolvedSendId = respData.sendId || respData.pendingId || sendId;
-        const resolvedDelay = Number(respData.undoDelay ?? respData.delaySeconds ?? 5) || 5;
+        const isQueuedPending = Boolean(
+          respData.status === 'PENDING_UNDO' ||
+          effectiveUndoDelay > 0 ||
+          respData.sendId ||
+          respData.pendingId
+        );
+        const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
+        const resolvedDelay = isQueuedPending
+          ? (Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || 5)
+          : 0;
 
         readyAttachments.forEach((att) => {
           if (att?.fileName && att?.rawFile instanceof Blob) {
@@ -2028,7 +2070,7 @@ const EmailDetails = ({
           attachments: cleanAttachments,
         };
 
-        if (typeof startUndoSend === 'function') {
+        if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
           startUndoSend({
             sendId: resolvedSendId,
             expiresAt: respData.expiresAt || (Date.now() + resolvedDelay * 1000),
@@ -2036,6 +2078,8 @@ const EmailDetails = ({
             emailData: sentEmailData,
             rawComposeSnapshot,
           });
+        } else {
+          toast.success("Email sent", { id: "send-email-toast" });
         }
 
         clearDraftAttachments({
@@ -2053,7 +2097,7 @@ const EmailDetails = ({
         draftInitPromiseRef.current = null;
         forwardPreloadedKeyRef.current = null;
         setDraftId(null);
-        setAttachments((prev) => {
+        updateAttachmentsState((prev) => {
           prev.forEach((item) => {
             if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
           });
@@ -2068,7 +2112,7 @@ const EmailDetails = ({
               ...respData,
               sendId: resolvedSendId,
               delaySeconds: resolvedDelay,
-              isPendingUndo: respData.status === 'PENDING_UNDO' || resolvedDelay > 0,
+              isPendingUndo: respData.status === 'PENDING_UNDO' || (Boolean(resolvedSendId) && resolvedDelay > 0),
             },
             wasStarred: false,
             emailData: sentEmailData,
@@ -2243,27 +2287,8 @@ const EmailDetails = ({
   };
 
   const getFolder = () => {
-    if (isArchiveFolder) return "Archive";
-    if (isSentMail) return "Sent";
-    const explicitFolder = String(email?.folderName || "").trim();
-    if (explicitFolder) {
-      const lower = explicitFolder.toLowerCase();
-      if (lower === "sent") return "Sent";
-      if (lower === "draft" || lower === "drafts") return "Drafts";
-      if (lower === "trash" || lower === "deleted") return "Trash";
-      if (lower === "spam" || lower === "junk") return "Spam";
-      if (lower === "archive") return "Archive";
-      if (lower === "snoozed") return "Snoozed";
-      if (lower === "inbox") return "INBOX";
-      return explicitFolder;
-    }
-    if (!email?.category) return "INBOX";
-    const cat = String(email.category).toUpperCase();
-    if (cat === "SENT") return "Sent";
-    if (cat === "TRASH") return "Trash";
-    if (cat === "SPAM") return "Spam";
-    if (cat === "DRAFTS") return "Drafts";
-    return "INBOX";
+    const fallback = isArchiveFolder ? "Archive" : (isSentMail ? "Sent" : (currentFolder || "INBOX"));
+    return resolveEmailFolderForAttachment(email, fallback);
   };
 
   const attachmentsKey = Array.isArray(email?.attachments)
@@ -4076,7 +4101,7 @@ const EmailDetails = ({
                     uploadControllersRef.current.clear();
                     setDraftId(null);
                     setUploading(false);
-                    setAttachments((prev) => {
+                    updateAttachmentsState((prev) => {
                       prev.forEach((item) => {
                         if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
                       });
