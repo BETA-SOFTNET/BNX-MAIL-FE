@@ -38,7 +38,8 @@ import {
   isVideoFileName,
   prepareUploadFile,
   isDuplicateAttachment,
-  uploadDraftAttachmentFile,
+  uploadDraftAttachmentWithRecovery,
+  clampDraftSubject,
   formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
@@ -380,6 +381,8 @@ const ComposeWindow = ({
     subject: "",
     body: "",
   });
+  const formDataRef = useRef(formData);
+  formDataRef.current = formData;
 
   // Sync mode if opened with data or if currently on chat page
   useEffect(() => {
@@ -1637,6 +1640,7 @@ const ComposeWindow = ({
               subject: replySubject,
               body: "",
             };
+            formDataRef.current = replyForm;
             setFormData(replyForm);
             initialFormDataRef.current = { ...replyForm };
             if (composeData.cc) setShowCc(true);
@@ -1652,6 +1656,7 @@ const ComposeWindow = ({
               subject: forwardSubject,
               body: getOriginalEmailContentHTML(composeData.originalEmail),
             };
+            formDataRef.current = replyForm;
             setFormData(replyForm);
             initialFormDataRef.current = { ...replyForm };
             if (!isCasboxMode && composeData.originalEmail) {
@@ -1825,24 +1830,37 @@ const ComposeWindow = ({
   }, [keepEditorCaretVisible]);
 
   /* ---------------- ATTACHMENT UPLOAD HANDLER ---------------- */
-  const ensureComposeDraftId = useCallback(async (overrideSubject = null) => {
-    if (draftIdRef.current) return draftIdRef.current;
-    if (draftId) {
-      draftIdRef.current = draftId;
-      return draftId;
+  const invalidateComposeDraftId = useCallback((failedId = null) => {
+    if (failedId === null || String(draftIdRef.current) === String(failedId)) {
+      draftIdRef.current = null;
+      setDraftId(null);
     }
-    if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
+  }, []);
 
+  const ensureComposeDraftId = useCallback(async (arg = null) => {
+    const opts = (arg && typeof arg === "object") ? arg : { overrideSubject: arg };
+    const { overrideSubject = null, forceNew = false } = opts;
+
+    if (!forceNew) {
+      if (draftIdRef.current) return draftIdRef.current;
+      if (draftId) {
+        draftIdRef.current = draftId;
+        return draftId;
+      }
+      if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
+    }
+
+    const latestForm = formDataRef.current || formData;
     const initPromise = (async () => {
-      let bodyText = getFinalBody(formData.body);
+      let bodyText = getFinalBody(latestForm.body);
       if (!bodyText || !bodyText.trim() || bodyText === "<p><br></p>" || bodyText === "<p></p>") {
         bodyText = "<p>&nbsp;</p>";
       }
       const payload = {
-        to: formData.to || "",
-        cc: formData.cc || "",
-        bcc: formData.bcc || "",
-        subject: overrideSubject || formData.subject || "(No Subject)",
+        to: latestForm.to || "",
+        cc: latestForm.cc || "",
+        bcc: latestForm.bcc || "",
+        subject: clampDraftSubject(overrideSubject || latestForm.subject, "(No Subject)"),
         body: bodyText,
         isHtml: true,
       };
@@ -1864,7 +1882,7 @@ const ComposeWindow = ({
         draftInitPromiseRef.current = null;
       }
     }
-  }, [draftId, formData.to, formData.cc, formData.bcc, formData.subject, formData.body]);
+  }, [draftId, formData]);
 
   const uploadSingleComposeFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const preparedFile = prepareUploadFile(file);
@@ -1910,33 +1928,38 @@ const ComposeWindow = ({
       uploadControllersRef.current.set(tempId, controller);
     }
 
+    const isAbortedForCompose = () =>
+      cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current;
+
     let activeDraftId = null;
     try {
-      activeDraftId = await ensureComposeDraftId(extraMeta?.subjectOverride || null);
-      if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
-        cancelledAttachmentIdsRef.current.delete(tempId);
-        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-        return null;
-      }
-
       toast.loading(`Uploading ${preparedFile.name}...`, { id: `upload-${tempId}` });
-      const { info, storedName, size } = await uploadDraftAttachmentFile(activeDraftId, preparedFile, {
+      const uploadOutcome = await uploadDraftAttachmentWithRecovery({
+        file: preparedFile,
+        ensureDraftId: (opts) => ensureComposeDraftId({ ...(opts || {}), overrideSubject: extraMeta?.subjectOverride || null }),
+        invalidateDraftId: invalidateComposeDraftId,
         signal: controller?.signal,
+        isAborted: isAbortedForCompose,
         onProgress: (pct) => {
           setAttachments((prev) =>
             prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
           );
         },
       });
+      activeDraftId = uploadOutcome.activeDraftId;
 
-      if (cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
+      if (uploadOutcome.aborted || isAbortedForCompose()) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-        mailAPI.removeDraftAttachment(activeDraftId, storedName).catch(() => {});
+        if (activeDraftId && uploadOutcome.storedName) {
+          mailAPI.removeDraftAttachment(activeDraftId, uploadOutcome.storedName).catch(() => {});
+        }
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
 
+      const { info, storedName, size } = uploadOutcome;
+      const latestForm = formDataRef.current || formData;
       const uploadedAtt = {
         ...extraMeta,
         tempId,
@@ -1957,8 +1980,8 @@ const ComposeWindow = ({
         saveDraftAttachments({
           draftId: activeDraftId,
           uid: imapDraftUidRef.current,
-          to: formData.to,
-          subject: formData.subject,
+          to: latestForm.to,
+          subject: latestForm.subject,
           attachments: next.filter((a) => !a.uploading && !a.uploadError && a.filePath),
         });
         return next;
@@ -1967,14 +1990,15 @@ const ComposeWindow = ({
       return uploadedAtt;
     } catch (err) {
       const isCanceled = err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || err?.message === "canceled";
-      if (isCanceled || cancelledAttachmentIdsRef.current.has(tempId) || !isComposeOpenRef.current) {
+      if (isCanceled || isAbortedForCompose()) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
+      const attemptedDraftId = activeDraftId || err?._draftIdAttempted || draftIdRef.current;
       console.error("Attachment upload error:", {
-        endpoint: activeDraftId ? `/api/mail/drafts/${activeDraftId}/attachments` : "/api/mail/drafts",
+        endpoint: attemptedDraftId ? `/api/mail/drafts/${attemptedDraftId}/attachments` : "/api/mail/drafts",
         fileName: preparedFile.name,
         fileType: preparedFile.type,
         fileSize: preparedFile.size,
@@ -1982,7 +2006,7 @@ const ComposeWindow = ({
         responseData: err?.response?.data,
         message: err?.message,
       });
-      const errMsg = formatUploadErrorMessage(err, preparedFile.name);
+      const errMsg = formatUploadErrorMessage(err, preparedFile.name, preparedFile.size);
       setAttachments((prev) =>
         prev.map((item) =>
           item.tempId === tempId ? { ...item, uploading: false, progress: 0, uploadError: errMsg } : item
@@ -1996,7 +2020,7 @@ const ComposeWindow = ({
       activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
       setUploading(activeUploadsCountRef.current > 0);
     }
-  }, [ensureComposeDraftId, formData.to, formData.subject]);
+  }, [ensureComposeDraftId, invalidateComposeDraftId, formData]);
 
   const preloadComposeForwardAttachments = useCallback(async (originalEmail, forwardSubject = null) => {
     const names = getForwardableAttachmentNames(originalEmail);
@@ -2507,6 +2531,7 @@ const ComposeWindow = ({
             await mailAPI.createDbDraft({
               id: currentDraftId,
               ...payload,
+              subject: clampDraftSubject(payload.subject, "(No Subject)"),
               isHtml: true
             });
             response = await mailAPI.send(payload);
@@ -2862,7 +2887,7 @@ const ComposeWindow = ({
           to: formData.to || "",
           cc: formData.cc || "",
           bcc: formData.bcc || "",
-          subject: formData.subject || "(No Subject)",
+          subject: clampDraftSubject(formData.subject, "(No Subject)"),
           body: getFinalBody(formData.body),
           isHtml: true,
           attachmentsJson: attachments.length > 0 ? JSON.stringify(attachments) : null,
@@ -3078,7 +3103,7 @@ const ComposeWindow = ({
           to: formData.to || "",
           cc: formData.cc || "",
           bcc: formData.bcc || "",
-          subject: formData.subject || "(No Subject)",
+          subject: clampDraftSubject(formData.subject, "(No Subject)"),
           body: getFinalBody(formData.body),
           isHtml: true,
           attachmentsJson: attachments.length > 0 ? JSON.stringify(attachments) : null,
@@ -4272,6 +4297,7 @@ const ComposeWindow = ({
                                 await uploadSingleComposeFile(file.rawFile, file.tempId, {
                                   isOriginalForward: file.isOriginalForward,
                                   sourceEmail: file.sourceEmail,
+                                  subjectOverride: formDataRef.current?.subject || null,
                                 });
                               } else if (file.isOriginalForward && file.sourceEmail) {
                                 try {

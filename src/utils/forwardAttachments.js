@@ -133,6 +133,41 @@ export const isDuplicateAttachment = (attachmentsList, file) => {
   });
 };
 
+export const MAX_DB_DRAFT_SUBJECT_LENGTH = 250;
+
+export const clampDraftSubject = (subject, fallback = "(No Subject)") => {
+  const raw = typeof subject === "string" ? subject.trim() : "";
+  const resolved = raw || fallback;
+  return resolved.length > MAX_DB_DRAFT_SUBJECT_LENGTH
+    ? resolved.slice(0, MAX_DB_DRAFT_SUBJECT_LENGTH)
+    : resolved;
+};
+
+export const isStaleDraftError = (err) => {
+  const status = err?.response?.status;
+  if (status === 404) return true;
+  const respData = err?.response?.data;
+  const msg = String(
+    (respData && typeof respData === "object"
+      ? (respData.message || respData.error || "")
+      : (typeof respData === "string" ? respData : "")) ||
+    err?.message ||
+    ""
+  ).toLowerCase();
+  if ((status === 400 || status === 403) && /draft not found|permission to modify this draft|invalid draft/.test(msg)) {
+    return true;
+  }
+  return false;
+};
+
+const formatBytesShort = (bytes) => {
+  const num = Number(bytes || 0);
+  if (!Number.isFinite(num) || num <= 0) return "";
+  if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  if (num >= 1024) return `${Math.max(1, Math.round(num / 1024))} KB`;
+  return `${num} B`;
+};
+
 export const uploadDraftAttachmentFile = async (draftId, file, { signal, onProgress } = {}) => {
   if (!draftId) {
     throw new Error("Missing draft ID for attachment upload");
@@ -173,13 +208,44 @@ export const uploadDraftAttachmentFile = async (draftId, file, { signal, onProgr
   };
 };
 
-export const formatUploadErrorMessage = (err, fileName = "file") => {
+export const uploadDraftAttachmentWithRecovery = async ({
+  file,
+  ensureDraftId,
+  invalidateDraftId,
+  signal,
+  onProgress,
+  isAborted,
+}) => {
+  let activeDraftId = await ensureDraftId();
+  if (typeof isAborted === "function" && isAborted()) {
+    return { aborted: true, activeDraftId };
+  }
+  try {
+    const result = await uploadDraftAttachmentFile(activeDraftId, file, { signal, onProgress });
+    return { ...result, activeDraftId, aborted: false };
+  } catch (err) {
+    const isCanceled = err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || err?.message === "canceled";
+    if (!isCanceled && !(typeof isAborted === "function" && isAborted()) && isStaleDraftError(err) && typeof invalidateDraftId === "function") {
+      invalidateDraftId(activeDraftId);
+      activeDraftId = await ensureDraftId({ forceNew: true });
+      if (typeof isAborted === "function" && isAborted()) {
+        return { aborted: true, activeDraftId };
+      }
+      const retryResult = await uploadDraftAttachmentFile(activeDraftId, file, { signal, onProgress });
+      return { ...retryResult, activeDraftId, aborted: false };
+    }
+    err._draftIdAttempted = activeDraftId;
+    throw err;
+  }
+};
+
+export const formatUploadErrorMessage = (err, fileName = "file", fileSize = 0) => {
   const status = err?.response?.status;
   const respData = err?.response?.data;
   const backendMsg =
     respData && typeof respData === "object"
-      ? (respData.message || respData.error || "")
-      : "";
+      ? (respData.message || respData.error || respData.details || "")
+      : (typeof respData === "string" ? respData.slice(0, 200).trim() : "");
 
   if (status === 413 || /maxuploadsizeexceeded|size limit|too large|entity too large/i.test(`${backendMsg} ${err?.message || ""}`)) {
     return `"${fileName}" exceeds the server upload size limit.`;
@@ -190,6 +256,9 @@ export const formatUploadErrorMessage = (err, fileName = "file") => {
   if (status === 401 || status === 403) {
     return backendMsg || `Permission or session error while uploading "${fileName}".`;
   }
+  if (isStaleDraftError(err)) {
+    return backendMsg || `Draft session expired while uploading "${fileName}". Please retry.`;
+  }
   if (err?.code === "ECONNABORTED" || /timeout/i.test(err?.message || "")) {
     return `Upload timed out for "${fileName}". Check your connection or try a smaller file.`;
   }
@@ -197,6 +266,11 @@ export const formatUploadErrorMessage = (err, fileName = "file") => {
     return `Network error while uploading "${fileName}". Check your internet connection and retry.`;
   }
   if (status >= 500) {
+    const numericSize = Number(fileSize || 0);
+    const sizeLabel = formatBytesShort(numericSize);
+    if (numericSize > 10 * 1024 * 1024) {
+      return `Server error (${status}) uploading "${fileName}" (${sizeLabel}): file likely exceeds the backend multipart upload limit or failed server processing.`;
+    }
     return backendMsg
       ? `Server error (${status}) while uploading "${fileName}": ${backendMsg}`
       : `Server error (${status}) while uploading "${fileName}". Please try again.`;

@@ -77,7 +77,7 @@ import { useNotificationPreferences } from "../context/NotificationPreferenceCon
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTranslation } from "../context/LanguageContext";
-import { mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI, userAPI } from "../services/api";
+import { api, mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI, userAPI } from "../services/api";
 import { isBusinessAccount } from "../utils/accountUtils";
 import toast from "react-hot-toast";
 import logo from "../assets/bnx-remove.png";
@@ -103,7 +103,8 @@ import {
   isVideoFileName,
   prepareUploadFile,
   isDuplicateAttachment,
-  uploadDraftAttachmentFile,
+  uploadDraftAttachmentWithRecovery,
+  clampDraftSubject,
   formatUploadErrorMessage,
   getForwardableAttachmentNames,
   fetchOriginalAttachmentFile,
@@ -329,7 +330,7 @@ const EmailDetails = ({
   useEffect(() => {
     setIsLocallySnoozed(false);
     setLocalSnoozeUntil(null);
-  }, [email?.uid, email?.id]);
+  }, [email?.uid, email?.id, user?.email]);
 
   const isSnoozedMode = Boolean(
     email?.folderName?.toLowerCase() === 'snoozed' ||
@@ -470,7 +471,7 @@ const EmailDetails = ({
     };
     window.addEventListener("bnx-email-labels-updated", handleLabelsUpdated);
     return () => window.removeEventListener("bnx-email-labels-updated", handleLabelsUpdated);
-  }, [email?.uid, email?.id]);
+  }, [email?.uid, email?.id, user?.email]);
 
   useEffect(() => {
     const handleShortcutAction = (e) => {
@@ -809,7 +810,7 @@ const EmailDetails = ({
   };
 
   useEffect(() => {
-    const nextSessionKey = `${email?.uid ?? ""}::${email?.id ?? ""}`;
+    const nextSessionKey = `${email?.uid ?? ""}::${email?.id ?? ""}::${user?.email ?? ""}`;
     emailSessionKeyRef.current = nextSessionKey;
     forwardPreloadedKeyRef.current = null;
     setShowRecipientDetails(false);
@@ -836,7 +837,7 @@ const EmailDetails = ({
       attachmentsRef.current = [];
       return [];
     });
-  }, [email?.uid, email?.id]);
+  }, [email?.uid, email?.id, user?.email]);
 
   const { senderDisplayName, senderEmailAddress } = useMemo(() => {
     const rawFrom = email?.from || "";
@@ -1281,8 +1282,10 @@ const EmailDetails = ({
   const activeUploadsCountRef = React.useRef(0);
   const cancelledAttachmentIdsRef = React.useRef(new Set());
   const uploadControllersRef = React.useRef(new Map());
-  const emailSessionKeyRef = React.useRef(`${email?.uid ?? ""}::${email?.id ?? ""}`);
+  const emailSessionKeyRef = React.useRef(`${email?.uid ?? ""}::${email?.id ?? ""}::${user?.email ?? ""}`);
   const forwardPreloadedKeyRef = React.useRef(null);
+  const replyStateRef = React.useRef({ replyMode, forwardTo, replyCc, replyBody });
+  replyStateRef.current = { replyMode, forwardTo, replyCc, replyBody };
 
   const computeReplyAllCc = useCallback(() => {
     const selfEmail = normalizeEmail(user?.email || user?.username);
@@ -1343,27 +1346,40 @@ const EmailDetails = ({
     return /<img\b[^>]*\bsrc\s*=\s*["'][^"']+["']/i.test(str);
   }, []);
 
-  const ensureReplyDraftId = useCallback(async (overrideMode = null) => {
-    if (draftIdRef.current) return draftIdRef.current;
-    if (draftId) {
-      draftIdRef.current = draftId;
-      return draftId;
+  const invalidateReplyDraftId = useCallback((failedId = null) => {
+    if (failedId === null || String(draftIdRef.current) === String(failedId)) {
+      draftIdRef.current = null;
+      setDraftId(null);
     }
-    if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
+  }, []);
 
-    const effectiveMode = overrideMode || replyMode;
+  const ensureReplyDraftId = useCallback(async (arg = null) => {
+    const opts = (arg && typeof arg === "object") ? arg : { overrideMode: arg };
+    const { overrideMode = null, forceNew = false } = opts;
+
+    if (!forceNew) {
+      if (draftIdRef.current) return draftIdRef.current;
+      if (draftId) {
+        draftIdRef.current = draftId;
+        return draftId;
+      }
+      if (draftInitPromiseRef.current) return draftInitPromiseRef.current;
+    }
+
+    const latestState = replyStateRef.current;
+    const effectiveMode = overrideMode || latestState.replyMode;
     const startedSessionKey = emailSessionKeyRef.current;
     const initPromise = (async () => {
-      const bodyToSave = hasVisibleContentOrInlineImage(replyBody) ? replyBody : "<p>&nbsp;</p>";
+      const bodyToSave = hasVisibleContentOrInlineImage(latestState.replyBody) ? latestState.replyBody : "<p>&nbsp;</p>";
       const subj = email?.subject || "";
       const effectiveSubject = effectiveMode === "forward"
         ? (subj.startsWith("Fwd:") ? subj : `Fwd: ${subj}`)
         : (subj.startsWith("Re:") ? subj : `Re: ${subj}`);
       const payload = {
-        to: effectiveMode === "forward" ? forwardTo : cleanSenderEmail,
-        cc: effectiveMode === "replyAll" ? replyCc : "",
+        to: effectiveMode === "forward" ? (latestState.forwardTo || "") : cleanSenderEmail,
+        cc: effectiveMode === "replyAll" ? (latestState.replyCc || "") : "",
         bcc: "",
-        subject: effectiveSubject || "(No Subject)",
+        subject: clampDraftSubject(effectiveSubject, "(No Subject)"),
         body: bodyToSave,
         isHtml: true,
       };
@@ -1387,7 +1403,7 @@ const EmailDetails = ({
         draftInitPromiseRef.current = null;
       }
     }
-  }, [draftId, replyMode, forwardTo, cleanSenderEmail, replyCc, replyBody, email?.subject, hasVisibleContentOrInlineImage]);
+  }, [draftId, cleanSenderEmail, email?.subject, hasVisibleContentOrInlineImage]);
 
   const uploadSingleReplyFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const preparedFile = prepareUploadFile(file);
@@ -1433,35 +1449,40 @@ const EmailDetails = ({
       uploadControllersRef.current.set(tempId, controller);
     }
 
+    const isAbortedForSession = () =>
+      cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey;
+
     let activeDraftId = null;
     try {
-      activeDraftId = await ensureReplyDraftId(extraMeta?.modeOverride || null);
-      if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
-        cancelledAttachmentIdsRef.current.delete(tempId);
-        if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-        return null;
-      }
-
-      const recipient = (extraMeta?.modeOverride || replyMode) === "forward" ? forwardTo : cleanSenderEmail;
-      const subjectVal = buildReplySubject();
-
       toast.loading(`Uploading ${preparedFile.name}...`, { id: `upload-${tempId}` });
-      const { info, storedName, size } = await uploadDraftAttachmentFile(activeDraftId, preparedFile, {
+      const uploadOutcome = await uploadDraftAttachmentWithRecovery({
+        file: preparedFile,
+        ensureDraftId: (opts) => ensureReplyDraftId({ ...(opts || {}), overrideMode: extraMeta?.modeOverride || null }),
+        invalidateDraftId: invalidateReplyDraftId,
         signal: controller?.signal,
+        isAborted: isAbortedForSession,
         onProgress: (pct) => {
           updateAttachmentsState((prev) =>
             prev.map((item) => (item.tempId === tempId && item.uploading ? { ...item, progress: pct } : item))
           );
         },
       });
+      activeDraftId = uploadOutcome.activeDraftId;
 
-      if (cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
+      if (uploadOutcome.aborted || isAbortedForSession()) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
-        mailAPI.removeDraftAttachment(activeDraftId, storedName).catch(() => {});
+        if (activeDraftId && uploadOutcome.storedName) {
+          mailAPI.removeDraftAttachment(activeDraftId, uploadOutcome.storedName).catch(() => {});
+        }
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
+
+      const { info, storedName, size } = uploadOutcome;
+      const latestState = replyStateRef.current;
+      const recipient = (extraMeta?.modeOverride || latestState.replyMode) === "forward" ? latestState.forwardTo : cleanSenderEmail;
+      const subjectVal = buildReplySubject();
 
       const uploadedAtt = {
         ...extraMeta,
@@ -1492,14 +1513,15 @@ const EmailDetails = ({
       return uploadedAtt;
     } catch (err) {
       const isCanceled = err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || err?.message === "canceled";
-      if (isCanceled || cancelledAttachmentIdsRef.current.has(tempId) || emailSessionKeyRef.current !== startedSessionKey) {
+      if (isCanceled || isAbortedForSession()) {
         cancelledAttachmentIdsRef.current.delete(tempId);
         if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
         toast.dismiss(`upload-${tempId}`);
         return null;
       }
+      const attemptedDraftId = activeDraftId || err?._draftIdAttempted || draftIdRef.current;
       console.error("Attachment upload error:", {
-        endpoint: activeDraftId ? `/api/mail/drafts/${activeDraftId}/attachments` : "/api/mail/drafts",
+        endpoint: attemptedDraftId ? `/api/mail/drafts/${attemptedDraftId}/attachments` : "/api/mail/drafts",
         fileName: preparedFile.name,
         fileType: preparedFile.type,
         fileSize: preparedFile.size,
@@ -1507,7 +1529,7 @@ const EmailDetails = ({
         responseData: err?.response?.data,
         message: err?.message,
       });
-      const errMsg = formatUploadErrorMessage(err, preparedFile.name);
+      const errMsg = formatUploadErrorMessage(err, preparedFile.name, preparedFile.size);
       updateAttachmentsState((prev) =>
         prev.map((item) =>
           item.tempId === tempId ? { ...item, uploading: false, progress: 0, uploadError: errMsg } : item
@@ -1520,7 +1542,7 @@ const EmailDetails = ({
       activeUploadsCountRef.current = Math.max(0, activeUploadsCountRef.current - 1);
       setUploading(activeUploadsCountRef.current > 0);
     }
-  }, [ensureReplyDraftId, replyMode, forwardTo, cleanSenderEmail, buildReplySubject, updateAttachmentsState]);
+  }, [ensureReplyDraftId, invalidateReplyDraftId, cleanSenderEmail, buildReplySubject, updateAttachmentsState]);
 
   const preloadInlineForwardAttachments = useCallback(async (targetEmail) => {
     const names = getForwardableAttachmentNames(targetEmail);
@@ -1598,6 +1620,7 @@ const EmailDetails = ({
 
   const clearPreloadedForwardAttachments = useCallback(() => {
     forwardPreloadedKeyRef.current = null;
+    const activeDraftId = draftIdRef.current || draftId;
     updateAttachmentsState((prev) => {
       let changed = false;
       const kept = [];
@@ -1607,14 +1630,25 @@ const EmailDetails = ({
           if (item.tempId && item.uploading) {
             cancelledAttachmentIdsRef.current.add(item.tempId);
           }
+          const ctrl = item.tempId ? uploadControllersRef.current.get(item.tempId) : null;
+          if (ctrl) {
+            try { ctrl.abort(); } catch {}
+            uploadControllersRef.current.delete(item.tempId);
+          }
           if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+          if (activeDraftId && item?.filePath && !item?.uploadError && !item?.uploading) {
+            const fname = item.fileName || item.name;
+            if (fname) {
+              mailAPI.removeDraftAttachment(activeDraftId, fname).catch(() => {});
+            }
+          }
         } else {
           kept.push(item);
         }
       }
       return changed ? kept : prev;
     });
-  }, [updateAttachmentsState]);
+  }, [draftId, updateAttachmentsState]);
 
   const handleFileChange = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -2231,6 +2265,7 @@ const EmailDetails = ({
           await mailAPI.createDbDraft({
             id: activeDraftId,
             ...payload,
+            subject: clampDraftSubject(payload.subject, "(No Subject)"),
             bcc: "",
             isHtml: true,
           });
@@ -2659,7 +2694,10 @@ const EmailDetails = ({
     });
   };
 
-  const handleDownloadAttachment = async (fileName) => {
+  const handleDownloadAttachment = async (fileItemOrName) => {
+    const fileName = typeof fileItemOrName === "string"
+      ? fileItemOrName
+      : (fileItemOrName?.fileName || fileItemOrName?.name || "attachment");
     try {
       if (previewFile?.rawFile instanceof Blob && previewFile.fileName === fileName) {
         const link = document.createElement("a");
@@ -2670,19 +2708,36 @@ const EmailDetails = ({
         link.remove();
         return;
       }
+      const directRaw = (typeof fileItemOrName === "object" && fileItemOrName?.rawFile instanceof Blob)
+        ? fileItemOrName.rawFile
+        : (attachmentsRef.current.find((a) => (a.fileName || a.name) === fileName)?.rawFile || getInMemoryFile(fileName));
+      const matchedItem = typeof fileItemOrName === "object"
+        ? fileItemOrName
+        : attachmentsRef.current.find((a) => (a.fileName || a.name) === fileName);
+
       toast.loading(`Downloading ${fileName}...`, { id: "download-attachment" });
       let blob = null;
-      try {
-        const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
-        blob = new Blob([res.data], { type: getMimeType(fileName) });
-      } catch (dlErr) {
-        if (email?.isPendingUndo || email?.status === "PENDING_UNDO") {
-          const cachedBlob = getInMemoryFile(fileName);
-          if (cachedBlob instanceof Blob) {
-            blob = cachedBlob;
+      if (directRaw instanceof Blob && (matchedItem || email?.isPendingUndo || email?.status === "PENDING_UNDO")) {
+        blob = directRaw;
+      }
+      if (!blob && matchedItem?.filePath) {
+        try {
+          const fetchPath = matchedItem.filePath.startsWith("/") ? matchedItem.filePath : `/${matchedItem.filePath}`;
+          const res = await api.get(fetchPath, { responseType: "blob" });
+          blob = new Blob([res.data], { type: getMimeType(fileName) });
+        } catch {}
+      }
+      if (!blob) {
+        try {
+          const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
+          blob = new Blob([res.data], { type: getMimeType(fileName) });
+        } catch (dlErr) {
+          if (directRaw instanceof Blob) {
+            blob = directRaw;
+          } else {
+            throw dlErr;
           }
         }
-        if (!blob) throw dlErr;
       }
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
@@ -2707,25 +2762,36 @@ const EmailDetails = ({
       
       let url = "";
       let textContent = "";
+      const directRaw = fileItem?.rawFile instanceof Blob
+        ? fileItem.rawFile
+        : (typeof fileItem === "object" ? getInMemoryFile(fileName) : null);
 
-      if (fileItem?.rawFile instanceof Blob) {
-        url = window.URL.createObjectURL(fileItem.rawFile);
+      if (directRaw instanceof Blob) {
+        url = window.URL.createObjectURL(directRaw);
         if (mime === "text/plain") {
-          textContent = await fileItem.rawFile.text();
+          textContent = await directRaw.text();
         }
       } else {
         let blob = null;
-        try {
-          const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
-          blob = new Blob([res.data], { type: mime });
-        } catch (dlErr) {
-          if (email?.isPendingUndo || email?.status === "PENDING_UNDO") {
+        if (fileItem?.filePath) {
+          try {
+            const fetchPath = fileItem.filePath.startsWith("/") ? fileItem.filePath : `/${fileItem.filePath}`;
+            const res = await api.get(fetchPath, { responseType: "blob" });
+            blob = new Blob([res.data], { type: mime });
+          } catch {}
+        }
+        if (!blob) {
+          try {
+            const res = await mailAPI.downloadAttachment(email.uid, fileName, getFolder());
+            blob = new Blob([res.data], { type: mime });
+          } catch (dlErr) {
             const cachedBlob = getInMemoryFile(fileName);
             if (cachedBlob instanceof Blob) {
               blob = cachedBlob;
+            } else {
+              throw dlErr;
             }
           }
-          if (!blob) throw dlErr;
         }
         url = window.URL.createObjectURL(blob);
         if (mime === "text/plain") {
@@ -2742,7 +2808,7 @@ const EmailDetails = ({
         blobUrl: url,
         mimeType: mime,
         textContent,
-        rawFile: fileItem?.rawFile
+        rawFile: directRaw
       });
       toast.success("Loaded preview", { id: "preview-attachment" });
     } catch (err) {
