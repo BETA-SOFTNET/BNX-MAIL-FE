@@ -23,7 +23,13 @@ import {
     getUserKey,
     matchesScheduledAndSentEmail,
     isEmailValidScheduled,
-    deduplicateStarredEmails
+    deduplicateStarredEmails,
+    isSpamEmailItem,
+    collectSpamIdentitySets,
+    addSpamStarredExclusions,
+    removeSpamStarredExclusions,
+    isExcludedFromStarred,
+    removeStarredEntriesForEmail,
 } from '../utils/starredStorage';
 import {
     getStoredPinnedIds,
@@ -1766,17 +1772,32 @@ export const MailProvider = ({ children }) => {
         const storedMap = getStoredStarredEmailsMap(user?.email);
         const currentStarredIds = getStoredStarredIds(user?.email);
         const nextStarredIds = new Set(currentStarredIds);
+        const liveSpamIdentities = collectSpamIdentitySets(pagesCache.current?.['spam']);
+        let excludedApiCount = 0;
 
         // 1. Merge in server starred emails if API succeeded (authoritative server body, attachments, labels)
         if (apiSuccess && Array.isArray(apiEmails)) {
             apiEmails.forEach(item => {
                 const isDraft = item.isDraft === true || item.draft === true || item.folderName?.toLowerCase()?.includes('draft');
                 const isTrash = item.folderName?.toLowerCase() === 'trash' || item.isTrash === true || item.deleted === true;
-                if (isTrash) return;
+                if (isTrash) {
+                    excludedApiCount += 1;
+                    return;
+                }
 
                 const uidStr = String(item.uid ?? item.id ?? '');
                 const normFolder = isDraft ? 'draft' : normalizeFolderName(item.folderName || 'inbox', item);
                 const starKey = getEmailStarKey(uidStr, normFolder, item);
+
+                if (isExcludedFromStarred(item, user?.email, normFolder, liveSpamIdentities)) {
+                    excludedApiCount += 1;
+                    if (starKey) nextStarredIds.delete(starKey);
+                    const itemMid = normalizeMessageId(item.messageId);
+                    if (itemMid) nextStarredIds.delete(`mid:${itemMid}`);
+                    removeStarredEntriesForEmail(uidStr, user?.email, normFolder, item);
+                    return;
+                }
+
                 if (starKey) {
                     nextStarredIds.add(starKey);
                 }
@@ -1801,6 +1822,10 @@ export const MailProvider = ({ children }) => {
 
                 const uidStr = String(email.uid ?? email.id ?? '');
                 const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
+
+                if (isExcludedFromStarred(email, user?.email, normFolder, liveSpamIdentities)) {
+                    return;
+                }
 
                 if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
                     rawStarredList.push({
@@ -1832,7 +1857,7 @@ export const MailProvider = ({ children }) => {
                     emails: deduplicatedEmails,
                     totalCount: (targetPage === 1 && deduplicatedEmails.length < limit)
                         ? deduplicatedEmails.length
-                        : Math.max(apiTotalCount, deduplicatedEmails.length),
+                        : Math.max(deduplicatedEmails.length, Math.max(0, apiTotalCount - excludedApiCount)),
                     unreadCount: unreadCount
                 }
             }
@@ -2165,35 +2190,43 @@ export const MailProvider = ({ children }) => {
             }
         });
 
-        // Spam emails MUST be included in All Mail
+        // Spam emails MUST be included in All Mail (never marked starred)
+        const allMailSpamIdentities = collectSpamIdentitySets(
+            spamRes.success && Array.isArray(spamRes.emails) ? spamRes.emails : pagesCache.current?.['spam']
+        );
         if (spamRes.success && Array.isArray(spamRes.emails)) {
             mergedEmails.push(...spamRes.emails.map(e => ({
                 ...e,
                 folderName: e.folderName || 'Spam',
                 isSpam: true,
-                spam: true
+                spam: true,
+                starred: false,
+                isStarred: false
             })));
         }
 
-        // Starred emails (server + local starred drafts)
+        // Starred emails (server + local starred drafts), excluding Spam items
         if (starredRes.success && Array.isArray(starredRes.emails)) {
-            mergedEmails.push(...starredRes.emails.map(e => {
-                const isDraft = e.isDraft === true || e.draft === true || e.folderName?.toLowerCase()?.includes('draft');
-                return {
-                    ...e,
-                    folderName: isDraft ? 'Drafts' : (e.folderName || 'INBOX'),
-                    isDraft,
-                    draft: isDraft,
-                    starred: true,
-                    isStarred: true
-                };
-            }));
+            mergedEmails.push(...starredRes.emails
+                .filter(e => !isExcludedFromStarred(e, user?.email, e.folderName, allMailSpamIdentities))
+                .map(e => {
+                    const isDraft = e.isDraft === true || e.draft === true || e.folderName?.toLowerCase()?.includes('draft');
+                    return {
+                        ...e,
+                        folderName: isDraft ? 'Drafts' : (e.folderName || 'INBOX'),
+                        isDraft,
+                        draft: isDraft,
+                        starred: true,
+                        isStarred: true
+                    };
+                }));
         }
         const storedStarredMap = getStoredStarredEmailsMap(user?.email);
         storedStarredMap.forEach((email) => {
             if (!email) return;
             const fLower = (email.folderName || '').toLowerCase();
             if (fLower === 'trash' || fLower === 'deleted' || email.isTrash || email.deleted) return;
+            if (isExcludedFromStarred(email, user?.email, email.folderName, allMailSpamIdentities)) return;
             const uidStr = String(email.uid ?? email.id ?? '');
             const isDraft = email.isDraft === true || email.draft === true || fLower.includes('draft');
             const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
@@ -2509,12 +2542,16 @@ export const MailProvider = ({ children }) => {
         }
         const rawEmails = Array.isArray(data) ? data : (data?.emails || []);
         const isDraftFolder = folderKey === 'draft' || folderKey === 'drafts';
+        const liveSpamIdentities = folderKey === 'spam'
+            ? collectSpamIdentitySets(rawEmails)
+            : collectSpamIdentitySets(pagesCache.current?.['spam']);
 
         let normalizedEmails = rawEmails.map(m => {
             const uidStr = String(m.uid ?? m.id ?? '');
             const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
             const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
-            const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
+            const isSpamItem = folderKey === 'spam' || isSpamEmailItem(m, f) || isExcludedFromStarred(m, user?.email, f, liveSpamIdentities);
+            const isStarred = isSpamItem ? false : (folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m));
             const isImportant = isEmailImportant(uidStr, m, f);
             const isMarkedRead = matchesReadOverrideSet(readUidsRef.current, uidStr, f, m);
             const isMarkedUnread = matchesReadOverrideSet(unreadUidsRef.current, uidStr, f, m);
@@ -2585,7 +2622,11 @@ export const MailProvider = ({ children }) => {
             normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
         }
 
+        let excludedStarredSpamCount = 0;
         if (folderKey === 'starred') {
+            const beforeStarFilter = normalizedEmails.length;
+            normalizedEmails = normalizedEmails.filter(m => !isExcludedFromStarred(m, user?.email, m.folderName || 'starred', liveSpamIdentities));
+            excludedStarredSpamCount = Math.max(0, beforeStarFilter - normalizedEmails.length);
             normalizedEmails = deduplicateStarredEmails(normalizedEmails);
         }
 
@@ -2829,11 +2870,44 @@ export const MailProvider = ({ children }) => {
 
         if (folderKey === 'trash' || folderKey === 'spam') {
             normalizedEmails.forEach(m => removeStoredImportantEmail(m.uid ?? m.id, user?.email, m));
+            if (folderKey === 'spam' && normalizedEmails.length > 0) {
+                let updatedStarSet = null;
+                normalizedEmails.forEach((m) => {
+                    const uStr = String(m.uid ?? m.id ?? '');
+                    addSpamStarredExclusions(uStr, user?.email, 'spam', m);
+                    updatedStarSet = removeStarredEntriesForEmail(uStr, user?.email, 'spam', m);
+                });
+                if (updatedStarSet) {
+                    setStarredIds(updatedStarSet);
+                    starredIdsRef.current = updatedStarSet;
+                }
+                if (pagesCache.current?.['starred']) {
+                    const spamIds = collectSpamIdentitySets(normalizedEmails);
+                    let removedFromStarCache = 0;
+                    Object.keys(pagesCache.current['starred']).forEach((pKey) => {
+                        if (!Array.isArray(pagesCache.current['starred'][pKey])) return;
+                        const before = pagesCache.current['starred'][pKey].length;
+                        pagesCache.current['starred'][pKey] = pagesCache.current['starred'][pKey].filter((sm) => {
+                            const smMid = normalizeMessageId(sm?.messageId);
+                            if (smMid && spamIds.mids.has(smMid)) return false;
+                            return !isSpamEmailItem(sm, sm?.folderName);
+                        });
+                        removedFromStarCache += Math.max(0, before - pagesCache.current['starred'][pKey].length);
+                    });
+                    if (removedFromStarCache > 0 && typeof pagesCache.current['starred_total'] === 'number') {
+                        pagesCache.current['starred_total'] = Math.max(0, pagesCache.current['starred_total'] - removedFromStarCache);
+                    }
+                }
+            }
         }
 
         let calculatedTotal = normalizedEmails.length;
         if (['all-inbox', 'allinbox', 'all-mail', 'allmail', 'scheduled', 'important'].includes(folderKey)) {
             calculatedTotal = normalizedEmails.length;
+        } else if (folderKey === 'starred' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
+            calculatedTotal = normalizedEmails.length;
+        } else if (folderKey === 'starred' && data?.totalCount !== undefined && data?.totalCount !== null) {
+            calculatedTotal = Math.max(normalizedEmails.length, Math.max(0, (Number(data.totalCount) || 0) - excludedStarredSpamCount));
         } else if (folderKey === 'snoozed' && targetPage === 1 && (!data?.hasMore || normalizedEmails.length < limit)) {
             calculatedTotal = normalizedEmails.length;
         } else if (folderKey === 'unread' && targetPage === 1 && !data?.hasMore && rawEmails.length < limit) {
@@ -3852,6 +3926,9 @@ export const MailProvider = ({ children }) => {
 
         // 2. Toggle star status in frontend localStorage
         const emailFolder = isTargetDraft ? 'draft' : normalizeFolderName(targetEmail?.folderName || targetFolder, targetEmail);
+        if (isSpamEmailItem(targetEmail, emailFolder)) {
+            return;
+        }
         const starKey = getEmailStarKey(strUid, emailFolder, targetEmail);
         const isCurrentlyStarred = isEmailStarred(strUid, emailFolder, targetEmail);
         const nextStarred = !isCurrentlyStarred;
@@ -3859,6 +3936,7 @@ export const MailProvider = ({ children }) => {
         const currentSet = getStoredStarredIds(user?.email);
         const nextSet = new Set(currentSet);
         if (nextStarred) {
+            removeSpamStarredExclusions(strUid, user?.email, emailFolder, targetEmail);
             nextSet.add(starKey);
             if (emailFolder === 'draft') {
                 nextSet.add(`draft:${strUid}`);
@@ -6619,100 +6697,174 @@ export const MailProvider = ({ children }) => {
         }
     };
 
-    const handleMarkSpam = async (uid, folder = currentFolder, silent = false) => {
+    const handleMarkSpam = async (uid, folder = currentFolder, silent = false, options = {}) => {
         const strUid = String(uid);
         const curLower = currentFolderRef.current?.toLowerCase() || '';
         const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
+        const reqFolderNorm = normalizeFolderName(folder || curLower);
         const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
-        let spamItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+
+        const findInListByUidAndFolder = (list, preferFolder = '') => {
+            if (!Array.isArray(list)) return null;
+            if (preferFolder) {
+                const exact = list.find(m => (String(m.uid) === strUid || String(m.id) === strUid) && normalizeFolderName(m.folderName || preferFolder, m) === preferFolder);
+                if (exact) return exact;
+            }
+            return list.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        };
+
+        let spamItem = null;
+        if (reqFolderNorm && reqFolderNorm !== 'starred' && pagesCache.current?.[reqFolderNorm]) {
+            for (const pList of Object.values(pagesCache.current[reqFolderNorm])) {
+                spamItem = findInListByUidAndFolder(pList, reqFolderNorm);
+                if (spamItem) break;
+            }
+        }
+        if (!spamItem) {
+            spamItem = findInListByUidAndFolder(activeList, reqFolderNorm);
+        }
         if (!spamItem && pagesCache.current) {
             for (const fKey of Object.keys(pagesCache.current)) {
-                if (fKey.endsWith('_total')) continue;
+                if (fKey.endsWith('_total') || fKey === 'spam') continue;
                 const fCache = pagesCache.current[fKey];
                 if (!fCache || typeof fCache !== 'object') continue;
                 for (const pList of Object.values(fCache)) {
-                    if (!Array.isArray(pList)) continue;
-                    const match = pList.find(m => String(m.uid) === strUid || String(m.id) === strUid);
-                    if (match) {
-                        spamItem = match;
-                        break;
-                    }
+                    spamItem = findInListByUidAndFolder(pList, reqFolderNorm);
+                    if (spamItem) break;
                 }
                 if (spamItem) break;
             }
         }
+
         const spamMsgId = normalizeMessageId(spamItem?.messageId);
+        const spamSourceFolder = normalizeFolderName(spamItem?.folderName || (reqFolderNorm !== 'starred' ? reqFolderNorm : '') || '');
+
+        const matchesMarkedSpam = (m, cacheFolderKey = '') => {
+            if (!m) return false;
+            const mMid = normalizeMessageId(m.messageId);
+            if (spamMsgId && mMid) {
+                return spamMsgId === mMid;
+            }
+            const mUid = String(m.uid ?? m.id ?? '');
+            if (mUid !== strUid) return false;
+            const mFolderNorm = normalizeFolderName(m.folderName || cacheFolderKey, m);
+            if (spamSourceFolder && mFolderNorm && ['starred', 'unread', 'important', 'allinbox', 'all-inbox', 'allmail', 'all-mail'].includes(mFolderNorm) === false) {
+                return mFolderNorm === spamSourceFolder;
+            }
+            return true;
+        };
 
         try {
+            // Execute backend API first so any failure preserves Starred & original state intact
+            await mailAPI.markSpam(uid, folder);
+
+            // 1. Immediately exclude & remove from Starred persistence (localStorage + state)
+            addSpamStarredExclusions(strUid, user?.email, spamSourceFolder || reqFolderNorm, spamItem);
+            const nextStarredSet = removeStarredEntriesForEmail(strUid, user?.email, spamSourceFolder || reqFolderNorm, spamItem);
+            starredIdsRef.current = nextStarredSet;
+            setStarredIds(nextStarredSet);
+
+            // 2. Remove from Important and Snoozed storage
             removeStoredImportantEmail(strUid, getEffectiveUserIdentity(), spamItem);
-            if (pagesCache.current?.['important']) {
-                let removedImportantSpam = false;
-                Object.keys(pagesCache.current['important']).forEach(pKey => {
-                    if (Array.isArray(pagesCache.current['important'][pKey])) {
-                        const beforeLen = pagesCache.current['important'][pKey].length;
-                        pagesCache.current['important'][pKey] = pagesCache.current['important'][pKey].filter(m =>
-                            !((spamMsgId && normalizeMessageId(m.messageId) === spamMsgId) || (String(m.uid ?? m.id) === strUid && getCanonicalReadFolder('important', m) === 'inbox'))
-                        );
-                        if (pagesCache.current['important'][pKey].length < beforeLen) {
-                            removedImportantSpam = true;
-                        }
-                    }
-                });
-                if (removedImportantSpam && typeof pagesCache.current['important_total'] === 'number') {
-                    pagesCache.current['important_total'] = Math.max(0, pagesCache.current['important_total'] - 1);
+            removeSnoozedEmail(user?.email, strUid);
+
+            // 3. Immediately update active folder state & total count
+            if (isAllMailActive) {
+                patchAllMailState(
+                    m => matchesMarkedSpam(m, 'all-mail'),
+                    m => ({ ...m, folderName: 'Spam', isSpam: true, spam: true, starred: false, isStarred: false })
+                );
+            } else if (curLower !== 'spam') {
+                const prevSnapshot = Array.isArray(emailsRef.current) ? emailsRef.current : [];
+                const nextSnapshot = prevSnapshot.filter(m => !matchesMarkedSpam(m, curLower));
+                const removedFromActive = Math.max(0, prevSnapshot.length - nextSnapshot.length);
+                emailsRef.current = nextSnapshot;
+                setEmails(nextSnapshot);
+                if (removedFromActive > 0) {
+                    setTotalEmails(prevTotal => Math.max(0, prevTotal - removedFromActive));
                 }
             }
-            if (!isAllMailActive) {
-                const nextActive = activeList.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
-                emailsRef.current = nextActive;
-                setEmails(nextActive);
-            }
-            patchAllMailState(
-                m => String(m.uid ?? m.id) === strUid || (spamMsgId && normalizeMessageId(m.messageId) === spamMsgId),
-                m => ({ ...m, folderName: 'Spam', isSpam: true, spam: true })
-            );
 
-            if (spamItem && !spamItem.isRead) {
-                setUnreadCounts(c => ({
-                    ...c,
-                    inbox: Math.max(0, (c.inbox || 0) - 1),
-                    unread: Math.max(0, (c.unread || 0) - 1),
-                    important: computeImportantUnreadCount(),
-                    spam: (c.spam || 0) + 1
-                }));
+            // 4. Synchronize cached folder pages immediately (Starred, Important, Inbox, Unread, All Inbox, etc.)
+            if (pagesCache.current) {
+                const foldersToClean = ['starred', 'important', 'inbox', 'unread', 'all-inbox', 'allinbox', 'archive'];
+                if (spamSourceFolder && !foldersToClean.includes(spamSourceFolder) && spamSourceFolder !== 'spam') {
+                    foldersToClean.push(spamSourceFolder);
+                }
+                const normReqKey = normalizeFolderName(folder);
+                if (normReqKey && !foldersToClean.includes(normReqKey) && normReqKey !== 'spam') {
+                    foldersToClean.push(normReqKey);
+                }
+
+                foldersToClean.forEach(fKey => {
+                    const fCache = pagesCache.current[fKey];
+                    if (!fCache || typeof fCache !== 'object') return;
+                    let removedInFolder = 0;
+                    Object.keys(fCache).forEach(pKey => {
+                        if (!Array.isArray(fCache[pKey])) return;
+                        const beforeLen = fCache[pKey].length;
+                        fCache[pKey] = fCache[pKey].filter(m => !matchesMarkedSpam(m, fKey));
+                        removedInFolder += Math.max(0, beforeLen - fCache[pKey].length);
+                    });
+                    if (removedInFolder > 0 && typeof pagesCache.current[`${fKey}_total`] === 'number') {
+                        pagesCache.current[`${fKey}_total`] = Math.max(0, pagesCache.current[`${fKey}_total`] - removedInFolder);
+                    }
+                });
+
+                // Optimistically reflect in cached Spam page 1 if Spam cache exists
+                if (spamItem && pagesCache.current['spam'] && Array.isArray(pagesCache.current['spam'][1])) {
+                    const movedSpamEntry = {
+                        ...spamItem,
+                        folderName: 'Spam',
+                        isSpam: true,
+                        spam: true,
+                        starred: false,
+                        isStarred: false,
+                    };
+                    const filteredSpamP1 = pagesCache.current['spam'][1].filter(m => !matchesMarkedSpam(m, 'spam'));
+                    pagesCache.current['spam'][1] = [movedSpamEntry, ...filteredSpamP1];
+                    pagesCache.current['spam_total'] = typeof pagesCache.current['spam_total'] === 'number'
+                        ? pagesCache.current['spam_total'] + (filteredSpamP1.length === pagesCache.current['spam'][1].length - 1 ? 1 : 0)
+                        : pagesCache.current['spam'][1].length;
+                }
             }
+
+            // 5. Update unread counts accurately (Spam unread increments if unread; Inbox/Unread decrement if from Inbox)
+            const wasUnread = spamItem
+                ? !isEmailRead(strUid, spamItem)
+                : false;
+            const wasInboxOrigin = ['inbox', 'allinbox', 'all-inbox', 'unread', 'important', ''].includes(spamSourceFolder);
+            const activeSnoozedCnt = getActiveSnoozedCount(user?.email);
+            const updatedImportantUnread = computeImportantUnreadCount();
+            setUnreadCounts(c => ({
+                ...c,
+                inbox: (wasUnread && wasInboxOrigin) ? Math.max(0, (c.inbox || 0) - 1) : c.inbox,
+                unread: (wasUnread && wasInboxOrigin) ? Math.max(0, (c.unread || 0) - 1) : c.unread,
+                allinbox: (wasUnread && wasInboxOrigin) ? Math.max(0, (c.allinbox || 0) - 1) : c.allinbox,
+                important: updatedImportantUnread,
+                spam: wasUnread ? (c.spam || 0) + 1 : c.spam,
+                snoozed: activeSnoozedCnt
+            }));
+
             invalidateCache('spam');
             invalidateCache('inbox');
             invalidateCache('unread');
             invalidateCache('snoozed');
-            removeSnoozedEmail(user?.email, strUid);
-            setUnreadCounts(c => ({
-                ...c,
-                snoozed: getActiveSnoozedCount(user?.email)
-            }));
-            if (folder && folder.toLowerCase() !== 'all-mail' && folder.toLowerCase() !== 'allmail') {
+            if (folder && !['all-mail', 'allmail', 'starred', 'spam'].includes(folder.toLowerCase())) {
                 invalidateCache(folder);
             }
-            await mailAPI.markSpam(uid, folder);
+            if (!options?.skipBackgroundSync && fetchEmailsSilentlyRef.current) {
+                fetchEmailsSilentlyRef.current('spam');
+            }
             if (!silent) toast.success('Reported as spam');
+            return true;
         } catch (error) {
             console.error('Failed to report spam:', error);
-            if (spamItem) {
-                patchAllMailState(
-                    m => String(m.uid ?? m.id) === strUid || (spamMsgId && normalizeMessageId(m.messageId) === spamMsgId),
-                    () => spamItem
-                );
+            if (!silent) {
+                const errMsg = error?.response?.data?.message || error?.message || 'Failed to report spam';
+                toast.error(errMsg);
             }
-            if (spamItem && !spamItem.isRead) {
-                setUnreadCounts(c => ({
-                    ...c,
-                    inbox: (c.inbox || 0) + 1,
-                    unread: (c.unread || 0) + 1,
-                    spam: Math.max(0, (c.spam || 0) - 1)
-                }));
-            }
-            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
-            if (!silent) toast.error('Failed to report spam');
+            throw error;
         }
     };
 
@@ -6722,6 +6874,16 @@ export const MailProvider = ({ children }) => {
         const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
         const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
         let restoredItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        if (!restoredItem && pagesCache.current?.['spam']) {
+            for (const pList of Object.values(pagesCache.current['spam'])) {
+                if (!Array.isArray(pList)) continue;
+                const match = pList.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                if (match) {
+                    restoredItem = match;
+                    break;
+                }
+            }
+        }
         const restoredMsgId = normalizeMessageId(restoredItem?.messageId);
 
         try {
@@ -6749,6 +6911,7 @@ export const MailProvider = ({ children }) => {
             invalidateCache('inbox');
             invalidateCache('unread');
             await mailAPI.restoreSpam(uid);
+            removeSpamStarredExclusions(strUid, user?.email, 'spam', restoredItem);
             if (isAllMailActive || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
                 fetchEmailsSilently('all-mail');
             }

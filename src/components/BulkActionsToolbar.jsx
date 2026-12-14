@@ -471,13 +471,38 @@ const BulkActionsToolbar = ({
 
   // Bulk Spam
   const handleBulkSpam = async () => {
-    try {
-      toast.loading("Reporting spam...", { id: "bulk-spam" });
-      await Promise.all(selectedEmails.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true)));
-      setSelectedIds(new Set());
+    if (!selectedEmails.length) return;
+    toast.loading("Reporting spam...", { id: "bulk-spam" });
+    const results = await Promise.allSettled(
+      selectedEmails.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true, { skipBackgroundSync: true }))
+    );
+
+    const succeededUids = new Set();
+    let failedCount = 0;
+    results.forEach((res, idx) => {
+      if (res.status === "fulfilled") {
+        succeededUids.add(String(selectedEmails[idx].uid));
+      } else {
+        failedCount += 1;
+      }
+    });
+
+    if (succeededUids.size > 0) {
+      fetchEmailsSilently?.("spam");
+      setSelectedIds((prev) => {
+        if (failedCount === 0) return new Set();
+        const next = new Set(prev);
+        succeededUids.forEach((id) => next.delete(id));
+        return next;
+      });
+    }
+
+    if (failedCount === 0) {
       toast.success("Reported as spam", { id: "bulk-spam" });
-    } catch (err) {
+    } else if (succeededUids.size === 0) {
       toast.error("Failed to report spam", { id: "bulk-spam" });
+    } else {
+      toast.error(`Reported ${succeededUids.size} of ${selectedEmails.length} as spam; ${failedCount} failed.`, { id: "bulk-spam" });
     }
   };
 

@@ -6,6 +6,7 @@
 
 const STORAGE_KEY_IDS = 'bnx_starred_email_ids';
 const STORAGE_KEY_DATA = 'bnx_starred_emails_data';
+const STORAGE_KEY_SPAM_EXCLUSIONS = 'bnx_starred_spam_exclusions';
 
 export const getUserKey = (prefix, userEmail) => {
   if (!userEmail) return prefix;
@@ -29,6 +30,215 @@ export const normalizeFolderName = (folder, email = null) => {
   if (f.includes('snooze')) return 'snoozed';
   if (f.includes('schedule')) return 'scheduled';
   return f;
+};
+
+export const normalizeStarMessageId = (rawMsgId) => {
+  if (!rawMsgId || typeof rawMsgId !== 'string') return '';
+  return rawMsgId.trim().toLowerCase().replace(/^<|>$/g, '');
+};
+
+export const isSpamEmailItem = (email, folder = '') => {
+  if (!email && !folder) return false;
+  if (email && (email.isSpam === true || email.spam === true)) return true;
+  const f = normalizeFolderName(folder || email?.folderName || '', email);
+  return f === 'spam';
+};
+
+export const buildSpamExclusionKeys = (uid, folder = '', email = null) => {
+  const keys = [];
+  const msgId = normalizeStarMessageId(email?.messageId || email?.msgId);
+  if (msgId) {
+    keys.push(`mid:${msgId}`);
+  }
+  const rawUid = uid ?? email?.uid ?? email?.id;
+  const uidStr = rawUid !== undefined && rawUid !== null ? String(rawUid).trim() : '';
+  if (uidStr) {
+    const normFolder = normalizeFolderName(folder || email?.folderName || '', email);
+    if (normFolder) {
+      keys.push(`${normFolder}:${uidStr}`);
+    } else {
+      keys.push(uidStr);
+    }
+    if (normFolder !== 'spam') {
+      keys.push(`spam:${uidStr}`);
+    }
+  }
+  return Array.from(new Set(keys));
+};
+
+export const getSpamStarredExclusions = (userEmail) => {
+  const set = new Set();
+  try {
+    const key = userEmail ? getUserKey(STORAGE_KEY_SPAM_EXCLUSIONS, userEmail) : STORAGE_KEY_SPAM_EXCLUSIONS;
+    const raw = localStorage.getItem(key);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((k) => {
+          const s = String(k || '').trim();
+          if (s) set.add(s);
+        });
+      }
+    }
+  } catch (err) {
+    console.error('Failed to read starred spam exclusions:', err);
+  }
+  return set;
+};
+
+export const saveSpamStarredExclusions = (setOrArr, userEmail) => {
+  try {
+    const arr = (Array.isArray(setOrArr) ? setOrArr : Array.from(setOrArr))
+      .map((k) => String(k || '').trim())
+      .filter(Boolean);
+    const key = userEmail ? getUserKey(STORAGE_KEY_SPAM_EXCLUSIONS, userEmail) : STORAGE_KEY_SPAM_EXCLUSIONS;
+    localStorage.setItem(key, JSON.stringify(arr));
+  } catch (err) {
+    console.error('Failed to save starred spam exclusions:', err);
+  }
+};
+
+export const addSpamStarredExclusions = (uid, userEmail, folder = '', email = null) => {
+  const keys = buildSpamExclusionKeys(uid, folder, email);
+  if (keys.length === 0) return getSpamStarredExclusions(userEmail);
+  const current = getSpamStarredExclusions(userEmail);
+  let changed = false;
+  keys.forEach((k) => {
+    if (!current.has(k)) {
+      current.add(k);
+      changed = true;
+    }
+  });
+  if (changed) {
+    saveSpamStarredExclusions(current, userEmail);
+  }
+  return current;
+};
+
+export const removeSpamStarredExclusions = (uid, userEmail, folder = '', email = null) => {
+  const keys = buildSpamExclusionKeys(uid, folder, email);
+  if (keys.length === 0) return getSpamStarredExclusions(userEmail);
+  const current = getSpamStarredExclusions(userEmail);
+  let changed = false;
+  keys.forEach((k) => {
+    if (current.delete(k)) changed = true;
+  });
+  if (changed) {
+    saveSpamStarredExclusions(current, userEmail);
+  }
+  return current;
+};
+
+export const collectSpamIdentitySets = (spamListOrCache) => {
+  const mids = new Set();
+  const scopedKeys = new Set();
+  const ingest = (list) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((m) => {
+      if (!m) return;
+      const mid = normalizeStarMessageId(m.messageId || m.msgId);
+      if (mid) mids.add(mid);
+      const uidStr = String(m.uid ?? m.id ?? '').trim();
+      if (uidStr) {
+        scopedKeys.add(`spam:${uidStr}`);
+      }
+    });
+  };
+  if (Array.isArray(spamListOrCache)) {
+    ingest(spamListOrCache);
+  } else if (spamListOrCache && typeof spamListOrCache === 'object') {
+    Object.values(spamListOrCache).forEach(ingest);
+  }
+  return { mids, scopedKeys };
+};
+
+export const isExcludedFromStarred = (email, userEmail, folder = '', liveSpamIdentities = null) => {
+  if (!email && !folder) return false;
+  if (isSpamEmailItem(email, folder)) return true;
+
+  const msgId = normalizeStarMessageId(email?.messageId || email?.msgId);
+  if (liveSpamIdentities) {
+    if (msgId && liveSpamIdentities.mids?.has(msgId)) return true;
+    const rawUid = email?.uid ?? email?.id;
+    const uidStr = rawUid !== undefined && rawUid !== null ? String(rawUid).trim() : '';
+    const normFolder = normalizeFolderName(folder || email?.folderName || '', email);
+    if (uidStr && normFolder === 'spam' && liveSpamIdentities.scopedKeys?.has(`spam:${uidStr}`)) {
+      return true;
+    }
+  }
+
+  const exclusions = getSpamStarredExclusions(userEmail);
+  if (exclusions.size === 0) return false;
+  if (msgId && exclusions.has(`mid:${msgId}`)) return true;
+
+  const rawUid = email?.uid ?? email?.id;
+  const uidStr = rawUid !== undefined && rawUid !== null ? String(rawUid).trim() : '';
+  if (uidStr) {
+    const normFolder = normalizeFolderName(folder || email?.folderName || '', email);
+    if (normFolder && exclusions.has(`${normFolder}:${uidStr}`)) return true;
+    if (!normFolder && exclusions.has(uidStr)) return true;
+  }
+  return false;
+};
+
+export const removeStarredEntriesForEmail = (uid, userEmail, folder = '', email = null) => {
+  const idSet = getStoredStarredIds(userEmail);
+  const normFolder = normalizeFolderName(folder || email?.folderName || '', email);
+  const rawUid = uid ?? email?.uid ?? email?.id;
+  const bareUid = rawUid !== undefined && rawUid !== null ? String(rawUid).trim() : '';
+  const msgId = normalizeStarMessageId(email?.messageId || email?.msgId);
+
+  if (bareUid) {
+    if (normFolder) {
+      idSet.delete(`${normFolder}:${bareUid}`);
+    } else {
+      idSet.delete(bareUid);
+    }
+    idSet.delete(`starred:${bareUid}`);
+    idSet.delete(`spam:${bareUid}`);
+    if (!normFolder || normFolder === 'starred') {
+      idSet.delete(bareUid);
+    }
+  }
+  if (msgId) {
+    idSet.delete(`mid:${msgId}`);
+  }
+
+  try {
+    const map = getStoredStarredEmailsMap(userEmail);
+    let mapChanged = false;
+    if (bareUid) {
+      const targetKey = normFolder ? `${normFolder}:${bareUid}` : bareUid;
+      if (map.delete(targetKey)) mapChanged = true;
+      if (map.delete(`starred:${bareUid}`)) mapChanged = true;
+      if (map.delete(`spam:${bareUid}`)) mapChanged = true;
+      if ((!normFolder || normFolder === 'starred') && map.delete(bareUid)) mapChanged = true;
+    }
+    if (msgId) {
+      for (const [k, item] of Array.from(map.entries())) {
+        const itemMid = normalizeStarMessageId(item?.messageId || item?.msgId);
+        if (itemMid && itemMid === msgId) {
+          if (map.delete(k)) mapChanged = true;
+          idSet.delete(k);
+        }
+      }
+    }
+    if (mapChanged) {
+      const obj = {};
+      map.forEach((val, key) => { obj[key] = val; });
+      const json = JSON.stringify(obj);
+      if (userEmail) {
+        localStorage.setItem(getUserKey(STORAGE_KEY_DATA, userEmail), json);
+      } else {
+        localStorage.setItem(STORAGE_KEY_DATA, json);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to purge starred email data:', err);
+  }
+
+  saveStoredStarredIds(idSet, userEmail);
+  return idSet;
 };
 
 /**
@@ -307,6 +517,10 @@ export const isEmailIdStarred = (uid, userEmail, folder = '', email = null) => {
 
   const isDraft = folder === 'draft' || folder === 'drafts' || email?.isDraft === true || email?.draft === true || email?.folderName?.toLowerCase()?.includes('draft');
   const currentFolder = isDraft ? 'draft' : normalizeFolderName(folder || email?.folderName, email);
+
+  if (isSpamEmailItem(email, currentFolder) || isExcludedFromStarred(email, userEmail, currentFolder)) {
+    return false;
+  }
 
   // If checking draft, check draft-specific overrides/storage for Draft folder UI
   if (currentFolder === 'draft') {

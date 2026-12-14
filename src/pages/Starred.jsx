@@ -9,7 +9,13 @@ import { useTheme } from "../context/ThemeContext";
 
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
-import { matchesScheduledAndSentEmail, deduplicateStarredEmails } from "../utils/starredStorage";
+import {
+  matchesScheduledAndSentEmail,
+  deduplicateStarredEmails,
+  isSpamEmailItem,
+  isExcludedFromStarred,
+} from "../utils/starredStorage";
+import { useAuth } from "../context/AuthContext";
 import { getDraftAttachments } from "../utils/draftAttachmentStorage";
 
 const isDraftEmail = (email) => {
@@ -23,7 +29,8 @@ const Starred = ({ searchQuery }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, isEmailStarred, recordEmailOpen } = useMail();
+  const { user } = useAuth();
+  const { emails, totalEmails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, dateFilter, isEmailStarred, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -62,6 +69,10 @@ const Starred = ({ searchQuery }) => {
   }, [fetchEmails]);
 
   const visibleEmails = emails.filter((e) => {
+    if (isSpamEmailItem(e, e.folderName) || isExcludedFromStarred(e, user?.email, e.folderName || 'starred')) {
+      return false;
+    }
+
     // 1. Must be genuinely starred
     const isDraft = isDraftEmail(e);
     const targetFolder = isDraft ? 'draft' : (e.folderName || 'starred');
@@ -251,6 +262,11 @@ const Starred = ({ searchQuery }) => {
           onSnooze={handleSnooze}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
+          totalEmailsOverride={
+            (dateFilter && dateFilter !== 'ALL') || visibleEmails.length < emails.length
+              ? sortedEmails.length
+              : (typeof totalEmails === 'number' ? Math.max(sortedEmails.length, totalEmails) : undefined)
+          }
         />
       )}
     </div>
