@@ -1385,25 +1385,34 @@ export const MailProvider = ({ children }) => {
 
         // Optimistically update in state (remove immediately if currently viewing /important and marked Not Important)
         const curLower = (currentFolderRef.current || '').toLowerCase();
+        let removedFromActive = 0;
         setEmails(prev => {
             if (curLower === 'important' && !nextStatus) {
                 const next = prev.filter(m => !matchesTarget(m, curLower));
+                removedFromActive = prev.length - next.length;
                 emailsRef.current = next;
-                setTotalEmails(next.length);
                 return next;
             }
             const next = prev.map(m => (matchesTarget(m, curLower) ? { ...m, isImportant: nextStatus, important: nextStatus } : m));
             emailsRef.current = next;
             return next;
         });
+        if (curLower === 'important' && !nextStatus && removedFromActive > 0) {
+            setTotalEmails(t => Math.max(0, t - removedFromActive));
+        }
 
         if (pagesCache.current) {
+            let removedFromImportantCache = false;
             Object.keys(pagesCache.current).forEach(fKey => {
                 if (fKey.endsWith('_total') || !pagesCache.current[fKey]) return;
                 Object.keys(pagesCache.current[fKey]).forEach(pKey => {
                     if (!Array.isArray(pagesCache.current[fKey][pKey])) return;
                     if (fKey === 'important' && !nextStatus) {
+                        const beforeLen = pagesCache.current[fKey][pKey].length;
                         pagesCache.current[fKey][pKey] = pagesCache.current[fKey][pKey].filter(m => !matchesTarget(m, fKey));
+                        if (pagesCache.current[fKey][pKey].length < beforeLen) {
+                            removedFromImportantCache = true;
+                        }
                     } else {
                         pagesCache.current[fKey][pKey] = pagesCache.current[fKey][pKey].map(m =>
                             matchesTarget(m, fKey) ? { ...m, isImportant: nextStatus, important: nextStatus } : m
@@ -1411,13 +1420,21 @@ export const MailProvider = ({ children }) => {
                     }
                 });
             });
+            let addedToImportantCache = false;
             if (nextStatus && normalizedEmailObj && !isExcludedFromImportant(normalizedEmailObj, activeUser) && pagesCache.current['important']?.[1]) {
                 const p1 = pagesCache.current['important'][1];
                 if (!p1.some(m => matchesTarget(m, 'important'))) {
                     pagesCache.current['important'][1] = [{ ...normalizedEmailObj, folderName: normalizedEmailObj.folderName || 'INBOX', isImportant: true, important: true }, ...p1];
+                    addedToImportantCache = true;
                 }
             }
-            if (pagesCache.current['important']?.[1]) {
+            if (typeof pagesCache.current['important_total'] === 'number') {
+                if (!nextStatus && removedFromImportantCache) {
+                    pagesCache.current['important_total'] = Math.max(0, pagesCache.current['important_total'] - 1);
+                } else if (nextStatus && addedToImportantCache) {
+                    pagesCache.current['important_total'] += 1;
+                }
+            } else if (pagesCache.current['important']?.[1]) {
                 pagesCache.current['important_total'] = pagesCache.current['important'][1].length;
             }
         }
@@ -1485,8 +1502,12 @@ export const MailProvider = ({ children }) => {
                     const p1 = pagesCache.current['important'][1];
                     if (!p1.some(m => matchesTarget(m, 'important'))) {
                         pagesCache.current['important'][1] = [{ ...normalizedEmailObj, folderName: normalizedEmailObj.folderName || 'INBOX', isImportant: true, important: true }, ...p1];
+                        if (typeof pagesCache.current['important_total'] === 'number') {
+                            pagesCache.current['important_total'] += 1;
+                        } else {
+                            pagesCache.current['important_total'] = pagesCache.current['important'][1].length;
+                        }
                     }
-                    pagesCache.current['important_total'] = pagesCache.current['important'][1].length;
                 }
             }
 
@@ -6625,15 +6646,20 @@ export const MailProvider = ({ children }) => {
         try {
             removeStoredImportantEmail(strUid, getEffectiveUserIdentity(), spamItem);
             if (pagesCache.current?.['important']) {
+                let removedImportantSpam = false;
                 Object.keys(pagesCache.current['important']).forEach(pKey => {
                     if (Array.isArray(pagesCache.current['important'][pKey])) {
+                        const beforeLen = pagesCache.current['important'][pKey].length;
                         pagesCache.current['important'][pKey] = pagesCache.current['important'][pKey].filter(m =>
                             !((spamMsgId && normalizeMessageId(m.messageId) === spamMsgId) || (String(m.uid ?? m.id) === strUid && getCanonicalReadFolder('important', m) === 'inbox'))
                         );
+                        if (pagesCache.current['important'][pKey].length < beforeLen) {
+                            removedImportantSpam = true;
+                        }
                     }
                 });
-                if (pagesCache.current['important'][1]) {
-                    pagesCache.current['important_total'] = pagesCache.current['important'][1].length;
+                if (removedImportantSpam && typeof pagesCache.current['important_total'] === 'number') {
+                    pagesCache.current['important_total'] = Math.max(0, pagesCache.current['important_total'] - 1);
                 }
             }
             if (!isAllMailActive) {
