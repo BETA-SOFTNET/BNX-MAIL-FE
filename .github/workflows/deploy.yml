@@ -4,11 +4,10 @@ on:
   push:
     branches:
       - main
-
   workflow_dispatch:
 
 env:
-  IMAGE_NAME: ghcr.io/beta-softnet/bnx-mail-fe
+  IMAGE_NAME: ghcr.io/betasoftnet-png/bnx-mail-fe
 
 jobs:
   build-and-deploy:
@@ -47,25 +46,21 @@ jobs:
             VITE_OPEN_METEO_API=${{ secrets.VITE_OPEN_METEO_API }}
             VITE_BIGDATA_CLOUD_API=${{ secrets.VITE_BIGDATA_CLOUD_API }}
 
-      - name: Deploy to server
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: 204.168.244.118
-          username: root
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
-          script: |
-            set -e
+      - name: Trigger Coolify deployment
+        env:
+          COOLIFY_URL: ${{ secrets.COOLIFY_BNX_MAIL_FE_URL }}
+          COOLIFY_UUID: ${{ secrets.COOLIFY_BNX_MAIL_FE_UUID }}
+          COOLIFY_TOKEN: ${{ secrets.COOLIFY_BNX_MAIL_FE_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${COOLIFY_URL:?COOLIFY_URL is empty}"
+          : "${COOLIFY_UUID:?COOLIFY_UUID is empty}"
+          : "${COOLIFY_TOKEN:?COOLIFY_TOKEN is empty}"
 
-            cd /var/www/BNX-MAIL-FE
+          code=$(curl -sS -o resp.json -w '%{http_code}' \
+            -H "Authorization: Bearer ${COOLIFY_TOKEN}" \
+            "${COOLIFY_URL%/}/api/v1/deploy?uuid=${COOLIFY_UUID}&force=false")
 
-            echo "Logging in to GHCR..."
-            echo "${{ secrets.GHCR_READ_TOKEN }}" | docker login ghcr.io -u betasoftnet-png --password-stdin
-
-            echo "Pulling latest Docker image..."
-            docker compose pull
-
-            echo "Starting Docker container..."
-            docker compose up -d --force-recreate
-
-            echo "Deployment completed."
-            docker ps --filter name=bnx-mail-fe
+          cat resp.json; echo
+          echo "HTTP ${code}"
+          [ "$code" -lt 300 ] || { echo "Coolify deploy request failed"; exit 1; }
