@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { 
   MdLabel, 
+  MdLabelImportant,
   MdClose, 
   MdDelete, 
   MdMoreVert, 
@@ -160,7 +161,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
       case 'Starred':
         return <Star size={20} strokeWidth={strokeWidth} className={iconClass} />;
       case 'Important':
-        return <Bookmark size={20} strokeWidth={strokeWidth} className={iconClass} />;
+        return <MdLabelImportant size={20} className="text-[#eab308] shrink-0 transition-colors" />;
       case 'Snoozed':
         return <Clock size={20} strokeWidth={strokeWidth} className={iconClass} />;
       case 'Sent':
