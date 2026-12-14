@@ -47,6 +47,7 @@ import {
     getImportantLookupKeys,
     isEligibleForImportantOption,
     getCanonicalReadFolder,
+    getReadOverrideLookupKeys,
     matchesReadOverrideSet,
     addToReadOverrideSet,
     removeFromReadOverrideSet,
@@ -4120,6 +4121,11 @@ export const MailProvider = ({ children }) => {
         const wasMarkedUnread = matchesReadOverrideSet(unreadUidsRef.current, strUid, targetFolder, foundEmail);
         const wasUnread = foundEmail ? (wasMarkedUnread || !(foundEmail.isRead || foundEmail.read)) : true;
 
+        // Snapshot prior read/unread override keys for rollback if backend request fails
+        const lookupKeys = getReadOverrideLookupKeys(strUid, targetFolder, foundEmail);
+        const prevReadKeys = lookupKeys.filter(k => readUidsRef.current.has(k));
+        const prevUnreadKeys = lookupKeys.filter(k => unreadUidsRef.current.has(k));
+
         // Mark in folder- and Message-ID-scoped session sets
         addToReadOverrideSet(readUidsRef.current, strUid, targetFolder, foundEmail);
         removeFromReadOverrideSet(unreadUidsRef.current, strUid, targetFolder, foundEmail);
@@ -4146,9 +4152,13 @@ export const MailProvider = ({ children }) => {
             });
             setTotalEmails(total => Math.max(0, total - 1));
         } else {
-            setEmails(prev => prev.map(m =>
-                matchesTargetEmail(m, currentFolderLower) ? { ...m, isRead: true, read: true } : m
-            ));
+            setEmails(prev => {
+                const next = prev.map(m =>
+                    matchesTargetEmail(m, currentFolderLower) ? { ...m, isRead: true, read: true } : m
+                );
+                emailsRef.current = next;
+                return next;
+            });
         }
 
         // 2. Immediately update in-memory pagesCache for matching folder/identity only (never cross-pollute Sent UID 1 -> INBOX UID 1)
@@ -4167,15 +4177,15 @@ export const MailProvider = ({ children }) => {
                     }
                 });
             });
-            if (targetCanon === 'inbox' && pagesCache.current['unread_total'] !== undefined) {
+            if (wasUnread && targetCanon === 'inbox' && pagesCache.current['unread_total'] !== undefined) {
                 pagesCache.current['unread_total'] = Math.max(0, pagesCache.current['unread_total'] - 1);
             }
         }
 
         // 3. Immediately decrement unread counts ONLY when transitioning from unread -> read
+        const isSpamTarget = targetCanon === 'spam';
+        const isInboxTarget = targetCanon === 'inbox';
         if (wasUnread) {
-            const isSpamTarget = targetCanon === 'spam';
-            const isInboxTarget = targetCanon === 'inbox';
             const recomputedImp = isInboxTarget ? computeImportantUnreadCount() : undefined;
             setUnreadCounts(counts => ({
                 ...counts,
@@ -4193,11 +4203,80 @@ export const MailProvider = ({ children }) => {
             invalidateCache('unread');
         }
 
-        // 4. Call backend API
+        if (!wasUnread) {
+            return;
+        }
+
+        // 4. Call backend API and roll back optimistic read state on failure
         try {
             await mailAPI.markRead(uid);
         } catch (apiErr) {
-            console.warn('Backend markRead API call failed:', apiErr);
+            console.warn('Backend markRead API call failed, rolling back optimistic read state:', apiErr);
+            lookupKeys.forEach(k => {
+                readUidsRef.current.delete(k);
+                unreadUidsRef.current.delete(k);
+            });
+            prevReadKeys.forEach(k => readUidsRef.current.add(k));
+            prevUnreadKeys.forEach(k => unreadUidsRef.current.add(k));
+            saveStoredReadUids(user?.email, readUidsRef.current);
+            saveStoredUnreadUids(user?.email, unreadUidsRef.current);
+            updateSnoozedEmailReadState(user?.email, strUid, false, foundEmail?.messageId);
+            updateStoredImportantEmailReadState(strUid, false, effectiveUser, foundEmail);
+
+            const unreadRestored = foundEmail ? { ...foundEmail, isRead: false, read: false } : null;
+            if (currentFolderRef.current?.toLowerCase() === 'unread') {
+                if (unreadRestored) {
+                    setEmails(prev => {
+                        const exists = prev.some(m => matchesTargetEmail(m, 'unread'));
+                        const next = exists
+                            ? prev.map(m => matchesTargetEmail(m, 'unread') ? unreadRestored : m)
+                            : [unreadRestored, ...prev];
+                        emailsRef.current = next;
+                        return next;
+                    });
+                    setTotalEmails(total => total + 1);
+                }
+            } else {
+                setEmails(prev => {
+                    const next = prev.map(m =>
+                        matchesTargetEmail(m, currentFolderRef.current?.toLowerCase() || '') ? { ...m, isRead: false, read: false } : m
+                    );
+                    emailsRef.current = next;
+                    return next;
+                });
+            }
+
+            if (pagesCache.current) {
+                Object.keys(pagesCache.current).forEach(f => {
+                    if (f.endsWith('_total') || !pagesCache.current[f]) return;
+                    Object.keys(pagesCache.current[f]).forEach(p => {
+                        if (Array.isArray(pagesCache.current[f][p])) {
+                            pagesCache.current[f][p] = pagesCache.current[f][p].map(m =>
+                                matchesTargetEmail(m, f) ? { ...m, isRead: false, read: false } : m
+                            );
+                        }
+                    });
+                });
+                if (isInboxTarget && pagesCache.current['unread_total'] !== undefined) {
+                    pagesCache.current['unread_total'] = pagesCache.current['unread_total'] + 1;
+                }
+            }
+
+            const rolledBackImp = isInboxTarget ? computeImportantUnreadCount() : undefined;
+            setUnreadCounts(counts => ({
+                ...counts,
+                inbox: isInboxTarget ? (counts.inbox || 0) + 1 : counts.inbox,
+                unread: isInboxTarget ? (counts.unread || 0) + 1 : counts.unread,
+                allinbox: isInboxTarget ? (counts.allinbox || 0) + 1 : counts.allinbox,
+                allmail: !isSpamTarget ? (counts.allmail || 0) + 1 : counts.allmail,
+                important: isInboxTarget ? rolledBackImp : counts.important,
+                spam: isSpamTarget ? (counts.spam || 0) + 1 : counts.spam,
+                notification: isInboxTarget ? (counts.notification || 0) + 1 : counts.notification
+            }));
+
+            if (!silent) {
+                toast.error('Failed to mark email as read');
+            }
         }
     }, [user?.email, getEffectiveUserIdentity, computeImportantUnreadCount, invalidateCache]);
 
@@ -4241,6 +4320,10 @@ export const MailProvider = ({ children }) => {
             ? Boolean(foundEmail.isRead || foundEmail.read || isMarkedRead)
             : isMarkedRead);
 
+        const lookupKeys = getReadOverrideLookupKeys(strUid, targetFolder, foundEmail);
+        const prevReadKeys = lookupKeys.filter(k => readUidsRef.current.has(k));
+        const prevUnreadKeys = lookupKeys.filter(k => unreadUidsRef.current.has(k));
+
         removeFromReadOverrideSet(readUidsRef.current, strUid, targetFolder, foundEmail);
         addToReadOverrideSet(unreadUidsRef.current, strUid, targetFolder, foundEmail);
         saveStoredReadUids(user?.email, readUidsRef.current);
@@ -4262,16 +4345,22 @@ export const MailProvider = ({ children }) => {
                 const unreadItem = { ...foundEmail, isRead: false, read: false };
                 setEmails(prev => {
                     const exists = prev.some(m => matchesTargetEmail(m, currentFolderLower));
-                    return exists
+                    const next = exists
                         ? prev.map(m => matchesTargetEmail(m, currentFolderLower) ? unreadItem : m)
                         : [unreadItem, ...prev];
+                    emailsRef.current = next;
+                    return next;
                 });
                 setTotalEmails(total => total + 1);
             }
         } else {
-            setEmails(prev => prev.map(m =>
-                matchesTargetEmail(m, currentFolderLower) ? { ...m, isRead: false, read: false } : m
-            ));
+            setEmails(prev => {
+                const next = prev.map(m =>
+                    matchesTargetEmail(m, currentFolderLower) ? { ...m, isRead: false, read: false } : m
+                );
+                emailsRef.current = next;
+                return next;
+            });
         }
 
         if (pagesCache.current) {
@@ -4295,14 +4384,14 @@ export const MailProvider = ({ children }) => {
                     }
                 }
             }
-            if (targetCanon === 'inbox' && pagesCache.current['unread_total'] !== undefined) {
+            if (wasRead && targetCanon === 'inbox' && pagesCache.current['unread_total'] !== undefined) {
                 pagesCache.current['unread_total'] = pagesCache.current['unread_total'] + 1;
             }
         }
 
+        const isSpamTarget = targetCanon === 'spam';
+        const isInboxTarget = targetCanon === 'inbox';
         if (wasRead) {
-            const isSpamTarget = targetCanon === 'spam';
-            const isInboxTarget = targetCanon === 'inbox';
             const recomputedImp = isInboxTarget ? computeImportantUnreadCount() : undefined;
             setUnreadCounts(counts => ({
                 ...counts,
@@ -4320,10 +4409,77 @@ export const MailProvider = ({ children }) => {
             invalidateCache('unread');
         }
 
+        if (!wasRead) {
+            return;
+        }
+
         try {
             await mailAPI.markUnread(uid);
         } catch (apiErr) {
-            console.warn('Backend markUnread API call failed:', apiErr);
+            console.warn('Backend markUnread API call failed, rolling back optimistic unread state:', apiErr);
+            lookupKeys.forEach(k => {
+                readUidsRef.current.delete(k);
+                unreadUidsRef.current.delete(k);
+            });
+            prevReadKeys.forEach(k => readUidsRef.current.add(k));
+            prevUnreadKeys.forEach(k => unreadUidsRef.current.add(k));
+            saveStoredReadUids(user?.email, readUidsRef.current);
+            saveStoredUnreadUids(user?.email, unreadUidsRef.current);
+            updateSnoozedEmailReadState(user?.email, strUid, true, foundEmail?.messageId);
+            updateStoredImportantEmailReadState(strUid, true, effectiveUser, foundEmail);
+
+            if (currentFolderRef.current?.toLowerCase() === 'unread') {
+                setEmails(prev => {
+                    const next = prev.filter(m => !matchesTargetEmail(m, 'unread'));
+                    emailsRef.current = next;
+                    return next;
+                });
+                setTotalEmails(total => Math.max(0, total - 1));
+            } else {
+                setEmails(prev => {
+                    const next = prev.map(m =>
+                        matchesTargetEmail(m, currentFolderRef.current?.toLowerCase() || '') ? { ...m, isRead: true, read: true } : m
+                    );
+                    emailsRef.current = next;
+                    return next;
+                });
+            }
+
+            if (pagesCache.current) {
+                Object.keys(pagesCache.current).forEach(f => {
+                    if (f.endsWith('_total') || !pagesCache.current[f]) return;
+                    Object.keys(pagesCache.current[f]).forEach(p => {
+                        if (Array.isArray(pagesCache.current[f][p])) {
+                            if (f === 'unread') {
+                                pagesCache.current[f][p] = pagesCache.current[f][p].filter(m => !matchesTargetEmail(m, f));
+                            } else {
+                                pagesCache.current[f][p] = pagesCache.current[f][p].map(m =>
+                                    matchesTargetEmail(m, f) ? { ...m, isRead: true, read: true } : m
+                                );
+                            }
+                        }
+                    });
+                });
+                if (isInboxTarget && pagesCache.current['unread_total'] !== undefined) {
+                    pagesCache.current['unread_total'] = Math.max(0, pagesCache.current['unread_total'] - 1);
+                }
+            }
+
+            const rolledBackImp = isInboxTarget ? computeImportantUnreadCount() : undefined;
+            setUnreadCounts(counts => ({
+                ...counts,
+                inbox: isInboxTarget ? Math.max(0, (counts.inbox || 0) - 1) : counts.inbox,
+                unread: isInboxTarget ? Math.max(0, (counts.unread || 0) - 1) : counts.unread,
+                allinbox: isInboxTarget ? Math.max(0, (counts.allinbox || 0) - 1) : counts.allinbox,
+                allmail: !isSpamTarget ? Math.max(0, (counts.allmail || 0) - 1) : counts.allmail,
+                important: isInboxTarget ? rolledBackImp : counts.important,
+                spam: isSpamTarget ? Math.max(0, (counts.spam || 0) - 1) : counts.spam,
+                notification: isInboxTarget ? Math.max(0, (counts.notification || 0) - 1) : counts.notification
+            }));
+
+            if (!silent) {
+                toast.error('Failed to mark email as unread');
+            }
         }
     }, [user?.email, getEffectiveUserIdentity, computeImportantUnreadCount, invalidateCache]);
 

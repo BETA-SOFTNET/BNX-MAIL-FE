@@ -299,15 +299,22 @@ const EmailDetails = ({
     }
   };
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const lastAutoMarkAttemptKeyRef = useRef(null);
 
   useEffect(() => {
     if (email) {
       const emailUid = email.uid ?? email.id;
-      if (emailUid !== undefined && emailUid !== null && (!email.isRead && !email.read)) {
-        handleMarkRead?.(emailUid, true, email);
+      const autoMarkKey = emailUid !== undefined && emailUid !== null
+        ? `${email.folderName || currentFolder || ''}:${String(emailUid)}`
+        : null;
+      if (autoMarkKey && lastAutoMarkAttemptKeyRef.current !== autoMarkKey) {
+        lastAutoMarkAttemptKeyRef.current = autoMarkKey;
+        if (!email.isRead && !email.read) {
+          handleMarkRead?.(emailUid, true, email);
+        }
       }
     }
-  }, [email?.uid, email?.id, email?.isRead, email?.read, handleMarkRead]);
+  }, [email?.uid, email?.id, email?.folderName, email?.isRead, email?.read, currentFolder, handleMarkRead]);
 
   const applyLabelAction = onApplyLabel || handleApplyLabel;
   const removeLabelAction = onRemoveLabel || propHandleRemoveLabel || handleRemoveLabel;
