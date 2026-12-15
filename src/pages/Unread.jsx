@@ -14,8 +14,8 @@ const Unread = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, unreadCounts, isEmailRead, recordEmailOpen } = useMail();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, unreadCounts, isEmailRead, recordEmailOpen, currentPage, dateFilter } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -26,13 +26,12 @@ const Unread = ({ searchQuery }) => {
     }
     return !e.isRead && !e.read;
   });
-  const unreadCount = loading
-    ? (unreadCounts?.unread ?? unreadEmails.length)
-    : (unreadEmails.length > 0 && unreadCounts?.unread !== undefined
-        ? Math.min(unreadCounts.unread, unreadEmails.length) === unreadEmails.length
-          ? unreadEmails.length
-          : unreadCounts.unread
-        : unreadEmails.length);
+  const isSinglePageUnread = !loading && (currentPage || 1) === 1 && unreadEmails.length < (emailsPerPage || 20);
+  const unreadCount = (dateFilter && dateFilter !== 'ALL')
+    ? visibleEmails.length
+    : (isSinglePageUnread
+        ? unreadEmails.length
+        : Math.max(unreadEmails.length, unreadCounts?.unread ?? 0));
   const baseSelectedEmail = selectedEmailOverride || emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid));
   const selectedEmail = baseSelectedEmail ? {
     ...baseSelectedEmail,
@@ -237,6 +236,7 @@ const Unread = ({ searchQuery }) => {
       ) : (
         <EmailList
           emails={visibleEmails}
+          totalEmailsOverride={(dateFilter && dateFilter !== 'ALL') || isSinglePageUnread ? unreadCount : undefined}
           selectedEmailId={selectedEmailUid}
           onSelectEmail={handleSelectEmail}
           onDelete={(uid, folder) => handleMoveToTrash(uid, folder || "inbox")}

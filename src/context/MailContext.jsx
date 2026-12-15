@@ -3031,9 +3031,22 @@ export const MailProvider = ({ children }) => {
                         snoozed: calculatedTotal
                     }));
                 } else if (countKey === 'inbox' || countKey === 'unread') {
-                    const unread = (targetPage === 1 && normalizedEmails.length === 0)
+                    const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
+                    const effectiveEmails = pendingUids.size > 0
+                        ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
+                        : normalizedEmails;
+                    const rawListLen = Array.isArray(data) ? data.length : ((data?.emails || []).length);
+                    const isSinglePage = targetPage === 1 && !data?.hasMore && rawListLen < limit;
+                    const localUnread = effectiveEmails.filter(e => !e.isRead && !e.read).length;
+                    const pendingUnreadCount = (pendingUndoDeleteRef.current?.items || []).filter(
+                        it => it.wasUnread && it.fKey !== 'spam'
+                    ).length;
+                    const serverUnreadAdjusted = data.unreadCount !== undefined
+                        ? Math.max(0, Number(data.unreadCount) - pendingUnreadCount)
+                        : localUnread;
+                    const unread = (targetPage === 1 && effectiveEmails.length === 0)
                         ? 0
-                        : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length);
+                        : (isSinglePage ? localUnread : serverUnreadAdjusted);
                     setUnreadCounts(prev => ({
                         ...prev,
                         inbox: unread,
@@ -3343,13 +3356,30 @@ export const MailProvider = ({ children }) => {
                             snoozed: calculatedTotal
                         }));
                     } else {
+                        const pendingUids = new Set((pendingUndoDeleteRef.current?.items || []).map(it => String(it.uid)));
+                        const effectiveEmails = pendingUids.size > 0
+                            ? normalizedEmails.filter(e => !pendingUids.has(String(e.uid)) && !pendingUids.has(String(e.id)))
+                            : normalizedEmails;
+                        const rawListLen = Array.isArray(data) ? data.length : ((data?.emails || []).length);
+                        const isSinglePage = targetPage === 1 && !data?.hasMore && rawListLen < limit;
+                        const localUnread = effectiveEmails.filter(e => !e.isRead && !e.read).length;
+                        const pendingUnreadCount = (pendingUndoDeleteRef.current?.items || []).filter(
+                            it => it.wasUnread && it.fKey !== 'spam'
+                        ).length;
+                        const serverUnreadAdjusted = data.unreadCount !== undefined
+                            ? Math.max(0, Number(data.unreadCount) - pendingUnreadCount)
+                            : localUnread;
                         const unread = folderKey === 'spam'
-                            ? normalizedEmails.filter(e => !e.isRead).length
+                            ? effectiveEmails.filter(e => !e.isRead).length
                             : (folderKey === 'scheduled'
-                                ? normalizedEmails.length
+                                ? effectiveEmails.length
                                 : (folderKey === 'important'
-                                    ? computeImportantUnreadCount(normalizedEmails)
-                                    : (data.unreadCount !== undefined ? data.unreadCount : normalizedEmails.filter(e => !e.isRead).length)));
+                                    ? computeImportantUnreadCount(effectiveEmails)
+                                    : (folderKey === 'inbox' || folderKey === 'unread')
+                                        ? ((targetPage === 1 && effectiveEmails.length === 0)
+                                            ? 0
+                                            : (isSinglePage ? localUnread : serverUnreadAdjusted))
+                                        : (data.unreadCount !== undefined ? data.unreadCount : localUnread)));
 
                         setUnreadCounts(prev => {
                             const next = { ...prev, [countKey]: unread };
