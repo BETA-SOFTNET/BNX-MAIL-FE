@@ -82,21 +82,6 @@ const ComposePage = () => {
   });
 
   useEffect(() => {
-    const fetchSettings = async () => {
-      try {
-        const res = await userAPI.getSettings();
-        if (res.data?.success) {
-          const s = res.data.data;
-          if (s.spellingCheckEnabled !== undefined) setSpellingCheck(Boolean(s.spellingCheckEnabled));
-          if (s.grammarCheckEnabled !== undefined) setGrammarCheck(Boolean(s.grammarCheckEnabled));
-          if (s.autoCorrectEnabled !== undefined) setAutoCorrect(Boolean(s.autoCorrectEnabled));
-        }
-      } catch (err) {
-        console.error("Failed to fetch settings in ComposePage:", err);
-      }
-    };
-    fetchSettings();
-
     const handleWritingSettingsChanged = (e) => {
       if (e.detail) {
         if (e.detail.spellingCheck !== undefined) setSpellingCheck(Boolean(e.detail.spellingCheck));
@@ -127,10 +112,9 @@ const ComposePage = () => {
         if (!active || !res?.data) return;
         const s = res.data?.data || res.data || {};
         const serverDelay = extractUndoSendDelayFromResponse(res);
-        if (serverDelay !== null) {
-          setUndoSendDelay(serverDelay);
-          saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
-        }
+        const authoritativeDelay = serverDelay !== null ? serverDelay : 0;
+        setUndoSendDelay(authoritativeDelay);
+        saveStoredUndoSendDelay(accountEmail, authoritativeDelay, { broadcast: false });
         if (s.spellingCheckEnabled !== undefined) setSpellingCheck(Boolean(s.spellingCheckEnabled));
         if (s.grammarCheckEnabled !== undefined) setGrammarCheck(Boolean(s.grammarCheckEnabled));
         if (s.autoCorrectEnabled !== undefined) setAutoCorrect(Boolean(s.autoCorrectEnabled));

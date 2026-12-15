@@ -1326,12 +1326,9 @@ const EmailDetails = ({
         if (!s || typeof s !== "object") return;
         if (res.data?.success || res.status === 200) {
           const serverDelay = extractUndoSendDelayFromResponse(res);
-          if (serverDelay !== null) {
-            setUndoSendDelay(serverDelay);
-            saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
-          } else {
-            setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
-          }
+          const authoritativeDelay = serverDelay !== null ? serverDelay : 0;
+          setUndoSendDelay(authoritativeDelay);
+          saveStoredUndoSendDelay(accountEmail, authoritativeDelay, { broadcast: false });
         }
         const sp = s.spellingCheckEnabled ?? s.spellingCheck;
         if (sp !== undefined) {

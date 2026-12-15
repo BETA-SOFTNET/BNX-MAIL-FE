@@ -1389,12 +1389,9 @@ const ComposeWindow = ({
         if (settingsRes?.data?.success || settingsRes?.status === 200) {
           const s = settingsRes.data?.data || settingsRes.data || {};
           const serverDelay = extractUndoSendDelayFromResponse(settingsRes);
-          if (serverDelay !== null) {
-            setUndoSendDelay(serverDelay);
-            saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
-          } else {
-            setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
-          }
+          const authoritativeDelay = serverDelay !== null ? serverDelay : 0;
+          setUndoSendDelay(authoritativeDelay);
+          saveStoredUndoSendDelay(accountEmail, authoritativeDelay, { broadcast: false });
           if (s.spellingCheckEnabled !== undefined) {
             setSpellingCheck(Boolean(s.spellingCheckEnabled));
             localStorage.setItem("bnx_setting_spellingCheck", String(Boolean(s.spellingCheckEnabled)));

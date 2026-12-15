@@ -745,6 +745,20 @@ const Settings = () => {
   const activeAccountEmail = resolveAccountScopeEmail(user?.email);
   const prevAccountEmailRef = useRef(activeAccountEmail);
 
+  // Reset loaded refs only when switching accounts; must run before tab fetch effect
+  useEffect(() => {
+    if (prevAccountEmailRef.current !== activeAccountEmail) {
+      prevAccountEmailRef.current = activeAccountEmail;
+      settingsFetchGenRef.current += 1;
+      settingsLoadedRef.current = false;
+      signaturesLoadedRef.current = false;
+      emailsLoadedRef.current = false;
+      recoveryLoadedRef.current = false;
+      setSecuritySettingsLoaded(false);
+      setUndoSendDelay(getStoredUndoSendDelay(activeAccountEmail));
+    }
+  }, [activeAccountEmail]);
+
   // Fetch initial data based on active tab without redundant duplicate fetches
   useEffect(() => {
     if (activeTab === "accounts") {
@@ -786,21 +800,6 @@ const Settings = () => {
       document.removeEventListener("visibilitychange", handleFocusRefresh);
     };
   }, [activeTab]);
-
-  // Load client preferences from backend only
-  useEffect(() => {
-    // Reset loaded refs on account / user switch and scope per-account delay immediately
-    settingsFetchGenRef.current += 1;
-    settingsLoadedRef.current = false;
-    signaturesLoadedRef.current = false;
-    emailsLoadedRef.current = false;
-    recoveryLoadedRef.current = false;
-    setSecuritySettingsLoaded(false);
-    if (prevAccountEmailRef.current !== activeAccountEmail) {
-      prevAccountEmailRef.current = activeAccountEmail;
-    }
-    setUndoSendDelay(getStoredUndoSendDelay(activeAccountEmail));
-  }, [user, activeAccountEmail]);
 
   const fetchBackendSettings = async () => {
     const reqGen = ++settingsFetchGenRef.current;
@@ -933,12 +932,9 @@ const Settings = () => {
           }
 
           const serverDelay = extractUndoSendDelayFromResponse(res);
-          if (serverDelay !== null) {
-            setUndoSendDelay(serverDelay);
-            saveStoredUndoSendDelay(reqEmail, serverDelay, { broadcast: false });
-          } else {
-            setUndoSendDelay(getStoredUndoSendDelay(reqEmail));
-          }
+          const authoritativeDelay = serverDelay !== null ? serverDelay : 0;
+          setUndoSendDelay(authoritativeDelay);
+          saveStoredUndoSendDelay(reqEmail, authoritativeDelay, { broadcast: false });
           if (d.bulkMailEnabled !== undefined && d.bulkMailEnabled !== null) {
             setBulkMailEnabled(d.bulkMailEnabled);
             localStorage.setItem("bnx_bulk_mail_filter", d.bulkMailEnabled ? "true" : "false");
@@ -1760,14 +1756,16 @@ const Settings = () => {
       }
 
       const confirmedDelay = extractUndoSendDelayFromResponse(userSettingsRes);
-      if (confirmedDelay !== null && confirmedDelay !== targetUndoDelay) {
-        throw new Error("Server did not retain the selected Undo Send Delay");
+      if (confirmedDelay === null) {
+        throw new Error("Server response did not include saved Undo Send Delay");
+      }
+      if (confirmedDelay !== targetUndoDelay) {
+        throw new Error(`Server returned Undo Send Delay ${confirmedDelay}s instead of ${targetUndoDelay}s`);
       }
 
-      const persistedUndoDelay = confirmedDelay !== null ? confirmedDelay : targetUndoDelay;
       settingsLoadedRef.current = false;
-      setUndoSendDelay(persistedUndoDelay);
-      saveStoredUndoSendDelay(accountEmail, persistedUndoDelay, { broadcast: true });
+      setUndoSendDelay(confirmedDelay);
+      saveStoredUndoSendDelay(accountEmail, confirmedDelay, { broadcast: true });
 
       // 2. Persist language and composing preferences
       await settingsAPI.updateLanguage(targetLang);
