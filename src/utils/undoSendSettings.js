@@ -1,0 +1,126 @@
+import { getActiveEmail, normalizeEmailKey } from './tokenStorage.js';
+
+export const ALLOWED_UNDO_SEND_DELAYS = [0, 5, 10, 20, 30];
+export const UNDO_SEND_SETTINGS_EVENT = 'bnx_undo_send_settings_changed';
+const UNDO_SEND_STORAGE_PREFIX = 'bnx_setting_undoSendDelay_';
+const LEGACY_UNDO_SEND_STORAGE_KEY = 'bnx_setting_undoSendDelay';
+
+/**
+ * Resolves the normalized active account email key for scoping preferences.
+ */
+export function resolveAccountScopeEmail(email = null) {
+  return normalizeEmailKey(email || getActiveEmail() || '');
+}
+
+/**
+ * Returns the per-account localStorage key for Undo Send Delay.
+ */
+export function getUndoSendStorageKey(email = null) {
+  const emailKey = resolveAccountScopeEmail(email);
+  return emailKey ? `${UNDO_SEND_STORAGE_PREFIX}${emailKey}` : LEGACY_UNDO_SEND_STORAGE_KEY;
+}
+
+/**
+ * Normalizes a raw delay value (number or numeric string) into a valid delay in seconds.
+ */
+export function normalizeUndoSendDelay(value, fallback = 0) {
+  const safeFallback =
+    typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0 ? fallback : 0;
+
+  if (value === undefined || value === null || value === '') {
+    return safeFallback;
+  }
+
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return safeFallback;
+  }
+
+  // Handle accidental milliseconds input gracefully if an older value >= 1000 is encountered
+  if (num >= 1000 && num % 1000 === 0) {
+    const asSeconds = num / 1000;
+    if (ALLOWED_UNDO_SEND_DELAYS.includes(asSeconds)) {
+      return asSeconds;
+    }
+  }
+
+  const rounded = Math.round(num);
+  return ALLOWED_UNDO_SEND_DELAYS.includes(rounded) ? rounded : safeFallback;
+}
+
+/**
+ * Reads the persisted Undo Send Delay (in seconds) for the specified or active account.
+ */
+export function getStoredUndoSendDelay(email = null) {
+  if (typeof window === 'undefined' || !window.localStorage) return 0;
+  try {
+    const key = getUndoSendStorageKey(email);
+    const saved = window.localStorage.getItem(key);
+    if (saved !== null) {
+      return normalizeUndoSendDelay(saved, 0);
+    }
+    return 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Persists the Undo Send Delay (in seconds) strictly for the specified or active account
+ * and optionally broadcasts an event so active editors update immediately.
+ */
+export function saveStoredUndoSendDelay(email = null, delay, options = {}) {
+  const normalized = normalizeUndoSendDelay(delay, 0);
+  const emailKey = resolveAccountScopeEmail(email);
+  const { broadcast = true } = options;
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const key = getUndoSendStorageKey(emailKey);
+      window.localStorage.setItem(key, String(normalized));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    if (broadcast && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(
+        new CustomEvent(UNDO_SEND_SETTINGS_EVENT, {
+          detail: {
+            email: emailKey,
+            undoSendDelay: normalized,
+          },
+        })
+      );
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Extracts `undoSendDelay` cleanly from `GET/PATCH /api/users/settings` Axios responses or data objects.
+ * Returns null if the field is absent/null so callers do not clobber saved values with 0.
+ */
+export function extractUndoSendDelayFromResponse(responseOrData) {
+  if (!responseOrData || typeof responseOrData !== 'object') return null;
+
+  const candidates = [
+    responseOrData?.data?.data?.undoSendDelay,
+    responseOrData?.data?.data?.settings?.undoSendDelay,
+    responseOrData?.data?.undoSendDelay,
+    responseOrData?.data?.settings?.undoSendDelay,
+    responseOrData?.settings?.undoSendDelay,
+    responseOrData?.undoSendDelay,
+  ];
+
+  for (const raw of candidates) {
+    if (raw !== undefined && raw !== null && raw !== '') {
+      const parsed = Number(raw);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return normalizeUndoSendDelay(parsed, 0);
+      }
+    }
+  }
+
+  return null;
+}

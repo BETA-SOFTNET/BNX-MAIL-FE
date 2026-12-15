@@ -8,6 +8,14 @@ import { useNotificationPreferences } from "../context/NotificationPreferenceCon
 import { useAuth } from "../context/AuthContext";
 import { DEFAULT_TEMPLATES, getDefaultTemplates } from "./Templates";
 import { handleStandardInputAutoCorrect } from "../utils/autoCorrect";
+import {
+  UNDO_SEND_SETTINGS_EVENT,
+  resolveAccountScopeEmail,
+  getUndoSendStorageKey,
+  getStoredUndoSendDelay,
+  saveStoredUndoSendDelay,
+  extractUndoSendDelayFromResponse,
+} from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml } from "../utils/htmlUtils";
 import RecipientAutocomplete from "../components/RecipientAutocomplete";
 import {
@@ -107,6 +115,53 @@ const ComposePage = () => {
   const location = useLocation();
   const { theme } = useTheme();
   const { user } = useAuth();
+  const [undoSendDelay, setUndoSendDelay] = useState(() => getStoredUndoSendDelay(user?.email));
+
+  useEffect(() => {
+    const accountEmail = resolveAccountScopeEmail(user?.email);
+    setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+
+    let active = true;
+    userAPI.getSettings()
+      .then((res) => {
+        if (!active || !res?.data) return;
+        const s = res.data?.data || res.data || {};
+        const serverDelay = extractUndoSendDelayFromResponse(res);
+        if (serverDelay !== null) {
+          setUndoSendDelay(serverDelay);
+          saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
+        }
+        if (s.spellingCheckEnabled !== undefined) setSpellingCheck(Boolean(s.spellingCheckEnabled));
+        if (s.grammarCheckEnabled !== undefined) setGrammarCheck(Boolean(s.grammarCheckEnabled));
+        if (s.autoCorrectEnabled !== undefined) setAutoCorrect(Boolean(s.autoCorrectEnabled));
+      })
+      .catch((err) => {
+        console.error("Failed to fetch settings in ComposePage:", err);
+      });
+
+    const handleUndoSendChanged = (e) => {
+      const targetEmail = e?.detail?.email;
+      if (!targetEmail || targetEmail === accountEmail) {
+        if (e?.detail?.undoSendDelay !== undefined) {
+          setUndoSendDelay(Number(e.detail.undoSendDelay) || 0);
+        }
+      }
+    };
+    const handleStorageChanged = (e) => {
+      if (!e || e.key === null) return;
+      if (e.key === getUndoSendStorageKey(accountEmail)) {
+        setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+      }
+    };
+    window.addEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
+    window.addEventListener("storage", handleStorageChanged);
+
+    return () => {
+      active = false;
+      window.removeEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
+      window.removeEventListener("storage", handleStorageChanged);
+    };
+  }, [user?.email]);
   const { handleEmailSent, invalidateCache, fetchEmailsSilently, updateDraftInState, updateDraftUidInState, isEmailStarred, startUndoSend } = useMail();
 
   // Recipient autocomplete state
@@ -487,8 +542,11 @@ const ComposePage = () => {
         ? crypto.randomUUID()
         : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
 
+      const delayNum = Number(undoSendDelay);
+      const effectiveUndoDelay = Number.isFinite(delayNum) && delayNum > 0 ? delayNum : 0;
+
       payload.sendId = sendId;
-      payload.undoDelay = 5;
+      payload.undoDelay = effectiveUndoDelay;
 
       const rawComposeSnapshot = {
         to: formData.to,
@@ -508,11 +566,35 @@ const ComposePage = () => {
       const response = await mailAPI.send(payload);
 
       if (response.data?.success) {
-        if (typeof startUndoSend === 'function') {
+        const respData = response.data?.data || {};
+        const isQueuedPending = Boolean(
+          respData.status === 'PENDING_UNDO' ||
+          effectiveUndoDelay > 0 ||
+          respData.sendId ||
+          respData.pendingId
+        );
+        const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
+        const resolvedDelay = isQueuedPending
+          ? (Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || effectiveUndoDelay || 5)
+          : 0;
+
+        let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
+        if (respData.expiresAt) {
+          if (typeof respData.expiresAt === 'number') {
+            resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
+          } else {
+            const parsed = Date.parse(respData.expiresAt);
+            if (!Number.isNaN(parsed)) {
+              resolvedExpiresAt = parsed;
+            }
+          }
+        }
+
+        if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
           startUndoSend({
-            sendId: response.data.data?.sendId || sendId,
-            expiresAt: response.data.data?.expiresAt || (Date.now() + 5000),
-            delaySeconds: 5,
+            sendId: resolvedSendId,
+            expiresAt: resolvedExpiresAt,
+            delaySeconds: resolvedDelay,
             emailData: {
               ...formData,
               isHtml: true

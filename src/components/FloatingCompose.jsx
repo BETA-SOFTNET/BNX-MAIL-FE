@@ -159,6 +159,14 @@ import "react-quill/dist/quill.snow.css";
 import ImageResize from 'quill-image-resize-module-react';
 import FontSizeDropdown from "./FontSizeDropdown";
 import { attachQuillAutoCorrect, handleStandardInputAutoCorrect } from "../utils/autoCorrect";
+import {
+  UNDO_SEND_SETTINGS_EVENT,
+  resolveAccountScopeEmail,
+  getUndoSendStorageKey,
+  getStoredUndoSendDelay,
+  saveStoredUndoSendDelay,
+  extractUndoSendDelayFromResponse,
+} from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml, isHtmlContentString, inlineListStylesForEmail } from "../utils/htmlUtils";
 import {
   sanitizeOutgoingCasboxHtml,
@@ -411,7 +419,33 @@ const ComposeWindow = ({
 
   const [signatures, setSignatures] = useState([]);
   const [showSignaturesMenu, setShowSignaturesMenu] = useState(false);
-  const [undoSendDelay, setUndoSendDelay] = useState(0);
+  const [undoSendDelay, setUndoSendDelay] = useState(() => getStoredUndoSendDelay(user?.email));
+
+  useEffect(() => {
+    const accountEmail = resolveAccountScopeEmail(user?.email);
+    setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+
+    const handleUndoSendChanged = (e) => {
+      const targetEmail = e?.detail?.email;
+      if (!targetEmail || targetEmail === accountEmail) {
+        if (e?.detail?.undoSendDelay !== undefined) {
+          setUndoSendDelay(Number(e.detail.undoSendDelay) || 0);
+        }
+      }
+    };
+    const handleStorageChanged = (e) => {
+      if (!e || e.key === null) return;
+      if (e.key === getUndoSendStorageKey(accountEmail)) {
+        setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+      }
+    };
+    window.addEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
+    window.addEventListener("storage", handleStorageChanged);
+    return () => {
+      window.removeEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
+      window.removeEventListener("storage", handleStorageChanged);
+    };
+  }, [user?.email]);
   const [defaultFontFamily, setDefaultFontFamily] = useState(() => localStorage.getItem("bnx_setting_fontFamily") || "Arial");
   const [defaultFontSize, setDefaultFontSize] = useState(() => localStorage.getItem("bnx_setting_fontSizeText") || "Normal");
   const [defaultTextColor, setDefaultTextColor] = useState(() => localStorage.getItem("bnx_setting_textColor") || "#000000");
@@ -1327,13 +1361,20 @@ const ComposeWindow = ({
       });
       return;
     }
+    let active = true;
+    const accountEmail = resolveAccountScopeEmail(user?.email);
     const fetchSettings = async () => {
       try {
-        const [settingsRes, composingRes, sigsRes] = await Promise.all([
+        const [settingsSettled, composingSettled, sigsSettled] = await Promise.allSettled([
           userAPI.getSettings(),
-          settingsAPI.getComposing().catch(() => null),
-          signatureAPI.getSignatures().catch(() => null)
+          settingsAPI.getComposing(),
+          signatureAPI.getSignatures()
         ]);
+        if (!active) return;
+
+        const settingsRes = settingsSettled.status === "fulfilled" ? settingsSettled.value : null;
+        const composingRes = composingSettled.status === "fulfilled" ? composingSettled.value : null;
+        const sigsRes = sigsSettled.status === "fulfilled" ? sigsSettled.value : null;
 
         if (composingRes?.data) {
           const cd = composingRes.data?.data ?? composingRes.data;
@@ -1345,9 +1386,15 @@ const ComposeWindow = ({
           }
         }
 
-        if (settingsRes.data?.success) {
-          const s = settingsRes.data.data;
-          setUndoSendDelay(s.undoSendDelay || 0);
+        if (settingsRes?.data?.success || settingsRes?.status === 200) {
+          const s = settingsRes.data?.data || settingsRes.data || {};
+          const serverDelay = extractUndoSendDelayFromResponse(settingsRes);
+          if (serverDelay !== null) {
+            setUndoSendDelay(serverDelay);
+            saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
+          } else {
+            setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+          }
           if (s.spellingCheckEnabled !== undefined) {
             setSpellingCheck(Boolean(s.spellingCheckEnabled));
             localStorage.setItem("bnx_setting_spellingCheck", String(Boolean(s.spellingCheckEnabled)));
@@ -1378,7 +1425,8 @@ const ComposeWindow = ({
       }
     };
     fetchSettings();
-  }, [isComposeOpen]);
+    return () => { active = false; };
+  }, [isComposeOpen, user?.email]);
 
   /* ---------------- APPLY WRITING SETTINGS TO QUILL EDITOR ---------------- */
   const autoCorrectRef = useRef(autoCorrect);

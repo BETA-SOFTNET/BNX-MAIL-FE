@@ -97,6 +97,13 @@ import {
   requestDesktopNotificationPermission,
 } from "../utils/desktopNotification";
 import { validateBnxMailAddress } from "../utils/emailDomainValidation";
+import {
+  resolveAccountScopeEmail,
+  normalizeUndoSendDelay,
+  getStoredUndoSendDelay,
+  saveStoredUndoSendDelay,
+  extractUndoSendDelayFromResponse,
+} from "../utils/undoSendSettings";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -387,10 +394,7 @@ const Settings = () => {
     }
   });
   const [editingSignatureId, setEditingSignatureId] = useState(null);
-  const [undoSendDelay, setUndoSendDelay] = useState(() => {
-    const saved = localStorage.getItem("bnx_setting_undoSendDelay");
-    return saved !== null ? Number(saved) : 0;
-  });
+  const [undoSendDelay, setUndoSendDelay] = useState(() => getStoredUndoSendDelay(user?.email));
   const [readingPaneMode, setReadingPaneMode] = useState(() => globalReadingPaneMode || "no_split");
 
   useEffect(() => {
@@ -737,6 +741,9 @@ const Settings = () => {
   const signaturesLoadedRef = useRef(false);
   const emailsLoadedRef = useRef(false);
   const recoveryLoadedRef = useRef(false);
+  const settingsFetchGenRef = useRef(0);
+  const activeAccountEmail = resolveAccountScopeEmail(user?.email);
+  const prevAccountEmailRef = useRef(activeAccountEmail);
 
   // Fetch initial data based on active tab without redundant duplicate fetches
   useEffect(() => {
@@ -757,7 +764,7 @@ const Settings = () => {
       fetchExternalSessions();
       fetchActivityLogs();
     }
-  }, [activeTab]);
+  }, [activeTab, activeAccountEmail]);
 
   // Refresh sessions and activity logs when revisiting the tab or regaining window focus
   useEffect(() => {
@@ -782,15 +789,22 @@ const Settings = () => {
 
   // Load client preferences from backend only
   useEffect(() => {
-    // Reset loaded refs on account / user switch
+    // Reset loaded refs on account / user switch and scope per-account delay immediately
+    settingsFetchGenRef.current += 1;
     settingsLoadedRef.current = false;
     signaturesLoadedRef.current = false;
     emailsLoadedRef.current = false;
     recoveryLoadedRef.current = false;
     setSecuritySettingsLoaded(false);
-  }, [user]);
+    if (prevAccountEmailRef.current !== activeAccountEmail) {
+      prevAccountEmailRef.current = activeAccountEmail;
+    }
+    setUndoSendDelay(getStoredUndoSendDelay(activeAccountEmail));
+  }, [user, activeAccountEmail]);
 
   const fetchBackendSettings = async () => {
+    const reqGen = ++settingsFetchGenRef.current;
+    const reqEmail = activeAccountEmail;
     try {
       setLoading(true);
 
@@ -801,6 +815,10 @@ const Settings = () => {
         settingsAPI.getComposing(),
         settingsAPI.getTextStyle()
       ]);
+
+      if (reqGen !== settingsFetchGenRef.current) {
+        return;
+      }
 
       // 1. Process Composing Preferences
       if (composingSettled.status === 'fulfilled' && composingSettled.value?.data) {
@@ -914,8 +932,13 @@ const Settings = () => {
             setDefaultTextColor(d.defaultTextColor || localStorage.getItem("bnx_setting_textColor"));
           }
 
-          const delay = d.undoSendDelay ?? Number(localStorage.getItem("bnx_setting_undoSendDelay") || 0);
-          setUndoSendDelay(delay);
+          const serverDelay = extractUndoSendDelayFromResponse(res);
+          if (serverDelay !== null) {
+            setUndoSendDelay(serverDelay);
+            saveStoredUndoSendDelay(reqEmail, serverDelay, { broadcast: false });
+          } else {
+            setUndoSendDelay(getStoredUndoSendDelay(reqEmail));
+          }
           if (d.bulkMailEnabled !== undefined && d.bulkMailEnabled !== null) {
             setBulkMailEnabled(d.bulkMailEnabled);
             localStorage.setItem("bnx_bulk_mail_filter", d.bulkMailEnabled ? "true" : "false");
@@ -1701,14 +1724,53 @@ const Settings = () => {
   const handleSaveComposingSettings = async (e) => {
     e.preventDefault();
     if (savingRef.current) return;
+    savingRef.current = true;
     setLoading(true);
+    settingsFetchGenRef.current += 1;
 
     const targetLang = normalizeLang(language);
     const prevLang = currentLanguage;
+    const targetUndoDelay = normalizeUndoSendDelay(undoSendDelay, 0);
+    const accountEmail = resolveAccountScopeEmail(user?.email);
 
     try {
-      // 1. Send the selected language to the existing backend settings API
-      const langRes = await settingsAPI.updateLanguage(targetLang);
+      // 1. Persist Undo Send Delay & user composing preferences to backend
+      const userSettingsRes = await userAPI.updateSettings({
+        undoSendDelay: targetUndoDelay,
+        language: targetLang,
+        spellingCheckEnabled: spellingCheck,
+        grammarCheckEnabled: grammarCheck,
+        autoCorrectEnabled: autoCorrect,
+        smartComposeEnabled: writingSuggestions,
+        fontFamily: defaultFontFamily,
+        textStyleFontSize: defaultFontSize,
+        textColor: defaultTextColor
+      });
+
+      const userSaveSucceeded = Boolean(
+        userSettingsRes &&
+        (userSettingsRes.status === 200 ||
+          userSettingsRes.status === 204 ||
+          userSettingsRes.data?.success ||
+          userSettingsRes.data?.status === 'success')
+      );
+
+      if (!userSaveSucceeded) {
+        throw new Error(userSettingsRes?.data?.message || "Failed to save settings to server");
+      }
+
+      const confirmedDelay = extractUndoSendDelayFromResponse(userSettingsRes);
+      if (confirmedDelay !== null && confirmedDelay !== targetUndoDelay) {
+        throw new Error("Server did not retain the selected Undo Send Delay");
+      }
+
+      const persistedUndoDelay = confirmedDelay !== null ? confirmedDelay : targetUndoDelay;
+      settingsLoadedRef.current = false;
+      setUndoSendDelay(persistedUndoDelay);
+      saveStoredUndoSendDelay(accountEmail, persistedUndoDelay, { broadcast: true });
+
+      // 2. Persist language and composing preferences
+      await settingsAPI.updateLanguage(targetLang);
 
       try {
         await settingsAPI.updateComposing({
@@ -1721,33 +1783,9 @@ const Settings = () => {
         console.warn("Failed to save composing preferences to endpoint:", err);
       }
 
-      const backendSaved = await saveBackendSettings({
-        undoSendDelay,
-        bulkMailEnabled,
-        notificationEnabled,
-        language: targetLang,
-        spellingCheckEnabled: spellingCheck,
-        grammarCheckEnabled: grammarCheck,
-        autoCorrectEnabled: autoCorrect,
-        spellingCheck,
-        grammarCheck,
-        autoCorrect,
-        writingSuggestions,
-        desktopNotifications,
-        defaultFontFamily,
-        defaultFontSize,
-        defaultTextColor
-      });
-
-      if (!backendSaved && langRes?.status >= 400) {
-        throw new Error("Failed to save settings to server");
-      }
-
-      // 2. Apply the selected language using the existing translation/i18n functionality
-      // ONLY after the save operation succeeds!
+      // 3. Apply language & cache secondary client settings ONLY after server save succeeds
       applyLanguage(targetLang);
 
-      // Do not use localStorage or sessionStorage for language (Requirement 5). Save other client settings:
       localStorage.setItem("bnx_setting_writingSuggestions", writingSuggestions ? "true" : "false");
       localStorage.setItem("bnx_setting_conversationView", "false");
       localStorage.setItem("bnx_setting_fontFamily", defaultFontFamily);
@@ -1769,7 +1807,6 @@ const Settings = () => {
       } catch (tsErr) {
         console.warn("Failed to sync default text style to backend:", tsErr);
       }
-      localStorage.setItem("bnx_setting_undoSendDelay", String(undoSendDelay));
       localStorage.setItem("bnx_bulk_mail_filter", bulkMailEnabled ? "true" : "false");
       localStorage.setItem("bnx_notification_filter", notificationEnabled ? "true" : "false");
 
@@ -1782,16 +1819,13 @@ const Settings = () => {
         }
       }
 
-      // 3. Display an appropriate success notification
       toast.success(t("settings.save_composing_prefs_success", "Settings and language saved successfully!"), { id: "settings-save-toast", duration: 3000 });
     } catch (err) {
       console.error("Save composing settings error:", err);
-      // 4. Handle Save Failures:
-      // If the backend request fails, retain the previously active language
-      // Do not apply the newly selected language and revert the component's temporary selection
       setLanguage(prevLang);
-      toast.error(t("settings.save_failed", "Failed to save settings. Please try again."), { id: "settings-save-toast", duration: 3000 });
+      toast.error(err.response?.data?.message || err.message || t("settings.save_failed", "Failed to save settings. Please try again."), { id: "settings-save-toast", duration: 3000 });
     } finally {
+      savingRef.current = false;
       setLoading(false);
     }
   };

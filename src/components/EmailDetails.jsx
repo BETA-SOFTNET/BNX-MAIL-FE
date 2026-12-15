@@ -122,6 +122,14 @@ import {
 import { attachLinkValidation } from "../utils/quillPatch";
 import { validateAndNormalizeUrl } from "../utils/urlValidator";
 import { attachQuillAutoCorrect } from "../utils/autoCorrect";
+import {
+  UNDO_SEND_SETTINGS_EVENT,
+  resolveAccountScopeEmail,
+  getUndoSendStorageKey,
+  getStoredUndoSendDelay,
+  saveStoredUndoSendDelay,
+  extractUndoSendDelayFromResponse,
+} from "../utils/undoSendSettings";
 
 const getFileIcon = (fileName) => {
   const ext = fileName.split('.').pop().toLowerCase();
@@ -1256,14 +1264,7 @@ const EmailDetails = ({
       return next;
     });
   }, []);
-  const [undoSendDelay, setUndoSendDelay] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem("bnx_setting_undoSendDelay") || 0);
-      return Number.isFinite(saved) && saved > 0 ? saved : 0;
-    } catch {
-      return 0;
-    }
-  });
+  const [undoSendDelay, setUndoSendDelay] = useState(() => getStoredUndoSendDelay(user?.email));
   const [spellingCheck, setSpellingCheck] = useState(() => {
     const saved = localStorage.getItem("bnx_setting_spellingCheck");
     return saved !== null ? saved === "true" : true;
@@ -1280,6 +1281,17 @@ const EmailDetails = ({
   autoCorrectRef.current = autoCorrect;
 
   useEffect(() => {
+    const accountEmail = resolveAccountScopeEmail(user?.email);
+    setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
+
+    const handleUndoSendChanged = (e) => {
+      const targetEmail = e?.detail?.email;
+      if (!targetEmail || targetEmail === accountEmail) {
+        if (e?.detail?.undoSendDelay !== undefined) {
+          setUndoSendDelay(Number(e.detail.undoSendDelay) || 0);
+        }
+      }
+    };
     const handleWritingSettingsChange = (e) => {
       if (e?.detail) {
         if (e.detail.spellingCheck !== undefined) setSpellingCheck(Boolean(e.detail.spellingCheck));
@@ -1289,30 +1301,36 @@ const EmailDetails = ({
     };
     const handleStorageChange = (e) => {
       if (!e || e.key === null) return;
+      if (e.key === getUndoSendStorageKey(accountEmail)) setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
       if (e.key === "bnx_setting_spellingCheck") setSpellingCheck(e.newValue !== "false");
       if (e.key === "bnx_setting_grammarCheck") setGrammarCheck(e.newValue !== "false");
       if (e.key === "bnx_setting_autoCorrect") setAutoCorrect(e.newValue !== "false");
     };
+    window.addEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
     window.addEventListener("bnx_writing_settings_changed", handleWritingSettingsChange);
     window.addEventListener("storage", handleStorageChange);
     return () => {
+      window.removeEventListener(UNDO_SEND_SETTINGS_EVENT, handleUndoSendChanged);
       window.removeEventListener("bnx_writing_settings_changed", handleWritingSettingsChange);
       window.removeEventListener("storage", handleStorageChange);
     };
-  }, []);
+  }, [user?.email]);
 
   useEffect(() => {
     let active = true;
+    const accountEmail = resolveAccountScopeEmail(user?.email);
     userAPI.getSettings()
       .then((res) => {
         if (!active || !res?.data) return;
         const s = res.data?.data?.settings || res.data?.data || res.data;
         if (!s || typeof s !== "object") return;
-        if (res.data?.success) {
-          const delayRaw = res.data?.data?.undoSendDelay ?? res.data?.data?.settings?.undoSendDelay ?? 0;
-          const delay = Number(delayRaw);
-          if (Number.isFinite(delay) && delay >= 0) {
-            setUndoSendDelay(delay);
+        if (res.data?.success || res.status === 200) {
+          const serverDelay = extractUndoSendDelayFromResponse(res);
+          if (serverDelay !== null) {
+            setUndoSendDelay(serverDelay);
+            saveStoredUndoSendDelay(accountEmail, serverDelay, { broadcast: false });
+          } else {
+            setUndoSendDelay(getStoredUndoSendDelay(accountEmail));
           }
         }
         const sp = s.spellingCheckEnabled ?? s.spellingCheck;
