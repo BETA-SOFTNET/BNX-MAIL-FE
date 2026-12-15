@@ -801,115 +801,19 @@ const Casbox = () => {
     readMessageIdsRef.current = readMessageIds;
   }, [readMessageIds]);
 
-  const [archivedMessageIds, setArchivedMessageIds] = useState(() => {
-    try {
-      const s = sessionStorage.getItem('bnx_casbox_archived_message_ids') || localStorage.getItem('bnx_casbox_archived_message_ids');
-      return s ? new Set(JSON.parse(s)) : new Set();
-    } catch (e) {
-      return new Set();
-    }
-  });
-  const archivedMessageIdsRef = React.useRef(archivedMessageIds);
-  useEffect(() => {
-    archivedMessageIdsRef.current = archivedMessageIds;
-  }, [archivedMessageIds]);
-
-  const [unarchivedMessageIds, setUnarchivedMessageIds] = useState(() => {
-    try {
-      const s = sessionStorage.getItem('bnx_casbox_unarchived_message_ids') || localStorage.getItem('bnx_casbox_unarchived_message_ids');
-      return s ? new Set(JSON.parse(s)) : new Set();
-    } catch (e) {
-      return new Set();
-    }
-  });
-  const unarchivedMessageIdsRef = React.useRef(unarchivedMessageIds);
-  useEffect(() => {
-    unarchivedMessageIdsRef.current = unarchivedMessageIds;
-  }, [unarchivedMessageIds]);
-
-  const [archivedContacts, setArchivedContacts] = useState(() => {
-    try {
-      const s = sessionStorage.getItem('bnx_casbox_archived_contacts') || localStorage.getItem('bnx_casbox_archived_contacts');
-      return s ? new Set(JSON.parse(s)) : new Set();
-    } catch (e) {
-      return new Set();
-    }
-  });
-  const archivedContactsRef = React.useRef(archivedContacts);
-  useEffect(() => {
-    archivedContactsRef.current = archivedContacts;
-  }, [archivedContacts]);
-
-  const [unarchivedContacts, setUnarchivedContacts] = useState(() => {
-    try {
-      const s = sessionStorage.getItem('bnx_casbox_unarchived_contacts') || localStorage.getItem('bnx_casbox_unarchived_contacts');
-      return s ? new Set(JSON.parse(s)) : new Set();
-    } catch (e) {
-      return new Set();
-    }
-  });
-  const unarchivedContactsRef = React.useRef(unarchivedContacts);
-  useEffect(() => {
-    unarchivedContactsRef.current = unarchivedContacts;
-  }, [unarchivedContacts]);
-
   const isArchivingRef = React.useRef(false);
 
-  const saveArchivedMessageIds = (nextSet) => {
-    try {
-      const arr = Array.from(nextSet);
-      sessionStorage.setItem('bnx_casbox_archived_message_ids', JSON.stringify(arr));
-      localStorage.setItem('bnx_casbox_archived_message_ids', JSON.stringify(arr));
-    } catch (e) { }
-  };
-
-  const saveUnarchivedMessageIds = (nextSet) => {
-    try {
-      const arr = Array.from(nextSet);
-      sessionStorage.setItem('bnx_casbox_unarchived_message_ids', JSON.stringify(arr));
-      localStorage.setItem('bnx_casbox_unarchived_message_ids', JSON.stringify(arr));
-    } catch (e) { }
-  };
-
-  const saveArchivedContacts = (nextSet) => {
-    try {
-      const arr = Array.from(nextSet);
-      sessionStorage.setItem('bnx_casbox_archived_contacts', JSON.stringify(arr));
-      localStorage.setItem('bnx_casbox_archived_contacts', JSON.stringify(arr));
-    } catch (e) { }
-  };
-
-  const saveUnarchivedContacts = (nextSet) => {
-    try {
-      const arr = Array.from(nextSet);
-      sessionStorage.setItem('bnx_casbox_unarchived_contacts', JSON.stringify(arr));
-      localStorage.setItem('bnx_casbox_unarchived_contacts', JSON.stringify(arr));
-    } catch (e) { }
-  };
+  const getCasboxMsgId = useCallback((m) => {
+    if (!m || typeof m !== 'object') return null;
+    if (m.id !== undefined && m.id !== null) return m.id;
+    if (m.uid !== undefined && m.uid !== null) return m.uid;
+    return null;
+  }, []);
 
   const isMsgArchived = useCallback((m) => {
     if (!m) return false;
-    const id = m.id !== undefined && m.id !== null ? m.id : m.uid;
-    const strId = id !== undefined && id !== null ? String(id) : null;
-    const numId = id !== undefined && id !== null && !isNaN(Number(id)) ? Number(id) : null;
-
-    if (unarchivedMessageIds.has(id) || (strId && unarchivedMessageIds.has(strId)) || (numId !== null && unarchivedMessageIds.has(numId))) {
-      return false;
-    }
-    if (archivedMessageIds.has(id) || (strId && archivedMessageIds.has(strId)) || (numId !== null && archivedMessageIds.has(numId))) {
-      return true;
-    }
-
-    const other = normalizeEmail(getOtherUserEmail(m));
-    const otherLocal = other && other.includes('@') ? other.split('@')[0] : other;
-    if (other && (archivedContacts.has(other) || (otherLocal && archivedContacts.has(otherLocal)))) {
-      if (!unarchivedContacts.has(other) && !(otherLocal && unarchivedContacts.has(otherLocal))) {
-        return true;
-      }
-    }
-
     return Boolean(m.isArchived || m.archived);
-  }, [archivedMessageIds, unarchivedMessageIds, archivedContacts, unarchivedContacts, getOtherUserEmail]);
+  }, []);
 
   const [openCombineMenuId, setOpenCombineMenuId] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
@@ -1334,25 +1238,10 @@ const Casbox = () => {
             readMessageIdsRef.current.add(strId);
           }
 
-          // Respect persistent archive state
-          const numId = !isNaN(Number(id)) ? Number(id) : null;
-          const other = normalizeEmail(getOtherUserEmail(m));
-          const otherLocal = other && other.includes('@') ? other.split('@')[0] : other;
-          const isUnarchivedLocally = unarchivedMessageIdsRef.current.has(id) ||
-            (strId && unarchivedMessageIdsRef.current.has(strId)) ||
-            (numId !== null && unarchivedMessageIdsRef.current.has(numId)) ||
-            (other && (unarchivedContactsRef.current.has(other) || (otherLocal && unarchivedContactsRef.current.has(otherLocal))));
-          const isArchivedLocally = archivedMessageIdsRef.current.has(id) ||
-            (strId && archivedMessageIdsRef.current.has(strId)) ||
-            (numId !== null && archivedMessageIdsRef.current.has(numId)) ||
-            (other && (archivedContactsRef.current.has(other) || (otherLocal && archivedContactsRef.current.has(otherLocal))));
-          if (isUnarchivedLocally) {
-            m.isArchived = false;
-            m.archived = false;
-          } else if (isArchivedLocally) {
-            m.isArchived = true;
-            m.archived = true;
-          }
+          // Normalize authoritative per-message archive state directly from API payload
+          const isServerArchived = Boolean(m.isArchived || m.archived);
+          m.isArchived = isServerArchived;
+          m.archived = isServerArchived;
 
           filtered.push(m);
         }
@@ -1392,7 +1281,7 @@ const Casbox = () => {
           const threadFiltered = threadRaw.filter(m => {
             const id = m.id || m.uid;
             const strId = String(id);
-            return !deletedMessageIdsRef.current.has(id) && !deletedMessageIdsRef.current.has(strId);
+            return !deletedMessageIdsRef.current.has(id) && !deletedMessageIdsRef.current.has(strId) && !isMsgArchived(m);
           });
           setThreadMessages(prev => {
             if (prev.length === threadFiltered.length) {
@@ -2225,7 +2114,7 @@ const Casbox = () => {
             deletedMessageIdsRef.current.has(id) ||
             (strId && deletedMessageIdsRef.current.has(strId)) ||
             deletedMessageIdsRef.current.has(fallbackId)
-          );
+          ) && !isMsgArchived(m);
         });
 
         let serverMatch = null;
@@ -4067,33 +3956,159 @@ const Casbox = () => {
     }
   }, [selectedMessage, user?.email, getOtherUserEmail]);
 
-  const handleArchiveChat = async () => {
-    if (!selectedMessage) return;
-    const isCurrentlyArchived = Boolean(selectedMessage.isArchived || selectedMessage.archived);
-    const otherEmail = getOtherUserEmail(selectedMessage);
+  const resolveArchiveTargetIds = useCallback((target) => {
+    const idSet = new Set();
+    if (Array.isArray(target)) {
+      target.forEach(item => {
+        if (item !== undefined && item !== null) {
+          if (typeof item === 'object') {
+            const mId = getCasboxMsgId(item.msg || item);
+            if (mId !== null) idSet.add(mId);
+          } else {
+            idSet.add(item);
+          }
+        }
+      });
+      return Array.from(idSet);
+    }
 
-    const matchingMsgIds = messages
-      .filter(m => m && (m.senderEmail === otherEmail || m.receiverEmail === otherEmail) && (isCurrentlyArchived ? Boolean(m.isArchived || m.archived) : !Boolean(m.isArchived || m.archived)))
-      .map(m => m.id);
+    if (target && typeof target === 'object') {
+      // Explicit message wrapper or individual message object: strictly resolve this single message's ID
+      const directMsg = target.msg || (!Array.isArray(target.messages) ? target : null);
+      if (directMsg) {
+        const mId = getCasboxMsgId(directMsg);
+        if (mId !== null) idSet.add(mId);
+        return Array.from(idSet);
+      }
 
-    const targetIds = matchingMsgIds.length > 0 ? matchingMsgIds : [selectedMessage.id];
-    const newArchived = !isCurrentlyArchived;
+      // Conversation object (only for explicit conversation-level request rows)
+      if (Array.isArray(target.messages)) {
+        target.messages.forEach(m => {
+          const mId = getCasboxMsgId(m);
+          if (mId !== null) idSet.add(mId);
+        });
+      }
+      return Array.from(idSet);
+    }
+
+    if (target !== undefined && target !== null && !isNaN(Number(target))) {
+      idSet.add(Number(target));
+    }
+    return Array.from(idSet);
+  }, [getCasboxMsgId]);
+
+  const applyArchiveStatusUpdate = async (rawTargetIds, nextArchived, options = {}) => {
+    const {
+      successMessage,
+      errorMessage,
+      keepThreadOpenWhenRemaining = true,
+      onAfterSuccess = null,
+    } = options;
+
+    const cleanIds = Array.from(new Set((rawTargetIds || []).filter(id => id !== undefined && id !== null)));
+    const numericApiIds = cleanIds.map(Number).filter(n => !isNaN(n) && n > 0);
+    if (numericApiIds.length === 0) {
+      return false;
+    }
+
+    if (isArchivingRef.current) return false;
+    isArchivingRef.current = true;
 
     try {
-      setMessages(prev => prev.map(m => targetIds.includes(m.id) ? { ...m, isArchived: newArchived, archived: newArchived } : m));
-      setSelectedMessage(null);
-      await casboxAPI.updateArchiveStatus(targetIds, newArchived);
-      if (newArchived) {
-        toast.success("Message archived");
-      } else {
-        const isSent = isCurrentUser(selectedMessage?.senderEmail || selectedMessage?.sender);
-        toast.success(`Message moved back to ${isSent ? "Sent" : "Received"}`);
+      const res = await casboxAPI.updateArchiveStatus(numericApiIds, nextArchived);
+      if (res && res.status >= 400) {
+        throw new Error(`Archive API failed with status ${res.status}`);
       }
+
+      const targetIdStrSet = new Set(cleanIds.map(String));
+      numericApiIds.forEach(id => targetIdStrSet.add(String(id)));
+
+      const matchesTargetMessage = (m) => {
+        const mId = getCasboxMsgId(m);
+        return mId !== null && targetIdStrSet.has(String(mId));
+      };
+
+      setMessages(prev => {
+        const next = prev.map(m =>
+          matchesTargetMessage(m)
+            ? { ...m, isArchived: nextArchived, archived: nextArchived }
+            : m
+        );
+        messagesRef.current = next;
+        return next;
+      });
+
+      if (nextArchived) {
+        const remainingThread = (threadMessages || []).filter(m => !matchesTargetMessage(m));
+        setThreadMessages(remainingThread);
+
+        if (selectedMessage && keepThreadOpenWhenRemaining) {
+          const isSameConv = (threadMessages || []).some(matchesTargetMessage) || matchesTargetMessage(selectedMessage);
+          if (isSameConv && remainingThread.length === 0) {
+            setSelectedMessage(null);
+          }
+        }
+      }
+
+      if (selectedSentDetail && matchesTargetMessage(selectedSentDetail)) {
+        setSelectedSentDetail(null);
+      }
+
+      if (!keepThreadOpenWhenRemaining && selectedMessage && matchesTargetMessage(selectedMessage)) {
+        setSelectedMessage(null);
+      }
+
+      setSelectedRowIds(prev => {
+        const next = new Set(prev);
+        targetIdStrSet.forEach(strId => {
+          next.delete(strId);
+          const numId = Number(strId);
+          if (!isNaN(numId)) next.delete(numId);
+        });
+        return next;
+      });
+
+      if (nextArchived) {
+        setShowArchive(true);
+        try {
+          localStorage.setItem('casbox_show_archive', 'true');
+        } catch (e) { }
+      }
+
+      if (typeof onAfterSuccess === 'function') {
+        onAfterSuccess();
+      }
+
+      await fetchMessages(true);
+      if (successMessage) {
+        toast.success(successMessage);
+      }
+      return true;
     } catch (err) {
-      console.error("Failed to update archive status", err);
-      toast.error("Failed to update archive status");
-      fetchMessages(true);
+      console.error("Failed to update Casbox archive status", err);
+      toast.error(errorMessage || (nextArchived ? "Failed to archive message" : "Failed to unarchive message"));
+      return false;
+    } finally {
+      isArchivingRef.current = false;
     }
+  };
+
+  const handleArchiveChat = async () => {
+    if (!selectedMessage) return;
+    const msgId = getCasboxMsgId(selectedMessage);
+    if (msgId === null) return;
+
+    const isCurrentlyArchived = isMsgArchived(selectedMessage);
+    const nextArchived = !isCurrentlyArchived;
+    const isSent = isCurrentUser(selectedMessage?.senderEmail || selectedMessage?.sender);
+
+    await applyArchiveStatusUpdate([msgId], nextArchived, {
+      keepThreadOpenWhenRemaining: false,
+      successMessage: nextArchived
+        ? "Message archived"
+        : `Message moved back to ${isSent ? "Sent" : "Received"}`,
+      errorMessage: "Failed to update archive status",
+    });
   };
 
   const handleArchiveMessage = async (target, e) => {
@@ -4101,277 +4116,25 @@ const Casbox = () => {
     setOpenMenuId(null);
     setOpenCombineMenuId(null);
     setActiveMessageMenuId(null);
+    setMessageMenuPosition(null);
 
-    // Prevent duplicate click handling
-    if (isArchivingRef.current) return;
-    isArchivingRef.current = true;
+    const targetIds = resolveArchiveTargetIds(target);
+    if (targetIds.length === 0) return;
 
-    // Check if target is explicitly marked as single message only (e.g. inside thread)
-    const isSingleMsgOnly = Boolean(target?.isSingleMessageOnly);
-
-    // Resolve target contact identifier and chat object
-    let targetContact = null;
-    let targetChat = null;
-
-    if (target && typeof target === 'object') {
-      if (Array.isArray(target.messages)) {
-        // Conversation group object (chat / grp)
-        targetChat = target;
-        targetContact = target.contact || target.contactNorm;
-      } else if (target.chat && Array.isArray(target.chat.messages)) {
-        // List item containing chat reference
-        targetChat = target.chat;
-        targetContact = target.contact || target.chat.contact;
-      } else if (target.contact) {
-        targetContact = target.contact;
-        targetChat = target.chat || null;
-      } else {
-        const directMsg = target.msg || target;
-        targetContact = getOtherUserEmail(directMsg) || directMsg.receiverEmail || directMsg.senderEmail;
-        targetChat = target.chat || null;
-      }
-    } else if (typeof target === 'string' && (target.includes('@') || isNaN(Number(target)))) {
-      targetContact = target;
-    }
-
-    const idSet = new Set();
-    if (isSingleMsgOnly) {
-      if (target?.id !== undefined && target?.id !== null) idSet.add(target.id);
-      if (target?.uid !== undefined && target?.uid !== null) idSet.add(target.uid);
-      if (target?.msg?.id !== undefined && target?.msg?.id !== null) idSet.add(target.msg.id);
-      if (target?.msg?.uid !== undefined && target?.msg?.uid !== null) idSet.add(target.msg.uid);
-    } else {
-      if (targetChat && Array.isArray(targetChat.messages)) {
-        targetChat.messages.forEach(m => {
-          const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-          if (mId !== undefined && mId !== null) idSet.add(mId);
-        });
-      }
-      if (targetContact) {
-        const targetNorm = normalizeEmail(targetContact);
-        const targetLocal = targetNorm.includes('@') ? targetNorm.split('@')[0] : targetNorm;
-        (messages || []).forEach(m => {
-          if (!m) return;
-          const otherNorm = normalizeEmail(getOtherUserEmail(m));
-          const otherLocal = otherNorm.includes('@') ? otherNorm.split('@')[0] : otherNorm;
-          const senderNorm = normalizeEmail(m.senderEmail || m.sender);
-          const receiverNorm = normalizeEmail(m.receiverEmail || m.receiver);
-          const isMatch = otherNorm === targetNorm || otherLocal === targetLocal ||
-            senderNorm === targetNorm || (targetLocal && senderNorm.split('@')[0] === targetLocal) ||
-            receiverNorm === targetNorm || (targetLocal && receiverNorm.split('@')[0] === targetLocal);
-          if (isMatch) {
-            const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-            if (mId !== undefined && mId !== null) idSet.add(mId);
-          }
-        });
-      }
-      if (target?.msg?.id !== undefined && target?.msg?.id !== null) idSet.add(target.msg.id);
-      if (target?.msg?.uid !== undefined && target?.msg?.uid !== null) idSet.add(target.msg.uid);
-      if (target?.id !== undefined && target?.id !== null) idSet.add(target.id);
-      if (target?.uid !== undefined && target?.uid !== null) idSet.add(target.uid);
-    }
-
-    const allTargetIds = Array.from(idSet);
-    if (allTargetIds.length === 0 && !targetContact) {
-      isArchivingRef.current = false;
-      return;
-    }
-
-    const numericApiIds = allTargetIds.map(Number).filter(n => !isNaN(n) && n > 0);
-
-    try {
-      // Step A: Call existing Archive API and verify success before updating frontend state
-      if (numericApiIds.length > 0) {
-        const res = await casboxAPI.updateArchiveStatus(numericApiIds, true);
-        if (res && res.status >= 400) {
-          throw new Error(`Archive API failed with status ${res.status}`);
-        }
-      }
-
-      // Step B: Update frontend state only after successful API response
-      const targetIdSet = new Set(allTargetIds.map(String));
-      allTargetIds.forEach(id => {
-        targetIdSet.add(String(id));
-        if (!isNaN(Number(id))) targetIdSet.add(Number(id));
-      });
-
-      const normContact = targetContact ? normalizeEmail(targetContact) : null;
-      const localContact = normContact && normContact.includes('@') ? normContact.split('@')[0] : normContact;
-
-      // 1. Update local messages state immediately
-      setMessages(prev => prev.map(m => {
-        if (!m) return m;
-        const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-        let isMatch = mId !== undefined && (targetIdSet.has(mId) || targetIdSet.has(String(mId)));
-        if (!isMatch && !isSingleMsgOnly && normContact) {
-          const other = normalizeEmail(getOtherUserEmail(m));
-          const otherLocal = other && other.includes('@') ? other.split('@')[0] : other;
-          if (other === normContact || (localContact && otherLocal === localContact)) {
-            isMatch = true;
-          }
-        }
-        return isMatch ? { ...m, isArchived: true, archived: true } : m;
-      }));
-
-      // 2. Update persistent archived sets
-      setArchivedMessageIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.add(id);
-          next.add(String(id));
-          if (!isNaN(Number(id))) next.add(Number(id));
-        });
-        saveArchivedMessageIds(next);
-        return next;
-      });
-
-      setUnarchivedMessageIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-          if (!isNaN(Number(id))) next.delete(Number(id));
-        });
-        saveUnarchivedMessageIds(next);
-        return next;
-      });
-
-      if (!isSingleMsgOnly && normContact) {
-        setArchivedContacts(prev => {
-          const next = new Set(prev);
-          next.add(normContact);
-          if (localContact) next.add(localContact);
-          saveArchivedContacts(next);
-          return next;
-        });
-        setUnarchivedContacts(prev => {
-          const next = new Set(prev);
-          next.delete(normContact);
-          if (localContact) next.delete(localContact);
-          saveUnarchivedContacts(next);
-          return next;
-        });
-      }
-
-      // 3. Update thread messages if currently open
-      setThreadMessages(prev => prev.filter(m => {
-        const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-        return !(mId !== undefined && (targetIdSet.has(mId) || targetIdSet.has(String(mId))));
-      }));
-
-      // 4. Clear open detail if it belonged to this conversation
-      if (selectedSentDetail) {
-        const sId = selectedSentDetail.id !== undefined && selectedSentDetail.id !== null ? selectedSentDetail.id : selectedSentDetail.uid;
-        if (targetIdSet.has(sId) || targetIdSet.has(String(sId)) || (normContact && normalizeEmail(selectedSentDetail.contactRecipient) === normContact)) {
-          setSelectedSentDetail(null);
-        }
-      }
-      if (selectedMessage) {
-        const sId = selectedMessage.id !== undefined && selectedMessage.id !== null ? selectedMessage.id : selectedMessage.uid;
-        if (targetIdSet.has(sId) || targetIdSet.has(String(sId)) || (normContact && normalizeEmail(getOtherUserEmail(selectedMessage)) === normContact)) {
-          setSelectedMessage(null);
-        }
-      }
-
-      // 5. Clear row checkboxes
-      setSelectedRowIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-        });
-        if (targetContact) {
-          next.delete(targetContact);
-        }
-        return next;
-      });
-
-      // 6. Ensure Archive tab is revealed
-      setShowArchive(true);
-      try {
-        localStorage.setItem('casbox_show_archive', 'true');
-      } catch (e) { }
-
-      fetchMessages(true);
-      toast.success(isSingleMsgOnly ? "Message archived" : "Conversation archived");
-    } catch (err) {
-      console.error("Failed to archive conversation", err);
-      toast.error("Failed to archive conversation");
-    } finally {
-      isArchivingRef.current = false;
-    }
+    await applyArchiveStatusUpdate(targetIds, true, {
+      successMessage: targetIds.length > 1 ? `${targetIds.length} messages archived` : "Message archived",
+      errorMessage: targetIds.length > 1 ? "Failed to archive messages" : "Failed to archive message",
+    });
   };
 
   const handleArchiveSelectedMessages = async () => {
     if (selectedRowIds.size === 0) return;
-    if (isArchivingRef.current) return;
-    isArchivingRef.current = true;
-
     const targetIds = Array.from(selectedRowIds);
-    const targetSet = new Set(targetIds.map(String));
-    const numericTargetIds = targetIds.map(Number).filter(n => !isNaN(n) && n > 0);
 
-    try {
-      if (numericTargetIds.length > 0) {
-        const res = await casboxAPI.updateArchiveStatus(numericTargetIds, true);
-        if (res && res.status >= 400) {
-          throw new Error(`Archive API failed with status ${res.status}`);
-        }
-      }
-
-      setMessages(prev => prev.map(m => {
-        const mId = String(m.id !== undefined ? m.id : m.uid);
-        return targetSet.has(mId) ? { ...m, isArchived: true, archived: true } : m;
-      }));
-
-      setArchivedMessageIds(prev => {
-        const next = new Set(prev);
-        targetIds.forEach(id => {
-          next.add(id);
-          next.add(String(id));
-          if (!isNaN(Number(id))) next.add(Number(id));
-        });
-        saveArchivedMessageIds(next);
-        return next;
-      });
-
-      setUnarchivedMessageIds(prev => {
-        const next = new Set(prev);
-        targetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-          if (!isNaN(Number(id))) next.delete(Number(id));
-        });
-        saveUnarchivedMessageIds(next);
-        return next;
-      });
-
-      if (selectedSentDetail) {
-        const detailId = String(selectedSentDetail.id !== undefined ? selectedSentDetail.id : selectedSentDetail.uid);
-        if (targetSet.has(detailId)) {
-          setSelectedSentDetail(null);
-        }
-      }
-      if (selectedMessage) {
-        const msgId = String(selectedMessage.id !== undefined ? selectedMessage.id : selectedMessage.uid);
-        if (targetSet.has(msgId)) {
-          setSelectedMessage(null);
-        }
-      }
-
-      setSelectedRowIds(new Set());
-      setShowArchive(true);
-      try {
-        localStorage.setItem('casbox_show_archive', 'true');
-      } catch (e) { }
-
-      toast.success(`${targetIds.length > 1 ? `${targetIds.length} messages` : 'Message'} archived`);
-    } catch (err) {
-      console.error("Failed to archive selected messages", err);
-      toast.error("Failed to archive messages");
-    } finally {
-      isArchivingRef.current = false;
-    }
+    await applyArchiveStatusUpdate(targetIds, true, {
+      successMessage: targetIds.length > 1 ? `${targetIds.length} messages archived` : "Message archived",
+      errorMessage: "Failed to archive messages",
+    });
   };
 
   const handleUnarchiveMessage = async (target, e) => {
@@ -4379,257 +4142,30 @@ const Casbox = () => {
     setOpenMenuId(null);
     setOpenCombineMenuId(null);
     setActiveMessageMenuId(null);
+    setMessageMenuPosition(null);
 
-    // Prevent duplicate click handling
-    if (isArchivingRef.current) return;
-    isArchivingRef.current = true;
+    const targetIds = resolveArchiveTargetIds(target);
+    if (targetIds.length === 0) return;
 
-    // Check if target is explicitly marked as single message only (e.g. inside thread)
-    const isSingleMsgOnly = Boolean(target?.isSingleMessageOnly);
+    const directMsg = target?.msg || (!Array.isArray(target?.messages) ? target : null);
+    const isSent = directMsg ? isCurrentUser(directMsg.senderEmail || directMsg.sender) : null;
 
-    // Resolve target contact identifier and chat object
-    let targetContact = null;
-    let targetChat = null;
-
-    if (target && typeof target === 'object') {
-      if (Array.isArray(target.messages)) {
-        // Conversation group object (chat / grp)
-        targetChat = target;
-        targetContact = target.contact || target.contactNorm;
-      } else if (target.chat && Array.isArray(target.chat.messages)) {
-        // List item containing chat reference
-        targetChat = target.chat;
-        targetContact = target.contact || target.chat.contact;
-      } else if (target.contact) {
-        targetContact = target.contact;
-        targetChat = target.chat || null;
-      } else {
-        const directMsg = target.msg || target;
-        targetContact = getOtherUserEmail(directMsg) || directMsg.receiverEmail || directMsg.senderEmail;
-        targetChat = target.chat || null;
-      }
-    } else if (typeof target === 'string' && (target.includes('@') || isNaN(Number(target)))) {
-      targetContact = target;
-    }
-
-    const idSet = new Set();
-    if (isSingleMsgOnly) {
-      if (target?.id !== undefined && target?.id !== null) idSet.add(target.id);
-      if (target?.uid !== undefined && target?.uid !== null) idSet.add(target.uid);
-      if (target?.msg?.id !== undefined && target?.msg?.id !== null) idSet.add(target.msg.id);
-      if (target?.msg?.uid !== undefined && target?.msg?.uid !== null) idSet.add(target.msg.uid);
-    } else {
-      if (targetChat && Array.isArray(targetChat.messages)) {
-        targetChat.messages.forEach(m => {
-          const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-          if (mId !== undefined && mId !== null) idSet.add(mId);
-        });
-      }
-      if (targetContact) {
-        const targetNorm = normalizeEmail(targetContact);
-        const targetLocal = targetNorm.includes('@') ? targetNorm.split('@')[0] : targetNorm;
-        (messages || []).forEach(m => {
-          if (!m) return;
-          const otherNorm = normalizeEmail(getOtherUserEmail(m));
-          const otherLocal = otherNorm.includes('@') ? otherNorm.split('@')[0] : otherNorm;
-          const senderNorm = normalizeEmail(m.senderEmail || m.sender);
-          const receiverNorm = normalizeEmail(m.receiverEmail || m.receiver);
-          const isMatch = otherNorm === targetNorm || otherLocal === targetLocal ||
-            senderNorm === targetNorm || (targetLocal && senderNorm.split('@')[0] === targetLocal) ||
-            receiverNorm === targetNorm || (targetLocal && receiverNorm.split('@')[0] === targetLocal);
-          if (isMatch) {
-            const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-            if (mId !== undefined && mId !== null) idSet.add(mId);
-          }
-        });
-      }
-      if (target?.msg?.id !== undefined && target?.msg?.id !== null) idSet.add(target.msg.id);
-      if (target?.msg?.uid !== undefined && target?.msg?.uid !== null) idSet.add(target.msg.uid);
-      if (target?.id !== undefined && target?.id !== null) idSet.add(target.id);
-      if (target?.uid !== undefined && target?.uid !== null) idSet.add(target.uid);
-    }
-
-    const allTargetIds = Array.from(idSet);
-    if (allTargetIds.length === 0 && !targetContact) {
-      isArchivingRef.current = false;
-      return;
-    }
-
-    const numericApiIds = allTargetIds.map(Number).filter(n => !isNaN(n) && n > 0);
-
-    try {
-      // Step A: Call existing Archive API with archived = false
-      if (numericApiIds.length > 0) {
-        const res = await casboxAPI.updateArchiveStatus(numericApiIds, false);
-        if (res && res.status >= 400) {
-          throw new Error(`Unarchive API failed with status ${res.status}`);
-        }
-      }
-
-      // Step B: Update frontend state only after successful API response
-      const targetIdSet = new Set(allTargetIds.map(String));
-      allTargetIds.forEach(id => {
-        targetIdSet.add(String(id));
-        if (!isNaN(Number(id))) targetIdSet.add(Number(id));
-      });
-
-      const normContact = targetContact ? normalizeEmail(targetContact) : null;
-      const localContact = normContact && normContact.includes('@') ? normContact.split('@')[0] : normContact;
-
-      // 1. Update local messages state immediately
-      setMessages(prev => prev.map(m => {
-        if (!m) return m;
-        const mId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-        let isMatch = mId !== undefined && (targetIdSet.has(mId) || targetIdSet.has(String(mId)));
-        if (!isMatch && !isSingleMsgOnly && normContact) {
-          const other = normalizeEmail(getOtherUserEmail(m));
-          const otherLocal = other && other.includes('@') ? other.split('@')[0] : other;
-          if (other === normContact || (localContact && otherLocal === localContact)) {
-            isMatch = true;
-          }
-        }
-        return isMatch ? { ...m, isArchived: false, archived: false } : m;
-      }));
-
-      // 2. Update persistent archived sets
-      setArchivedMessageIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-          if (!isNaN(Number(id))) next.delete(Number(id));
-        });
-        saveArchivedMessageIds(next);
-        return next;
-      });
-
-      setUnarchivedMessageIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.add(id);
-          next.add(String(id));
-          if (!isNaN(Number(id))) next.add(Number(id));
-        });
-        saveUnarchivedMessageIds(next);
-        return next;
-      });
-
-      if (!isSingleMsgOnly && normContact) {
-        setArchivedContacts(prev => {
-          const next = new Set(prev);
-          next.delete(normContact);
-          if (localContact) next.delete(localContact);
-          saveArchivedContacts(next);
-          return next;
-        });
-        setUnarchivedContacts(prev => {
-          const next = new Set(prev);
-          next.add(normContact);
-          if (localContact) next.add(localContact);
-          saveUnarchivedContacts(next);
-          return next;
-        });
-      }
-
-      // 3. Clear open detail if it belonged to this conversation
-      if (selectedMessage) {
-        const sId = selectedMessage.id !== undefined && selectedMessage.id !== null ? selectedMessage.id : selectedMessage.uid;
-        if (targetIdSet.has(sId) || targetIdSet.has(String(sId)) || (normContact && normalizeEmail(getOtherUserEmail(selectedMessage)) === normContact)) {
-          setSelectedMessage(null);
-        }
-      }
-      if (selectedSentDetail) {
-        const sId = selectedSentDetail.id !== undefined && selectedSentDetail.id !== null ? selectedSentDetail.id : selectedSentDetail.uid;
-        if (targetIdSet.has(sId) || targetIdSet.has(String(sId)) || (normContact && normalizeEmail(selectedSentDetail.contactRecipient) === normContact)) {
-          setSelectedSentDetail(null);
-        }
-      }
-
-      // 4. Clear row checkboxes
-      setSelectedRowIds(prev => {
-        const next = new Set(prev);
-        allTargetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-        });
-        if (targetContact) {
-          next.delete(targetContact);
-        }
-        return next;
-      });
-
-      fetchMessages(true);
-      toast.success(isSingleMsgOnly ? "Message unarchived" : "Conversation unarchived");
-    } catch (err) {
-      console.error("Failed to unarchive conversation", err);
-      toast.error("Failed to unarchive conversation");
-    } finally {
-      isArchivingRef.current = false;
-    }
+    await applyArchiveStatusUpdate(targetIds, false, {
+      successMessage: targetIds.length > 1
+        ? `${targetIds.length} messages unarchived`
+        : (isSent === null ? "Message unarchived" : `Message moved back to ${isSent ? "Sent" : "Received"}`),
+      errorMessage: targetIds.length > 1 ? "Failed to unarchive messages" : "Failed to unarchive message",
+    });
   };
 
   const handleUnarchiveSelectedMessages = async () => {
     if (selectedRowIds.size === 0) return;
-    if (isArchivingRef.current) return;
-    isArchivingRef.current = true;
-
     const targetIds = Array.from(selectedRowIds);
-    const targetSet = new Set(targetIds.map(String));
-    const numericTargetIds = targetIds.map(Number).filter(n => !isNaN(n) && n > 0);
 
-    try {
-      if (numericTargetIds.length > 0) {
-        const res = await casboxAPI.updateArchiveStatus(numericTargetIds, false);
-        if (res && res.status >= 400) {
-          throw new Error(`Unarchive API failed with status ${res.status}`);
-        }
-      }
-      setMessages(prev => prev.map(m => {
-        const mId = String(m.id !== undefined ? m.id : m.uid);
-        return targetSet.has(mId) ? { ...m, isArchived: false, archived: false } : m;
-      }));
-
-      setArchivedMessageIds(prev => {
-        const next = new Set(prev);
-        targetIds.forEach(id => {
-          next.delete(id);
-          next.delete(String(id));
-        });
-        saveArchivedMessageIds(next);
-        return next;
-      });
-
-      setUnarchivedMessageIds(prev => {
-        const next = new Set(prev);
-        targetIds.forEach(id => {
-          next.add(id);
-          next.add(String(id));
-        });
-        saveUnarchivedMessageIds(next);
-        return next;
-      });
-
-      if (selectedSentDetail) {
-        const sId = String(selectedSentDetail.id !== undefined ? selectedSentDetail.id : selectedSentDetail.uid);
-        if (targetSet.has(sId)) {
-          setSelectedSentDetail(null);
-        }
-      }
-      if (selectedMessage) {
-        const sId = String(selectedMessage.id !== undefined ? selectedMessage.id : selectedMessage.uid);
-        if (targetSet.has(sId)) {
-          setSelectedMessage(null);
-        }
-      }
-
-      setSelectedRowIds(new Set());
-      toast.success(`${targetIds.length > 1 ? `${targetIds.length} messages` : 'Message'} moved back to Messages`);
-    } catch (err) {
-      console.error("Failed to unarchive selected messages", err);
-      toast.error("Failed to unarchive messages");
-    } finally {
-      isArchivingRef.current = false;
-    }
+    await applyArchiveStatusUpdate(targetIds, false, {
+      successMessage: `${targetIds.length > 1 ? `${targetIds.length} messages` : 'Message'} moved back to Messages`,
+      errorMessage: "Failed to unarchive messages",
+    });
   };
 
   const handleDeleteConversation = async () => {
@@ -6419,7 +5955,7 @@ const Casbox = () => {
                             type="button"
                             onMouseDown={(e) => e.stopPropagation()}
                             onTouchStart={(e) => e.stopPropagation()}
-                            onClick={(e) => handleArchiveMessage(chat || item || msg, e)}
+                            onClick={(e) => handleArchiveMessage(msg, e)}
                             className="w-full text-left px-3.5 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700/60 flex items-center gap-2 transition-colors cursor-pointer"
                           >
                             <MdArchive size={16} className="text-gray-500 dark:text-gray-400" />
@@ -6572,7 +6108,7 @@ const Casbox = () => {
                             type="button"
                             onMouseDown={(e) => e.stopPropagation()}
                             onTouchStart={(e) => e.stopPropagation()}
-                            onClick={(e) => handleArchiveMessage(chat || item || msg, e)}
+                            onClick={(e) => handleArchiveMessage(msg, e)}
                             className="w-full text-left px-3.5 py-2 text-xs font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700/60 flex items-center gap-2 transition-colors cursor-pointer"
                           >
                             <MdArchive size={16} className="text-gray-500 dark:text-gray-400" />
@@ -6804,7 +6340,7 @@ const Casbox = () => {
                           type="button"
                           onMouseDown={(e) => e.stopPropagation()}
                           onTouchStart={(e) => e.stopPropagation()}
-                          onClick={(e) => handleUnarchiveMessage(chat || item || msg, e)}
+                          onClick={(e) => handleUnarchiveMessage(msg, e)}
                           className="w-full text-left px-3.5 py-2 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 flex items-center gap-2 transition-colors cursor-pointer"
                         >
                           <MdUnarchive size={16} className="text-blue-600 dark:text-blue-400" />
@@ -7694,62 +7230,16 @@ const Casbox = () => {
 
       if (msgsToArchive.length === 0) return;
 
-      const targetIds = [];
-      msgsToArchive.forEach(m => {
-        const targetId = m.id !== undefined && m.id !== null ? m.id : m.uid;
-        if (targetId !== undefined && targetId !== null) {
-          targetIds.push(targetId);
-        }
+      const targetIds = msgsToArchive
+        .map(getCasboxMsgId)
+        .filter(id => id !== null);
+      if (targetIds.length === 0) return;
+
+      await applyArchiveStatusUpdate(targetIds, true, {
+        successMessage: msgsToArchive.length === 1 ? "Message archived" : `${msgsToArchive.length} messages archived`,
+        errorMessage: "Failed to archive messages",
+        onAfterSuccess: handleExitMessageSelectionMode,
       });
-      const targetIdSet = new Set(targetIds.map(String));
-
-      try {
-        setThreadMessages(prev => prev.filter(m => {
-          const key = getMessageKey(m);
-          const mId = String(m.id !== undefined ? m.id : m.uid);
-          return !(key && selectedIds.has(key)) && !targetIdSet.has(mId);
-        }));
-
-        setMessages(prev => prev.map(m => {
-          const mId = String(m.id !== undefined ? m.id : m.uid);
-          return targetIdSet.has(mId) ? { ...m, isArchived: true, archived: true } : m;
-        }));
-
-        setArchivedMessageIds(prev => {
-          const next = new Set(prev);
-          targetIds.forEach(id => {
-            next.add(id);
-            next.add(String(id));
-          });
-          saveArchivedMessageIds(next);
-          return next;
-        });
-
-        setUnarchivedMessageIds(prev => {
-          const next = new Set(prev);
-          targetIds.forEach(id => {
-            next.delete(id);
-            next.delete(String(id));
-          });
-          saveUnarchivedMessageIds(next);
-          return next;
-        });
-
-        if (targetIds.length > 0) {
-          const apiTargetIds = targetIds.map(id => {
-            const num = Number(id);
-            return !isNaN(num) ? num : id;
-          });
-          await casboxAPI.updateArchiveStatus(apiTargetIds, true);
-        }
-
-        toast.success(msgsToArchive.length === 1 ? "Message archived" : `${msgsToArchive.length} messages archived`);
-        handleExitMessageSelectionMode();
-      } catch (err) {
-        console.error("Failed to archive selected messages", err);
-        toast.error("Failed to archive messages");
-        fetchMessages(true);
-      }
     };
 
     return (
