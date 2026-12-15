@@ -313,21 +313,40 @@ function CalcInner() {
     setCurrency(prev => prev === 'INR' ? 'USD' : 'INR');
   };
 
+  const normalizeDecimal = (val) => {
+    const num = typeof val === 'number' ? val : parseFloat(val);
+    if (!Number.isFinite(num) || num === 0) return 0;
+    return Number(num.toPrecision(12));
+  };
+
+  const addDecimal = (a, b) => normalizeDecimal((Number(a) || 0) + (Number(b) || 0));
+
   const formatMoney = (val) => {
+    const normalized = normalizeDecimal(val);
     return new Intl.NumberFormat('en-IN', {
       style: 'currency',
-      currency: currency
-    }).format(val);
+      currency: currency,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 12
+    }).format(normalized);
+  };
+
+  const formatCompareValue = (val) => {
+    const normalized = normalizeDecimal(val);
+    return new Intl.NumberFormat('en-IN', {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 12
+    }).format(normalized);
   };
 
   const addCompareItem = () => {
     if (!compareInput.label) return;
-    const vA = parseFloat(compareInput.vendorA_Value) || 0;
-    const vB = parseFloat(compareInput.vendorB_Value) || 0;
+    const vA = normalizeDecimal(compareInput.vendorA_Value);
+    const vB = normalizeDecimal(compareInput.vendorB_Value);
 
     setCompareItems([...compareItems, { ...compareInput, vendorA_Value: vA, vendorB_Value: vB }]);
-    setVendorA(prev => ({ ...prev, total: prev.total + vA }));
-    setVendorB(prev => ({ ...prev, total: prev.total + vB }));
+    setVendorA(prev => ({ ...prev, total: addDecimal(prev.total, vA) }));
+    setVendorB(prev => ({ ...prev, total: addDecimal(prev.total, vB) }));
 
     setCompareInput({ label: '', vendorA_Value: '', vendorB_Value: '' });
   };
@@ -476,8 +495,8 @@ function CalcInner() {
             {compareItems.map((item, idx) => (
               <div key={idx} className="grid grid-cols-[1fr_80px_80px] gap-2 px-2 py-2 bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 shadow-sm items-center">
                 <div className="text-xs font-semibold truncate">{item.label}</div>
-                <div className="text-right text-xs">{new Intl.NumberFormat('en-IN').format(item.vendorA_Value)}</div>
-                <div className="text-right text-xs">{new Intl.NumberFormat('en-IN').format(item.vendorB_Value)}</div>
+                <div className="text-right text-xs truncate" title={String(item.vendorA_Value)}>{formatCompareValue(item.vendorA_Value)}</div>
+                <div className="text-right text-xs truncate" title={String(item.vendorB_Value)}>{formatCompareValue(item.vendorB_Value)}</div>
               </div>
             ))}
           </div>
@@ -495,6 +514,7 @@ function CalcInner() {
           <div className="grid grid-cols-2 gap-2">
             <input
               type="number"
+              step="any"
               placeholder={`${vendorA.name} Value`}
               value={compareInput.vendorA_Value}
               onChange={e => setCompareInput({ ...compareInput, vendorA_Value: e.target.value })}
@@ -502,6 +522,7 @@ function CalcInner() {
             />
             <input
               type="number"
+              step="any"
               placeholder={`${vendorB.name} Value`}
               value={compareInput.vendorB_Value}
               onChange={e => setCompareInput({ ...compareInput, vendorB_Value: e.target.value })}
