@@ -185,25 +185,26 @@ function NotesPanelInner() {
   const pinnedNotes = notes.filter(n => n.isPinned);
   const unpinnedNotes = notes.filter(n => !n.isPinned);
 
-  const NoteCard = ({ note }) => (
+  const NoteCard = ({ note }) => {
+    const isDefaultWhite = !note.color || note.color === '#ffffff';
+    return (
     <div 
-      className="p-3 border shadow-sm rounded-xl hover:shadow-md transition-shadow group relative overflow-hidden flex flex-col"
+      className={`p-3 border shadow-sm rounded-xl hover:shadow-md transition-shadow group relative overflow-hidden flex flex-col min-w-0 ${isDefaultWhite ? 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700' : 'border-black/5'}`}
       style={{ 
-        backgroundColor: note.color === '#ffffff' ? 'var(--tw-bg-opacity, white)' : note.color,
-        borderColor: note.color === '#ffffff' ? 'rgba(0,0,0,0.1)' : 'rgba(0,0,0,0.05)',
-        color: note.color === '#ffffff' ? 'inherit' : '#1f2937' // dark text for colored notes
+        backgroundColor: isDefaultWhite ? undefined : note.color,
+        color: isDefaultWhite ? undefined : '#1f2937' // dark text for colored notes
       }}
     >
-      <div className="flex justify-between items-start mb-1">
-        <h3 className="font-bold text-sm truncate flex-1 pr-6">{note.title}</h3>
+      <div className="flex justify-between items-start gap-2 mb-1.5 min-w-0">
+        <h3 className="font-bold text-sm break-words min-w-0 flex-1">{note.title}</h3>
         {note.applicationName && (
-          <span className={`text-[8px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider absolute top-3 right-3 ${getAppBadge(note.applicationName)}`}>
+          <span className={`shrink-0 text-[8px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider ${getAppBadge(note.applicationName)}`}>
             {note.applicationName.replace('_', ' ')}
           </span>
         )}
       </div>
       
-      <p className="text-xs opacity-90 line-clamp-4 whitespace-pre-wrap flex-1 mb-6">
+      <p className="text-xs opacity-90 line-clamp-4 whitespace-pre-wrap break-words flex-1 mb-6">
         {note.content}
       </p>
 
@@ -232,7 +233,8 @@ function NotesPanelInner() {
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   return (
     <div className="flex flex-col h-full relative">
@@ -270,7 +272,7 @@ function NotesPanelInner() {
             {pinnedNotes.length > 0 && (
               <div>
                 <h3 className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-2 pl-1">Pinned</h3>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 auto-rows-max">
                   {pinnedNotes.map(note => (
                     <NoteCard key={note.id || note._id} note={note} />
                   ))}
@@ -281,7 +283,7 @@ function NotesPanelInner() {
             {unpinnedNotes.length > 0 && (
               <div>
                 {pinnedNotes.length > 0 && <h3 className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-2 pl-1 mt-2">Others</h3>}
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 auto-rows-max">
                   {unpinnedNotes.map(note => (
                     <NoteCard key={note.id || note._id} note={note} />
                   ))}
@@ -296,14 +298,14 @@ function NotesPanelInner() {
       {isAdding && (
         <div className="absolute inset-0 z-20 flex flex-col justify-end overflow-hidden pointer-events-none rounded-xl">
           <div 
-            className="absolute inset-0 bg-transparent pointer-events-auto transition-opacity"
+            className="absolute inset-0 bg-black/30 dark:bg-black/50 pointer-events-auto transition-opacity"
             onClick={closeModal}
           />
           
           <div 
-            className="relative flex flex-col rounded-t-2xl p-4 max-h-[90%] overflow-y-auto hidden-scrollbar shadow-2xl pointer-events-auto transition-colors duration-300"
+            className={`relative flex flex-col rounded-t-2xl p-4 max-h-[90%] overflow-y-auto hidden-scrollbar shadow-2xl pointer-events-auto transition-colors duration-300 border-t border-gray-200 dark:border-gray-700 ${!formData.color || formData.color === '#ffffff' ? 'bg-white dark:bg-gray-800' : ''}`}
             style={{ 
-              backgroundColor: formData.color === '#ffffff' ? 'var(--tw-bg-opacity, white)' : formData.color,
+              backgroundColor: formData.color && formData.color !== '#ffffff' ? formData.color : undefined,
             }}
           >
             <div className={`flex items-center justify-between mb-4 ${formData.color !== '#ffffff' ? 'text-gray-900' : 'text-gray-800 dark:text-white'}`}>
