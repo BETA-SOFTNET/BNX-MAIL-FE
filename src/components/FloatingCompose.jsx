@@ -2315,7 +2315,7 @@ const ComposeWindow = ({
 
         const res = await casboxAPI.sendMessage({
           receiverEmail: rawReceiver,
-          subject: formData.subject || "Casbox Message",
+          subject: formData.subject || "Cashbox Message",
           body: bodyToSend,
           attachmentsJson: attachments.length > 0 ? JSON.stringify(attachments) : null
         });
@@ -3557,7 +3557,7 @@ const ComposeWindow = ({
             {isComposeMinimized ? (
               <div className="flex items-center gap-2 overflow-hidden mr-2">
                 <span className="font-semibold text-xs text-gray-800 dark:text-gray-200 truncate">
-                  {formData.subject || (composeMode === "chat" ? "New Casbox Message" : "New Message")}
+                  {formData.subject || (composeMode === "chat" ? "New Cashbox Message" : "New Message")}
                 </span>
               </div>
             ) : (
@@ -3583,7 +3583,7 @@ const ComposeWindow = ({
                       : "text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white"
                     }`}
                 >
-                  Casbox
+                  Cashbox
                 </button>
               </div>
             )}
@@ -3894,7 +3894,7 @@ const ComposeWindow = ({
                         name="to_input"
                         autoFocus
                         className="w-full outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
-                        placeholder={recipientChips.length === 0 ? "Chat / Casbox Recipient (Email or Username)" : ""}
+                        placeholder={recipientChips.length === 0 ? "Chat / Cashbox Recipient (Email or Username)" : ""}
                         value={toInputValue}
                         onChange={handleToInputChange}
                         onFocus={handleToInputFocus}

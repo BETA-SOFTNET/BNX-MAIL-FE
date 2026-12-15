@@ -2071,7 +2071,7 @@ const Settings = () => {
       "mail backup": t("sidebar.mail_backup", "Mail Backup"),
       "groups": t("sidebar.groups", "Groups"),
       "chat room": t("sidebar.chat_room", "Chat Room"),
-      "casbox": t("sidebar.casbox", "Casbox"),
+      "casbox": t("sidebar.casbox", "Cashbox"),
       "my vault": t("sidebar.my_vault", "My Vault"),
       "vault": t("sidebar.vault", "Vault"),
       "storage management": t("sidebar.storage_management", "Storage Management"),

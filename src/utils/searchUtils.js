@@ -167,7 +167,7 @@ export const getFolderDisplayName = (folderKey, labels = []) => {
     case 'outbox': return 'Outbox';
     case 'allmail':
     case 'all-mail': return 'All Mail';
-    case 'casbox': return 'Casbox';
+    case 'casbox': return 'Cashbox';
     case 'chat': return 'Colab Chat';
     default:
       if (folderKey && folderKey.startsWith('label-')) {

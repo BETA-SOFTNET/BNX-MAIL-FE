@@ -537,7 +537,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
             <Search size={18} />
           </div>
           <p className="text-[10px] font-semibold text-gray-800 dark:text-gray-200">
-            {isCasboxActive ? "No matching Casbox messages found" : "No matching emails found"}
+            {isCasboxActive ? "No matching Cashbox messages found" : "No matching emails found"}
           </p>
           <p className="text-[9px] text-gray-400 dark:text-gray-500 mt-1">
             {activeSearchValue.trim() ? (
@@ -643,7 +643,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
         {hasCasbox && (
           <div className={hasEmails ? "mt-1 pt-2 border-t border-gray-100 dark:border-gray-800" : ""}>
             <div className="text-[9px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1.5 px-2 select-none flex items-center justify-between">
-              <span>{t('navbar.casbox_chat', 'Casbox Chat')}</span>
+              <span>{t('navbar.casbox_chat', 'Cashbox Chat')}</span>
               <span className="text-[8.5px] font-semibold text-gray-400">{matchingCasbox.length}</span>
             </div>
             <div className="flex flex-col gap-1">
@@ -687,7 +687,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                           </span>
                         )}
                         <span className="text-[8.5px] font-bold uppercase tracking-wider px-1.5 py-0.2 rounded bg-purple-100/60 dark:bg-purple-900/40 text-purple-600 dark:text-purple-300 shrink-0">
-                          {isCasboxActive ? "Casbox" : "Chat"}
+                          {isCasboxActive ? "Cashbox" : "Chat"}
                         </span>
                       </div>
                     </div>
@@ -819,7 +819,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
               onClick={() => navigate('/casbox')}
               className={`px-2.5 sm:px-3.5 lg:px-5 py-1 sm:py-1.5 rounded-full text-[13px] sm:text-sm font-medium transition-colors cursor-pointer select-none whitespace-nowrap text-center ${currentTab === 'chat' ? 'bg-white text-[#1e3a8a] shadow-sm font-semibold' : 'text-white/80 hover:text-white hover:bg-white/10'}`}
             >
-              {t('navbar.casbox', 'Casbox')}
+              {t('navbar.casbox', 'Cashbox')}
             </button>
           </div>
         </div>
@@ -888,7 +888,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                       setShowSearchResults(true);
                     }}
                     onKeyDown={handleKeyDown}
-                    placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
+                    placeholder={isCasboxActive ? "Search Cashbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
                     className="navbar-search-input w-full h-8 sm:h-9 pl-8 sm:pl-9 pr-16 sm:pr-20 rounded-full text-[11px] sm:text-xs placeholder:text-white/70 focus:placeholder:text-white/70 bg-white/[0.18] text-white border border-white/30 focus-visible:ring-2 focus-visible:ring-white/45 outline-none transition-colors duration-200 truncate"
                   />
 
@@ -1230,7 +1230,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                   setShowSearchResults(true);
                 }}
                 onKeyDown={handleKeyDown}
-                placeholder={isCasboxActive ? "Search Casbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
+                placeholder={isCasboxActive ? "Search Cashbox..." : `${t('navbar.search_placeholder', 'Search mail...')} ${folderDisplayName}...`}
                 className="navbar-search-input w-full h-[34px] pl-[34px] pr-20 rounded-full text-xs placeholder:text-white/70 focus:placeholder:text-white/70 bg-white/[0.18] text-white border border-white/30 focus-visible:ring-2 focus-visible:ring-white/45 outline-none transition-colors duration-200"
               />
 
