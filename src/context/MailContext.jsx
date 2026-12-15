@@ -5,6 +5,7 @@ import { useAuth } from './AuthContext';
 import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
 import { useTheme } from './ThemeContext';
 import { filterDuplicateSpamEmails } from '../utils/spamFilter';
+import { isMailCancelError, formatMailFetchErrorMessage } from '../utils/mailErrorUtils';
 import { matchesDateRange } from '../utils/dateFilter';
 import toast from 'react-hot-toast';
 import { useNotificationPreferences } from './NotificationPreferenceContext';
@@ -501,34 +502,12 @@ const createCancelError = (message = 'canceled') => {
     return err;
 };
 
-const formatMailFetchError = (error, fallbackMsg = 'Failed to load emails') => {
-    if (!error) return fallbackMsg;
-    if (isImapConnectionLimitError(error)) {
-        return 'Mailbox server is temporarily busy (connection limit reached). Retrying shortly.';
-    }
-    const code = String(error?.code || '').toUpperCase();
-    const msg = String(error?.message || '');
-    if (code === 'ERR_NETWORK_OFFLINE') {
-        return 'You appear to be offline. Please check your connection and retry.';
-    }
-    if (
-        !error.response &&
-        (
-            code === 'ERR_NETWORK' ||
-            code === 'ECONNRESET' ||
-            msg.includes('Network Error') ||
-            msg.includes('Failed to fetch') ||
-            msg.includes('ERR_HTTP2_PING_FAILED') ||
-            msg.includes('ERR_HTTP2_PROTOCOL_ERROR')
-        )
-    ) {
-        return 'Temporary connection issue while loading messages. Please retry.';
-    }
-    if (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || msg.toLowerCase().includes('timeout')) {
-        return 'Server took too long to respond. Please retry.';
-    }
-    return error?.response?.data?.message || msg || fallbackMsg;
-};
+const formatMailFetchError = (error, fallbackMsg = 'Failed to load emails') => (
+    formatMailFetchErrorMessage(error, fallbackMsg, {
+        isImapLimit: isImapConnectionLimitError(error),
+        isMailboxAuth: isMailboxAuthError(error),
+    })
+);
 
 const runWithConcurrency = async (taskFns = [], maxConcurrent = 2, signal = null) => {
     if (!Array.isArray(taskFns) || taskFns.length === 0) return [];
@@ -728,6 +707,7 @@ export const MailProvider = ({ children }) => {
     const unsnoozeInFlightRef = useRef(new Set());
     const silentFetchInFlight = useRef(new Set());
     const activeFetchInFlight = useRef(new Map());
+    const forceFetchInFlightRef = useRef(new Set());
     const folderFetchSeqRef = useRef(new Map());
     const folderFetchedAtRef = useRef(new Map());
     const activeFolderAbortControllerRef = useRef(null);
@@ -840,6 +820,7 @@ export const MailProvider = ({ children }) => {
             reconcileInFlightRef.current.clear();
             silentFetchInFlight.current.clear();
             activeFetchInFlight.current.clear();
+            forceFetchInFlightRef.current.clear();
             folderFetchSeqRef.current.clear();
             folderFetchedAtRef.current.clear();
             activeExplicitFetchIdRef.current += 1;
@@ -3157,13 +3138,14 @@ export const MailProvider = ({ children }) => {
         const silentKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}`;
 
         if (force) {
-            if (activeFetchInFlight.current.has(reqKey) && isRefreshingRef.current) {
+            if (activeFetchInFlight.current.has(reqKey) && forceFetchInFlightRef.current.has(reqKey)) {
                 return activeFetchInFlight.current.get(reqKey);
             }
             clearImapCooldown(startedEmail);
             // Preserve existing cached folder pages until the forced refresh actually succeeds
             setIsRefreshing(true);
             isRefreshingRef.current = true;
+            setFetchError(null);
             const existingSilentCtrl = silentFetchAbortControllersRef.current.get(silentKey);
             if (existingSilentCtrl) {
                 try { existingSilentCtrl.abort(); } catch { }
@@ -3209,6 +3191,18 @@ export const MailProvider = ({ children }) => {
 
         // Deduplicate concurrent in-flight requests for the exact same account, folder and page
         if (!force && activeFetchInFlight.current.has(reqKey)) {
+            if (!silent) {
+                if (isFolderChange) {
+                    emailsRef.current = [];
+                    setEmails([]);
+                    setTotalEmails(0);
+                }
+                setCurrentFolder(folder);
+                currentFolderRef.current = folder;
+                updateCurrentPage(targetPage);
+                setFetchError(null);
+                setLoading(emailsRef.current.length === 0);
+            }
             return activeFetchInFlight.current.get(reqKey);
         }
 
@@ -3234,7 +3228,10 @@ export const MailProvider = ({ children }) => {
             setLoading(true);
             setFetchError(null);
         }
-        const reqConfig = requestController ? { signal: requestController.signal } : {};
+        const reqConfig = {
+            ...(requestController ? { signal: requestController.signal } : {}),
+            ...(force ? { skipDeduplication: true } : {}),
+        };
 
         // Clear emails & reset total count if switching folders to avoid flashing stale content
         if (isFolderChange) {
@@ -3402,10 +3399,11 @@ export const MailProvider = ({ children }) => {
                 }
             } catch (error) {
                 if (
-                    error?.name === 'CanceledError' ||
-                    error?.code === 'ERR_CANCELED' ||
-                    error?.message === 'canceled' ||
-                    getSessionGeneration() !== startedGen
+                    isMailCancelError(error) ||
+                    requestController?.signal?.aborted ||
+                    getSessionGeneration() !== startedGen ||
+                    normalizeEmailKey(getActiveEmail()) !== startedEmail ||
+                    currentFolderRef.current.toLowerCase() !== folderKey
                 ) {
                     return;
                 }
@@ -3415,7 +3413,7 @@ export const MailProvider = ({ children }) => {
                 }
 
                 const errMsg = formatMailFetchError(error, 'Failed to load emails');
-                if (emailsRef.current.length === 0) {
+                if (!silent && emailsRef.current.length === 0) {
                     setFetchError(errMsg);
                 }
 
@@ -3433,6 +3431,9 @@ export const MailProvider = ({ children }) => {
                     toast.error(force ? `Failed to refresh ${folder}: ${errMsg}` : errMsg, { id: `mail-fetch-err-${folderKey}` });
                 }
             } finally {
+                if (force) {
+                    forceFetchInFlightRef.current.delete(reqKey);
+                }
                 if (!silent || force) {
                     if (activeExplicitFetchIdRef.current === explicitFetchId) {
                         if (force) {
@@ -3448,8 +3449,14 @@ export const MailProvider = ({ children }) => {
             }
         };
 
+        if (force) {
+            forceFetchInFlightRef.current.add(reqKey);
+        }
         let fetchPromise = null;
         fetchPromise = runFetch().finally(() => {
+            if (force) {
+                forceFetchInFlightRef.current.delete(reqKey);
+            }
             if (fetchPromise && activeFetchInFlight.current.get(reqKey) === fetchPromise) {
                 activeFetchInFlight.current.delete(reqKey);
             }

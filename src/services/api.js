@@ -986,20 +986,36 @@ api.interceptors.response.use(
             notifyImapRateLimitCooldown(getActiveEmail(), 15000);
         }
 
-        const isServerUnavailable = !isImapLimit && (status === 502 || status === 503 || status === 504);
+        const isMailboxAuthErr = isMailboxAuthError(error);
+        const isRetryableHttpStatus = !isImapLimit && !isMailboxAuthErr && (
+            status === 408 ||
+            status === 429 ||
+            status === 500 ||
+            status === 502 ||
+            status === 503 ||
+            status === 504
+        );
 
         const elapsedMs = originalRequest?._requestStartedAt ? (Date.now() - originalRequest._requestStartedAt) : 0;
-        const canRetryThisError = !isImapLimit && (isNetworkOrHttp2Error || isServerUnavailable || (isTimeout && elapsedMs < 25000));
+        const canRetryThisError = !isImapLimit && !isMailboxAuthErr && (
+            isNetworkOrHttp2Error ||
+            isRetryableHttpStatus ||
+            (isTimeout && elapsedMs < 35000)
+        );
 
         if (originalRequest && isGetRequest && !isAuthReq && !originalRequest.skipRetry && !sessionInvalidated && !originalRequest.signal?.aborted && canRetryThisError) {
             const retryCount = originalRequest._retryCount || 0;
-            const maxRetries = 2; // Bounded to max 2 retries (total 3 attempts)
+            const maxRetries = status === 500 ? 1 : 2; // Bounded retries: max 1 for 500, max 2 for transient network/429/502-504
             if (retryCount < maxRetries) {
                 originalRequest._retryCount = retryCount + 1;
                 originalRequest.skipDeduplication = true;
+                const retryAfterRaw = error.response?.headers?.['retry-after'] || error.response?.headers?.['Retry-After'];
+                const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
                 const baseDelay = 750 * Math.pow(2, retryCount);
                 const jitter = Math.floor(Math.random() * 450);
-                const delayMs = Math.min(baseDelay + jitter, 3000);
+                const delayMs = !Number.isNaN(retryAfterSec) && retryAfterSec > 0
+                    ? Math.min(Math.max(500, retryAfterSec * 1000), 4000)
+                    : Math.min(baseDelay + jitter, 3000);
                 await new Promise(resolve => setTimeout(resolve, delayMs));
 
                 if (sessionInvalidated || originalRequest.signal?.aborted || (originalRequest._sessionGeneration !== undefined && originalRequest._sessionGeneration !== getSessionGeneration())) {
@@ -1011,7 +1027,12 @@ api.interceptors.response.use(
                     return Promise.reject(offlineErr);
                 }
 
-                const freshToken = getAccessToken();
+                let freshToken = getAccessToken();
+                if (freshToken && isJwtExpired(freshToken, 15000) && !isRefreshing) {
+                    try {
+                        freshToken = await refreshAccessToken(freshToken, { signal: originalRequest.signal });
+                    } catch { }
+                }
                 if (freshToken && (originalRequest._interceptorAuth || !hasExplicitAuthHeader(originalRequest))) {
                     originalRequest._sentToken = freshToken;
                     originalRequest._interceptorAuth = true;

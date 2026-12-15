@@ -17,7 +17,7 @@ const Spam = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleMarkRead, openCompose, matchesDateFilter } = useMail();
+  const { emails, totalEmails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleMarkRead, openCompose, matchesDateFilter, dateFilter } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
   const [isDeletingAll, setIsDeletingAll] = useState(false);
@@ -189,7 +189,7 @@ const Spam = ({ searchQuery }) => {
           className="ml-2 text-xs font-normal"
           style={{ color: theme.subText }}
         >
-          ({uniqueEmails.length})
+          ({(!dateFilter || dateFilter === 'ALL') ? Math.max(totalEmails || 0, uniqueEmails.length) : visibleEmails.length})
         </span>
       </h2>
       <div className="flex items-center gap-2">
@@ -219,7 +219,7 @@ const Spam = ({ searchQuery }) => {
 
   const listComponent = (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {uniqueEmails.length === 0 && !fetchError ? (
+      {uniqueEmails.length === 0 && !loading && !isRefreshing && !fetchError ? (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-center px-4">
           <MdReport size={52} className="text-gray-300 dark:text-gray-600 mb-4 opacity-50" />
           <p

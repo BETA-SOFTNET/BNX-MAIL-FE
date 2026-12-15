@@ -473,7 +473,7 @@ const Archive = ({ searchQuery }) => {
 
   const listComponent = (
     <div className="flex-1 flex flex-col overflow-hidden">
-      {emails.length === 0 && !fetchError ? (
+      {emails.length === 0 && !loading && !isRefreshing && !fetchError ? (
         <div className="flex flex-col items-center justify-center min-h-[50vh] text-center px-4">
           <span className="text-5xl mb-3">📬</span>
           <p className="text-base font-semibold" style={{ color: theme.text }}>No archived emails</p>
