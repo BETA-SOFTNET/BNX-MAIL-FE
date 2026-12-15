@@ -1381,10 +1381,15 @@ const ComposeWindow = ({
   }, [isComposeOpen]);
 
   /* ---------------- APPLY WRITING SETTINGS TO QUILL EDITOR ---------------- */
+  const autoCorrectRef = useRef(autoCorrect);
+  autoCorrectRef.current = autoCorrect;
+
   useEffect(() => {
     if (!isComposeOpen) return;
+    let isDisposed = false;
     let cleanupAutoCorrect = null;
     const applyEditorAttributes = () => {
+      if (isDisposed) return;
       try {
         let editorRoot = null;
         let editorInstance = null;
@@ -1403,7 +1408,10 @@ const ComposeWindow = ({
           editorRoot.setAttribute("data-enable-grammarly", grammarCheck ? "true" : "false");
         }
         if (editorInstance) {
-          cleanupAutoCorrect = attachQuillAutoCorrect(editorInstance, () => autoCorrect);
+          const detach = attachQuillAutoCorrect(editorInstance, () => autoCorrectRef.current);
+          if (typeof detach === "function") {
+            cleanupAutoCorrect = detach;
+          }
         }
       } catch (err) {
         console.warn("Could not set quill editor attributes:", err);
@@ -1413,6 +1421,7 @@ const ComposeWindow = ({
     applyEditorAttributes();
     const timer = setTimeout(applyEditorAttributes, 200);
     return () => {
+      isDisposed = true;
       clearTimeout(timer);
       if (typeof cleanupAutoCorrect === "function") cleanupAutoCorrect();
     };
@@ -3724,13 +3733,12 @@ const ComposeWindow = ({
                     onBlur={() => { if (focusedFieldRef.current === 'cc') focusedFieldRef.current = null; }}
                     onKeyDown={(e) => {
                       e.stopPropagation();
-                      handleStandardInputAutoCorrect(e, autoCorrect);
                       if (e.key === 'Enter') e.preventDefault();
                     }}
                     className="flex-1 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
                     placeholder="carboncopy@example.com"
-                    spellCheck={spellingCheck ? "true" : "false"}
-                    autoCorrect={autoCorrect ? "on" : "off"}
+                    spellCheck={false}
+                    autoCorrect="off"
                   />
                   <button
                     type="button"
@@ -3755,13 +3763,12 @@ const ComposeWindow = ({
                     onBlur={() => { if (focusedFieldRef.current === 'bcc') focusedFieldRef.current = null; }}
                     onKeyDown={(e) => {
                       e.stopPropagation();
-                      handleStandardInputAutoCorrect(e, autoCorrect);
                       if (e.key === 'Enter') e.preventDefault();
                     }}
                     className="flex-1 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
                     placeholder="blindcopy@example.com"
-                    spellCheck={spellingCheck ? "true" : "false"}
-                    autoCorrect={autoCorrect ? "on" : "off"}
+                    spellCheck={false}
+                    autoCorrect="off"
                   />
                   <button
                     type="button"

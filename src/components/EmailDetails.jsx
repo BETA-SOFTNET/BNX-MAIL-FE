@@ -121,6 +121,7 @@ import {
 } from "../utils/snoozeStorage";
 import { attachLinkValidation } from "../utils/quillPatch";
 import { validateAndNormalizeUrl } from "../utils/urlValidator";
+import { attachQuillAutoCorrect } from "../utils/autoCorrect";
 
 const getFileIcon = (fileName) => {
   const ext = fileName.split('.').pop().toLowerCase();
@@ -1263,20 +1264,117 @@ const EmailDetails = ({
       return 0;
     }
   });
+  const [spellingCheck, setSpellingCheck] = useState(() => {
+    const saved = localStorage.getItem("bnx_setting_spellingCheck");
+    return saved !== null ? saved === "true" : true;
+  });
+  const [grammarCheck, setGrammarCheck] = useState(() => {
+    const saved = localStorage.getItem("bnx_setting_grammarCheck");
+    return saved !== null ? saved === "true" : true;
+  });
+  const [autoCorrect, setAutoCorrect] = useState(() => {
+    const saved = localStorage.getItem("bnx_setting_autoCorrect");
+    return saved !== null ? saved === "true" : true;
+  });
+  const autoCorrectRef = React.useRef(autoCorrect);
+  autoCorrectRef.current = autoCorrect;
+
+  useEffect(() => {
+    const handleWritingSettingsChange = (e) => {
+      if (e?.detail) {
+        if (e.detail.spellingCheck !== undefined) setSpellingCheck(Boolean(e.detail.spellingCheck));
+        if (e.detail.grammarCheck !== undefined) setGrammarCheck(Boolean(e.detail.grammarCheck));
+        if (e.detail.autoCorrect !== undefined) setAutoCorrect(Boolean(e.detail.autoCorrect));
+      }
+    };
+    const handleStorageChange = (e) => {
+      if (!e || e.key === null) return;
+      if (e.key === "bnx_setting_spellingCheck") setSpellingCheck(e.newValue !== "false");
+      if (e.key === "bnx_setting_grammarCheck") setGrammarCheck(e.newValue !== "false");
+      if (e.key === "bnx_setting_autoCorrect") setAutoCorrect(e.newValue !== "false");
+    };
+    window.addEventListener("bnx_writing_settings_changed", handleWritingSettingsChange);
+    window.addEventListener("storage", handleStorageChange);
+    return () => {
+      window.removeEventListener("bnx_writing_settings_changed", handleWritingSettingsChange);
+      window.removeEventListener("storage", handleStorageChange);
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     userAPI.getSettings()
       .then((res) => {
-        if (!active || !res?.data?.success) return;
-        const delayRaw = res.data?.data?.undoSendDelay ?? res.data?.data?.settings?.undoSendDelay ?? 0;
-        const delay = Number(delayRaw);
-        if (Number.isFinite(delay) && delay >= 0) {
-          setUndoSendDelay(delay);
+        if (!active || !res?.data) return;
+        const s = res.data?.data?.settings || res.data?.data || res.data;
+        if (!s || typeof s !== "object") return;
+        if (res.data?.success) {
+          const delayRaw = res.data?.data?.undoSendDelay ?? res.data?.data?.settings?.undoSendDelay ?? 0;
+          const delay = Number(delayRaw);
+          if (Number.isFinite(delay) && delay >= 0) {
+            setUndoSendDelay(delay);
+          }
+        }
+        const sp = s.spellingCheckEnabled ?? s.spellingCheck;
+        if (sp !== undefined) {
+          setSpellingCheck(Boolean(sp));
+          localStorage.setItem("bnx_setting_spellingCheck", String(Boolean(sp)));
+        }
+        const gm = s.grammarCheckEnabled ?? s.grammarCheck;
+        if (gm !== undefined) {
+          setGrammarCheck(Boolean(gm));
+          localStorage.setItem("bnx_setting_grammarCheck", String(Boolean(gm)));
+        }
+        const ac = s.autoCorrectEnabled ?? s.autoCorrect;
+        if (ac !== undefined) {
+          setAutoCorrect(Boolean(ac));
+          localStorage.setItem("bnx_setting_autoCorrect", String(Boolean(ac)));
         }
       })
       .catch(() => {});
     return () => { active = false; };
   }, [user?.email]);
+
+  useEffect(() => {
+    if (!showReply) return;
+    let isDisposed = false;
+    let cleanupAutoCorrect = null;
+
+    const applyInlineEditorSettings = () => {
+      if (isDisposed) return;
+      try {
+        const editorInstance =
+          replyQuillRef.current && typeof replyQuillRef.current.getEditor === "function"
+            ? replyQuillRef.current.getEditor()
+            : null;
+        const editorRoot =
+          editorInstance?.root || document.querySelector(".inline-reply-quill .ql-editor");
+        if (editorRoot) {
+          editorRoot.setAttribute("spellcheck", spellingCheck ? "true" : "false");
+          editorRoot.setAttribute("autocorrect", autoCorrect ? "on" : "off");
+          editorRoot.setAttribute("autocapitalize", autoCorrect ? "sentences" : "off");
+          editorRoot.setAttribute("data-gramm", grammarCheck ? "true" : "false");
+          editorRoot.setAttribute("data-enable-grammarly", grammarCheck ? "true" : "false");
+        }
+        if (editorInstance) {
+          const detach = attachQuillAutoCorrect(editorInstance, () => autoCorrectRef.current);
+          if (typeof detach === "function") {
+            cleanupAutoCorrect = detach;
+          }
+        }
+      } catch (err) {
+        console.warn("Could not apply inline reply editor auto-correct:", err);
+      }
+    };
+
+    applyInlineEditorSettings();
+    const timer = setTimeout(applyInlineEditorSettings, 150);
+    return () => {
+      isDisposed = true;
+      clearTimeout(timer);
+      if (typeof cleanupAutoCorrect === "function") cleanupAutoCorrect();
+    };
+  }, [showReply, replyMode, spellingCheck, autoCorrect, grammarCheck, email?.uid, email?.id]);
   const [uploading, setUploading] = useState(false);
   const draftIdRef = React.useRef(null);
   const draftInitPromiseRef = React.useRef(null);

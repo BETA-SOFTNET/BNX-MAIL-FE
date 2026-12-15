@@ -366,9 +366,9 @@ const Settings = () => {
       setLanguage(currentLanguage);
     }
   }, [currentLanguage]);
-  const [spellingCheck, setSpellingCheck] = useState(true);
-  const [grammarCheck, setGrammarCheck] = useState(true);
-  const [autoCorrect, setAutoCorrect] = useState(true);
+  const [spellingCheck, setSpellingCheck] = useState(() => localStorage.getItem("bnx_setting_spellingCheck") !== "false");
+  const [grammarCheck, setGrammarCheck] = useState(() => localStorage.getItem("bnx_setting_grammarCheck") !== "false");
+  const [autoCorrect, setAutoCorrect] = useState(() => localStorage.getItem("bnx_setting_autoCorrect") !== "false");
   const [writingSuggestions, setWritingSuggestions] = useState(() => localStorage.getItem("bnx_setting_writingSuggestions") !== "false");
   const [desktopNotifications, setDesktopNotifications] = useState(() => Boolean(notifPreferencesContext?.desktopNotifications));
   const [desktopPermissionState, setDesktopPermissionState] = useState(() => getNotificationPermission());
