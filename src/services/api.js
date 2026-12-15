@@ -1530,11 +1530,21 @@ export const chatAPI = {
         });
     },
     getBroadcasts: (chatId, config = {}) => {
-        return chatCache.dedupe(`bcast_${chatId}`, () =>
-            api.get(`/api/chat/${chatId}/broadcasts`, { timeout: 30000, ...config })
+        if (!chatId) return Promise.resolve({ data: [] });
+        const { forceRefresh = false, ...axiosConfig } = config;
+        return chatCache.dedupe(
+            `bcast_${chatId}`,
+            () => api.get(`/api/chat/${chatId}/broadcasts`, { timeout: 30000, ...axiosConfig }),
+            axiosConfig.signal,
+            forceRefresh
         ).then(res => {
             if (res?.data) {
-                chatCache.setBroadcasts(chatId, res.data);
+                const list = Array.isArray(res.data)
+                    ? res.data
+                    : (Array.isArray(res.data?.data)
+                        ? res.data.data
+                        : (Array.isArray(res.data?.broadcasts) ? res.data.broadcasts : []));
+                chatCache.setBroadcasts(chatId, list);
             }
             return res;
         });

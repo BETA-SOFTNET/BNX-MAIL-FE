@@ -215,3 +215,72 @@ export const mergeGroupMessages = (
 
   return sortGroupMessagesChronologically(Array.from(byId.values()));
 };
+
+export const isBroadcastSocketEvent = (payload) => {
+  if (!payload || typeof payload !== 'object') return false;
+  if (payload.type === 'BROADCAST' || payload.eventType === 'BROADCAST') return true;
+  return (
+    payload.subject !== undefined &&
+    payload.body !== undefined &&
+    payload.content === undefined &&
+    payload.message === undefined
+  );
+};
+
+export const parseBroadcastAttachments = (broadcast) => {
+  if (!broadcast) return [];
+  if (Array.isArray(broadcast.parsedAttachments)) return broadcast.parsedAttachments;
+  if (Array.isArray(broadcast.attachments)) return broadcast.attachments.filter(Boolean);
+  if (Array.isArray(broadcast.attachmentsJson)) return broadcast.attachmentsJson.filter(Boolean);
+  if (typeof broadcast.attachmentsJson === 'string' && broadcast.attachmentsJson.trim()) {
+    try {
+      const parsed = JSON.parse(broadcast.attachmentsJson);
+      if (Array.isArray(parsed)) return parsed.filter(Boolean);
+      if (parsed && typeof parsed === 'object') return [parsed];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+export const normalizeGroupBroadcast = (b) => {
+  if (!b || typeof b !== 'object') return null;
+  const sentDate = b.sentDate || b.date || b.createdAt || b.timestamp || '';
+  const from = b.from || b.senderEmail || b.sender || '';
+  return {
+    ...b,
+    id: b.id !== undefined && b.id !== null ? b.id : b._id,
+    subject: b.subject ?? '',
+    body: b.body ?? b.textPlain ?? '',
+    from,
+    sentDate,
+  };
+};
+
+export const mergeGroupBroadcasts = (existingList = [], incomingList = []) => {
+  const byKey = new Map();
+  const addItem = (raw) => {
+    const item = normalizeGroupBroadcast(raw);
+    if (!item) return;
+    const key =
+      item.id !== undefined && item.id !== null && String(item.id).trim() !== ''
+        ? `id:${String(item.id)}`
+        : `fp:${String(item.from).toLowerCase()}|${String(item.subject)}|${String(item.sentDate)}`;
+    byKey.set(key, item);
+  };
+
+  (existingList || []).forEach(addItem);
+  (incomingList || []).forEach(addItem);
+
+  return Array.from(byKey.values()).sort((a, b) => {
+    const timeA = parseChatMessageDate(a.sentDate)?.getTime() ?? 0;
+    const timeB = parseChatMessageDate(b.sentDate)?.getTime() ?? 0;
+    if (timeA !== timeB) return timeB - timeA;
+    const numA = Number(a.id);
+    const numB = Number(b.id);
+    if (!Number.isNaN(numA) && !Number.isNaN(numB)) return numB - numA;
+    return String(b.id ?? '').localeCompare(String(a.id ?? ''));
+  });
+};
+

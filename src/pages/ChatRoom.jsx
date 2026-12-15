@@ -42,6 +42,9 @@ import {
   normalizeGroupComment,
   sortGroupMessagesChronologically,
   mergeGroupMessages,
+  isBroadcastSocketEvent,
+  parseBroadcastAttachments,
+  mergeGroupBroadcasts,
 } from "../utils/chatMessageSync";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
@@ -1737,28 +1740,70 @@ const ChatRoom = () => {
     }
   };
 
-  const fetchBroadcasts = async (signal) => {
+  const fetchBroadcastsRef = useRef(null);
+  const fetchBroadcasts = useCallback(async (signal, { background = false, force = false } = {}) => {
     if (!chatId) return;
+    const startedChatId = chatId;
+    const startedAccount = activeCommentsAccountRef.current;
     const hasCached = chatCache.hasBroadcasts(chatId);
-    if (!hasCached) {
+    if (!hasCached && !background) {
       setLoadingBroadcasts(true);
     }
     try {
-      const res = await chatAPI.getBroadcasts(chatId, { signal });
+      const res = await chatAPI.getBroadcasts(chatId, { signal, forceRefresh: Boolean(force || background) });
+      if (
+        activeCommentsChatIdRef.current !== startedChatId ||
+        activeCommentsAccountRef.current !== startedAccount ||
+        signal?.aborted
+      ) {
+        return;
+      }
       if (res && res.data) {
-        const list = res.data || [];
-        setBroadcasts(list);
-        chatCache.setBroadcasts(chatId, list);
+        const rawList = Array.isArray(res.data)
+          ? res.data
+          : (Array.isArray(res.data?.data)
+              ? res.data.data
+              : (Array.isArray(res.data?.broadcasts) ? res.data.broadcasts : []));
+        const normalized = mergeGroupBroadcasts([], rawList);
+        setBroadcasts(normalized);
+        chatCache.setBroadcasts(startedChatId, normalized);
       }
     } catch (err) {
-      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED') return;
+      if (
+        activeCommentsChatIdRef.current !== startedChatId ||
+        activeCommentsAccountRef.current !== startedAccount ||
+        signal?.aborted ||
+        err.name === 'CanceledError' ||
+        err.code === 'ERR_CANCELED'
+      ) {
+        return;
+      }
       console.warn("Failed to load broadcasts:", err);
-      const fallback = chatCache.getBroadcasts(chatId);
-      if (fallback) setBroadcasts(fallback);
+      const fallback = chatCache.getBroadcasts(startedChatId);
+      if (fallback) setBroadcasts(mergeGroupBroadcasts([], fallback));
     } finally {
-      setLoadingBroadcasts(false);
+      if (activeCommentsChatIdRef.current === startedChatId && activeCommentsAccountRef.current === startedAccount) {
+        setLoadingBroadcasts(false);
+      }
     }
-  };
+  }, [chatId]);
+  fetchBroadcastsRef.current = fetchBroadcasts;
+
+  const handleIncomingBroadcast = useCallback((payload) => {
+    if (!payload) return;
+    if (
+      payload.chatId !== undefined &&
+      payload.chatId !== null &&
+      String(payload.chatId) !== String(activeCommentsChatIdRef.current)
+    ) {
+      return;
+    }
+    setBroadcasts(prev => {
+      const next = mergeGroupBroadcasts(prev, [payload]);
+      chatCache.setBroadcasts(activeCommentsChatIdRef.current, next);
+      return next;
+    });
+  }, []);
 
   const fetchTemplates = async () => {
     const defaultMapped = DEFAULT_TEMPLATES.map(t => ({
@@ -1827,17 +1872,26 @@ const ChatRoom = () => {
     const signal = auxAbortControllerRef.current.signal;
 
     const cachedChat = chatCache.getChat(chatId);
-    if (cachedChat && !chat) {
+    if (cachedChat) {
       setChat(cachedChat);
+    } else if (!location.state?.chat) {
+      setChat(null);
     }
+
     const cachedBcasts = chatCache.getBroadcasts(chatId);
     if (cachedBcasts) {
-      setBroadcasts(cachedBcasts);
+      setBroadcasts(mergeGroupBroadcasts([], cachedBcasts));
       setLoadingBroadcasts(false);
+    } else {
+      setBroadcasts([]);
+      setLoadingBroadcasts(true);
     }
+
     const cachedMbrs = chatCache.getMembers(chatId);
     if (cachedMbrs?.length) {
       setMembersList(cachedMbrs);
+    } else {
+      setMembersList(location.state?.chat?.memberEmails || []);
     }
 
     // Defer auxiliary requests slightly so Comments request hits the network first
@@ -1853,21 +1907,26 @@ const ChatRoom = () => {
         auxAbortControllerRef.current.abort();
       }
     };
-  }, [chatId]);
+  }, [chatId, user?.email, user?.id, fetchBroadcasts]);
 
-  // Subscribe to live messages over WebSocket, catch up missed messages on reconnect,
+  // Subscribe to live messages over WebSocket, catch up missed messages & broadcasts on reconnect,
   // and keep fallback polling active only if WebSocket is disconnected
   const wasSocketConnectedRef = useRef(false);
   useEffect(() => {
     let subscription = null;
     if (chatId && isConnected) {
       subscription = subscribeToChat(chatId, (response) => {
-        handleIncomingMessage(response);
+        if (isBroadcastSocketEvent(response)) {
+          handleIncomingBroadcast(response);
+        } else {
+          handleIncomingMessage(response);
+        }
       });
 
       if (wasSocketConnectedRef.current) {
-        // Reconnected after drop -> fetch any missed comments silently
+        // Reconnected after drop -> fetch any missed comments and broadcasts silently
         fetchHistoryRef.current?.(false, { background: true });
+        fetchBroadcastsRef.current?.(undefined, { background: true, force: true });
       }
       wasSocketConnectedRef.current = true;
     } else if (!isConnected) {
@@ -1879,6 +1938,7 @@ const ChatRoom = () => {
       fallbackTimer = setInterval(() => {
         if (document.visibilityState === 'visible') {
           fetchHistoryRef.current?.(false, { background: true });
+          fetchBroadcastsRef.current?.(undefined, { background: true, force: true });
         }
       }, 8000);
     }
@@ -1886,6 +1946,7 @@ const ChatRoom = () => {
     const handleVisibilityOrFocus = () => {
       if (chatId && document.visibilityState === 'visible') {
         fetchHistoryRef.current?.(false, { background: true });
+        fetchBroadcastsRef.current?.(undefined, { background: true, force: true });
       }
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -1901,7 +1962,7 @@ const ChatRoom = () => {
         }
       } catch (e) {}
     };
-  }, [chatId, isConnected, subscribeToChat, handleIncomingMessage, user?.email]);
+  }, [chatId, isConnected, subscribeToChat, handleIncomingMessage, handleIncomingBroadcast, user?.email]);
 
   // Lazy load templates ONLY when user actually opens the Compose Broadcast modal
   useEffect(() => {
@@ -2230,11 +2291,21 @@ const ChatRoom = () => {
       setSendingEmail(true);
       toast.loading("Sending broadcast...", { id: "send-broadcast" });
       
-      await chatAPI.sendBroadcast(chatId, {
+      const res = await chatAPI.sendBroadcast(chatId, {
         subject: emailSubject,
         body: bodyContent,
         attachmentsJson: broadcastAttachments.length > 0 ? JSON.stringify(broadcastAttachments) : null
       });
+
+      const createdBroadcast = res?.data?.data || res?.data;
+      if (createdBroadcast && typeof createdBroadcast === 'object') {
+        setBroadcasts(prev => {
+          const next = mergeGroupBroadcasts(prev, [createdBroadcast]);
+          chatCache.setBroadcasts(chatId, next);
+          return next;
+        });
+      }
+      chatCache.invalidateBroadcasts(chatId);
       
       toast.success("Broadcast sent successfully", { id: "send-broadcast" });
       setEmailSubject("");
@@ -2243,7 +2314,7 @@ const ChatRoom = () => {
       setSelectedTemplate("");
       setBroadcastAttachments([]);
       setShowComposeModal(false);
-      fetchBroadcasts();
+      fetchBroadcasts(undefined, { force: true });
     } catch (err) {
       toast.error("Failed to send broadcast", { id: "send-broadcast" });
     } finally {
@@ -2475,14 +2546,7 @@ const ChatRoom = () => {
                       
                       {/* Attachments Section */}
                       {(() => {
-                        let atts = [];
-                        try {
-                          if (b.attachmentsJson) {
-                            atts = JSON.parse(b.attachmentsJson);
-                          }
-                        } catch (e) {
-                          console.error(e);
-                        }
+                        const atts = parseBroadcastAttachments(b);
                         if (!atts || atts.length === 0) return null;
                         return (
                           <div className="mt-2 pt-2 border-t border-gray-100 dark:border-gray-800/60 flex flex-wrap gap-2">
@@ -2491,7 +2555,7 @@ const ChatRoom = () => {
                                 key={index}
                                 onClick={() => handleDownloadAttachment(att)}
                                 className="flex items-center justify-center w-7 h-7 bg-black/[0.03] dark:bg-white/[0.03] hover:bg-black/[0.06] dark:hover:bg-white/[0.06] border border-gray-200/50 dark:border-gray-800/50 rounded-lg text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 transition-all cursor-pointer shrink-0 print:border-gray-300"
-                                title={`${att.name} (${(att.size / 1024).toFixed(1)} KB)`}
+                                title={`${att.name || att.fileName || 'Attachment'} (${(((att.size || att.fileSize || 0) / 1024)).toFixed(1)} KB)`}
                               >
                                 <MdAttachFile size={14} className="text-gray-400 dark:text-gray-500" />
                               </button>
