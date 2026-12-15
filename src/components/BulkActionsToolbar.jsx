@@ -38,6 +38,13 @@ import {
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
 import { isEligibleForImportantOption } from "../utils/importantStorage";
+import {
+  getAllInboxEmailSelectionKey,
+  isAllInboxEmailSelected,
+  areAllCurrentPageEmailsSelected,
+  toggleAllInboxCurrentPageSelection,
+  filterSelectedEmailsForCurrentPage,
+} from "../utils/allInboxSelection";
 
 const BulkActionsToolbar = ({
   selectedIds,
@@ -219,20 +226,35 @@ const BulkActionsToolbar = ({
     }
   }, [showMoreMenu]);
 
+  const isAllInbox = Boolean(
+    folder?.toLowerCase() === "all-inbox" ||
+    folder?.toLowerCase() === "allinbox" ||
+    (!folder && typeof window !== "undefined" && window.location.pathname === "/all-inbox")
+  );
+
   // Helper to check if an email is selected
-  const isEmailSelected = useCallback((e) =>
-    (e._rowKey && (selectedIds.has(e._rowKey) || selectedIds.has(`${e._rowKey}__${e.folderName || ''}`))) ||
-    selectedIds.has(`${e.uid}__${e.folderName || ''}`) ||
-    selectedIds.has(String(e.uid)) ||
-    selectedIds.has(Number(e.uid)), [selectedIds]);
+  const isEmailSelected = useCallback((e) => {
+    if (isAllInbox) {
+      return isAllInboxEmailSelected(e, selectedIds);
+    }
+    return Boolean(
+      (e._rowKey && (selectedIds.has(e._rowKey) || selectedIds.has(`${e._rowKey}__${e.folderName || ''}`))) ||
+      selectedIds.has(`${e.uid}__${e.folderName || ''}`) ||
+      selectedIds.has(String(e.uid)) ||
+      selectedIds.has(Number(e.uid))
+    );
+  }, [isAllInbox, selectedIds]);
 
   // Find the selected email objects
   const selectedEmails = useMemo(() =>
     visibleEmails ? visibleEmails.filter(isEmailSelected) : [],
     [visibleEmails, isEmailSelected]);
 
-  // Deduplicate emails by UID for bulk operations to prevent duplicate API requests
+  // Deduplicate emails by unique key for bulk operations to prevent duplicate API requests
   const uniqueSelectedEmails = useMemo(() => {
+    if (isAllInbox) {
+      return filterSelectedEmailsForCurrentPage(visibleEmails, selectedIds);
+    }
     const seen = new Set();
     return selectedEmails.filter((e) => {
       const key = String(e.uid ?? e.id);
@@ -240,7 +262,7 @@ const BulkActionsToolbar = ({
       seen.add(key);
       return true;
     });
-  }, [selectedEmails]);
+  }, [isAllInbox, visibleEmails, selectedIds, selectedEmails]);
 
   // Check if current view is Inbox
   const isInboxFolder = Boolean(
@@ -421,6 +443,10 @@ const BulkActionsToolbar = ({
 
   // Select all toggle handler
   const handleSelectAllToggle = () => {
+    if (isAllInbox) {
+      setSelectedIds(toggleAllInboxCurrentPageSelection(visibleEmails, selectedIds));
+      return;
+    }
     const allSelected = visibleEmails.length > 0 && visibleEmails.every(isEmailSelected);
     if (allSelected) {
       setSelectedIds(new Set());
@@ -454,13 +480,15 @@ const BulkActionsToolbar = ({
 
   // Bulk Mark Read / Unread
   const handleBulkReadStatus = async () => {
+    const targets = isAllInbox ? uniqueSelectedEmails : selectedEmails;
+    if (!targets.length) return;
     try {
       toast.loading("Updating read status...", { id: "bulk-read" });
       if (hasUnread) {
-        await Promise.all(selectedEmails.map((e) => isItemUnread(e) ? handleMarkRead(e.uid || e.id || e.messageId, true, e) : Promise.resolve()));
+        await Promise.all(targets.map((e) => isItemUnread(e) ? handleMarkRead(e.uid || e.id || e.messageId, true, e) : Promise.resolve()));
         toast.success("Emails marked as read", { id: "bulk-read" });
       } else {
-        await Promise.all(selectedEmails.map((e) => !isItemUnread(e) ? handleMarkUnread(e.uid || e.id || e.messageId, true, e) : Promise.resolve()));
+        await Promise.all(targets.map((e) => !isItemUnread(e) ? handleMarkUnread(e.uid || e.id || e.messageId, true, e) : Promise.resolve()));
         toast.success("Emails marked as unread", { id: "bulk-read" });
       }
       setSelectedIds(new Set());
@@ -471,17 +499,18 @@ const BulkActionsToolbar = ({
 
   // Bulk Spam
   const handleBulkSpam = async () => {
-    if (!selectedEmails.length) return;
+    const targets = isAllInbox ? uniqueSelectedEmails : selectedEmails;
+    if (!targets.length) return;
     toast.loading("Reporting spam...", { id: "bulk-spam" });
     const results = await Promise.allSettled(
-      selectedEmails.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true, { skipBackgroundSync: true }))
+      targets.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true, { skipBackgroundSync: true }))
     );
 
     const succeededUids = new Set();
     let failedCount = 0;
     results.forEach((res, idx) => {
       if (res.status === "fulfilled") {
-        succeededUids.add(String(selectedEmails[idx].uid));
+        succeededUids.add(isAllInbox ? getAllInboxEmailSelectionKey(targets[idx]) : String(targets[idx].uid));
       } else {
         failedCount += 1;
       }
@@ -502,7 +531,7 @@ const BulkActionsToolbar = ({
     } else if (succeededUids.size === 0) {
       toast.error("Failed to report spam", { id: "bulk-spam" });
     } else {
-      toast.error(`Reported ${succeededUids.size} of ${selectedEmails.length} as spam; ${failedCount} failed.`, { id: "bulk-spam" });
+      toast.error(`Reported ${succeededUids.size} of ${targets.length} as spam; ${failedCount} failed.`, { id: "bulk-spam" });
     }
   };
 
@@ -732,7 +761,11 @@ const BulkActionsToolbar = ({
       {/* Select All Checkbox */}
       <input
         type="checkbox"
-        checked={visibleEmails.length > 0 && visibleEmails.every((e) => selectedIds.has(`${e.uid}__${e.folderName || ''}`))}
+        checked={
+          isAllInbox
+            ? areAllCurrentPageEmailsSelected(visibleEmails, selectedIds)
+            : (visibleEmails.length > 0 && visibleEmails.every((e) => selectedIds.has(`${e.uid}__${e.folderName || ''}`)))
+        }
         onChange={handleSelectAllToggle}
         className="w-4 h-4 rounded border-gray-300 dark:border-gray-700 text-primary focus:ring-primary focus:ring-offset-0 cursor-pointer shrink-0"
       />

@@ -15,12 +15,16 @@ import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
 import { isExcludedFromImportant, buildSortedImportantEmailList } from "../utils/importantStorage";
 import { canAccessAllInbox } from "../utils/accountUtils";
+import {
+  getAllInboxEmailSelectionKey,
+  getAllInboxPaginatedEmails,
+} from "../utils/allInboxSelection";
 
 const Inbox = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme, readingPaneMode } = useTheme();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
   const { user } = useAuth();
   const { emails, loading, isRefreshing, currentPage, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleSnooze, handleApplyLabel, handleArchive, openCompose, matchesDateFilter, dateFilter, customDateRange, resetDateFilter, isEmailRead, isEmailPinned, pinnedIds, isEmailImportant, isEmailImportantEligible, unreadCounts, recordEmailOpen } = useMail();
   const lastDeepLinkedOpenRef = React.useRef(null);
@@ -129,6 +133,11 @@ const Inbox = ({ searchQuery }) => {
     return [...pinned, ...unpinned];
   }, [emails, activeTab, isCategoryTab, user, isEmailImportant, isEmailImportantEligible, isEmailPinned, pinnedIds, matchesDateFilter]);
 
+  const allInboxDisplayedEmails = React.useMemo(() => {
+    if (!isAllInbox) return sortedEmails;
+    return getAllInboxPaginatedEmails(sortedEmails, currentPage, emailsPerPage).displayedEmails;
+  }, [isAllInbox, sortedEmails, currentPage, emailsPerPage]);
+
   const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
@@ -141,13 +150,19 @@ const Inbox = ({ searchQuery }) => {
     setSelectedEmailUid(null);
     setSelectedEmailOverride(null);
     setSelectedIds(new Set());
-  }, [location.pathname, activeTab, currentPage]);
+  }, [location.pathname, activeTab, currentPage, emailsPerPage, dateFilter, customDateRange]);
 
   useEffect(() => {
+    const scopeEmails = isAllInbox ? allInboxDisplayedEmails : sortedEmails;
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       const validKeys = new Set();
-      sortedEmails.forEach((e) => {
+      scopeEmails.forEach((e) => {
+        if (isAllInbox) {
+          const k = getAllInboxEmailSelectionKey(e);
+          if (k) validKeys.add(k);
+          return;
+        }
         if (e._rowKey) {
           validKeys.add(e._rowKey);
           validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
@@ -163,7 +178,7 @@ const Inbox = ({ searchQuery }) => {
       });
       return next.size === prev.size ? prev : next;
     });
-  }, [sortedEmails]);
+  }, [isAllInbox, allInboxDisplayedEmails, sortedEmails]);
 
   useEffect(() => {
     const stateUid = location.state?.openEmailUid;
@@ -220,22 +235,37 @@ const Inbox = ({ searchQuery }) => {
       } else if (action === "delete") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          handleMoveToTrash(Array.from(selectedIds), currentFolder);
+          if (isAllInbox) {
+            const targets = allInboxDisplayedEmails
+              .filter((m) => selectedIds.has(getAllInboxEmailSelectionKey(m)))
+              .map((m) => ({ uid: m.uid, folder: m.folderName || currentFolder }));
+            if (targets.length > 0) {
+              handleMoveToTrash(targets, currentFolder, true);
+            }
+          } else {
+            handleMoveToTrash(Array.from(selectedIds), currentFolder);
+          }
           setSelectedIds(new Set());
         }
       } else if (action === "archive") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          const items = Array.from(selectedIds).map((id) => ({ uid: id, folder: currentFolder }));
+          const items = isAllInbox
+            ? allInboxDisplayedEmails
+                .filter((m) => selectedIds.has(getAllInboxEmailSelectionKey(m)))
+                .map((m) => ({ uid: m.uid ?? m.id, folder: m.folderName || currentFolder, email: m }))
+            : Array.from(selectedIds).map((id) => ({ uid: id, folder: currentFolder }));
           setSelectedIds(new Set());
-          handleArchive(items, currentFolder).catch(() => {});
+          if (items.length > 0) {
+            handleArchive(items, currentFolder).catch(() => {});
+          }
         }
       }
     };
 
     window.addEventListener("bnx-shortcut-action", handleShortcutAction);
     return () => window.removeEventListener("bnx-shortcut-action", handleShortcutAction);
-  }, [selectedEmailUid, selectedIds, currentFolder, handleMoveToTrash, handleArchive]);
+  }, [selectedEmailUid, selectedIds, currentFolder, handleMoveToTrash, handleArchive, isAllInbox, allInboxDisplayedEmails]);
 
   const handleSelectEmail = (email) => {
     const targetUid = email?.uid ?? email?.id;
@@ -333,7 +363,7 @@ const Inbox = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
-        totalEmailsOverride={isInboxImportantTab ? sortedEmails.length : undefined}
+        totalEmailsOverride={isInboxImportantTab || isAllInbox ? sortedEmails.length : undefined}
       />
     </div>
   );
@@ -361,7 +391,7 @@ const Inbox = ({ searchQuery }) => {
     <BulkActionsToolbar
       selectedIds={selectedIds}
       setSelectedIds={setSelectedIds}
-      visibleEmails={sortedEmails}
+      visibleEmails={isAllInbox ? allInboxDisplayedEmails : sortedEmails}
       folder={currentFolder}
       visibilityFolder={activeTab === 'IMPORTANT' ? 'important' : currentFolder}
     />

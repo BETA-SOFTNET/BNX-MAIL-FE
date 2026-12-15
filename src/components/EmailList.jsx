@@ -26,6 +26,7 @@ import {
   findSystemLabelDefinition
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
+import { getAllInboxEmailSelectionKey, isAllInboxEmailSelected } from "../utils/allInboxSelection";
 
 const EmailList = ({
   emails,
@@ -114,7 +115,7 @@ const EmailList = ({
   const [snoozeCoords, setSnoozeCoords] = useState({ top: 0, right: 0 });
 
   // Pagination logic
-  const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder || isImportantFolder);
+  const isClientPaginated = Boolean(isScheduledFolder || isAllMailFolder || isImportantFolder || isAllInbox);
   const resolvedTotal = totalEmailsOverride !== undefined && totalEmailsOverride !== null
     ? totalEmailsOverride
     : totalEmails;
@@ -388,13 +389,15 @@ const EmailList = ({
                 ? selectedRowKey === email._rowKey
                 : (selectedEmailId === email._rowKey || selectedEmailId === email.uid || selectedEmailId === String(email.uid) || selectedEmailId === `${email.uid}__${email.folderName || ''}`);
               const isActuallyArchived = isArchiveFolder || email.folderName?.toLowerCase() === "archive";
-              const isChecked = Boolean(
-                (email._rowKey && selectedIds.has(email._rowKey)) ||
-                (email._rowKey && selectedIds.has(`${email._rowKey}__${email.folderName || ''}`)) ||
-                selectedIds.has(`${email.uid}__${email.folderName || ''}`) ||
-                selectedIds.has(String(email.uid)) ||
-                selectedIds.has(Number(email.uid))
-              );
+              const isChecked = isAllInbox
+                ? isAllInboxEmailSelected(email, selectedIds)
+                : Boolean(
+                    (email._rowKey && selectedIds.has(email._rowKey)) ||
+                    (email._rowKey && selectedIds.has(`${email._rowKey}__${email.folderName || ''}`)) ||
+                    selectedIds.has(`${email.uid}__${email.folderName || ''}`) ||
+                    selectedIds.has(String(email.uid)) ||
+                    selectedIds.has(Number(email.uid))
+                  );
               const isRowTrash = Boolean(
                 isTrashFolder ||
                 email.folderName?.toLowerCase() === 'trash' ||
@@ -437,7 +440,10 @@ const EmailList = ({
                       checked={isChecked}
                       onChange={(e) => {
                         e.stopPropagation();
-                        onToggleSelect?.(email._rowKey || `${email.uid}__${email.folderName || ''}`);
+                        const toggleKey = isAllInbox
+                          ? getAllInboxEmailSelectionKey(email)
+                          : (email._rowKey || `${email.uid}__${email.folderName || ''}`);
+                        onToggleSelect?.(toggleKey);
                       }}
                       onClick={(e) => e.stopPropagation()}
                     />
