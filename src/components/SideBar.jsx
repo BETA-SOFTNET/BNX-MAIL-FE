@@ -38,8 +38,7 @@ import {
   MdEdit, 
   MdGroup, 
   MdChat, 
-  MdCloudUpload,
-  MdArchive
+  MdCloudUpload
 } from "react-icons/md";
 import { canAccessAllInbox } from "../utils/accountUtils";
 import { getFullLabelPath, getValidParentCandidates } from "../utils/labelHierarchy";
@@ -194,7 +193,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
       case 'All Mail':
         return <LucideInbox size={20} strokeWidth={strokeWidth} className={iconClass} />;
       case 'Archive':
-        return <Archive size={20} strokeWidth={strokeWidth} className={iconClass} />;
+        return <Archive size={20} strokeWidth={strokeWidth} fill="none" stroke="currentColor" className={iconClass} />;
       case 'Unread':
         return <Mail size={20} strokeWidth={strokeWidth} className={iconClass} />;
       case 'Templates':
@@ -540,7 +539,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
                         <span className="absolute left-1 top-1/2 -translate-y-1/2 w-1.5 h-6 bg-[#1a56db] dark:bg-blue-500 rounded-full" />
                       )}
                       <div className="w-5 flex items-center justify-center shrink-0">
-                        <MdArchive size={20} className="shrink-0" />
+                        <Archive size={20} strokeWidth={isArchivedActive ? 2.2 : 1.8} fill="none" stroke="currentColor" className="shrink-0" />
                       </div>
                       <span className="ml-3.5 text-sm hide-on-collapse text-left flex-1">
                         {t('sidebar.archive', 'Archive')}
