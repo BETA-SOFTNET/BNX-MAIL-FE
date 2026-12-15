@@ -35,26 +35,7 @@ import {
   formatSuggestionDate
 } from "../utils/searchUtils";
 import { getEmailPreviewSnippet } from "../utils/htmlUtils";
-
-const resolveProfilePictureUrl = (url) => {
-  if (!url || typeof url !== 'string' || !url.trim()) return null;
-  const clean = url.trim();
-  // Valid absolute or data/blob schemes
-  if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:') || clean.startsWith('blob:')) {
-    return clean;
-  }
-  // Reject unsupported schemes that trigger ERR_UNKNOWN_URL_SCHEME
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
-    return null;
-  }
-  const base = (import.meta.env.VITE_API_URL || (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://api.bnxmail.com')).replace(/\/+$/, '');
-  if (clean.startsWith('/')) {
-    const hasQuery = clean.includes('?');
-    const suffix = hasQuery ? '&fallback=true' : '?fallback=true';
-    return base ? `${base}${clean}${suffix}` : `${clean}${suffix}`;
-  }
-  return base ? `${base}/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true` : `/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true`;
-};
+import { resolveProfilePictureUrl } from "../utils/accountUtils";
 
 const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSidebar, onToggleBitToolSidebar, isBitToolSidebarOpen = false, onOpenNotes, isDesktopSidebarOpen = true }) => {
   const { t } = useTranslation();

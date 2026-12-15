@@ -4,6 +4,29 @@
  * sub-account relationships, hierarchy/permissions, and All Inbox access.
  */
 
+export const resolveProfilePictureUrl = (url) => {
+  if (!url || typeof url !== 'string' || !url.trim()) return null;
+  const clean = url.trim();
+  if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:') || clean.startsWith('blob:')) {
+    return clean;
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(clean)) {
+    return null;
+  }
+  const base = (
+    import.meta.env.VITE_API_URL ||
+    (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://api.bnxmail.com')
+  ).replace(/\/+$/, '');
+  if (clean.startsWith('/')) {
+    const hasQuery = clean.includes('?');
+    const suffix = hasQuery ? '&fallback=true' : '?fallback=true';
+    return base ? `${base}${clean}${suffix}` : `${clean}${suffix}`;
+  }
+  return base
+    ? `${base}/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true`
+    : `/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true`;
+};
+
 /**
  * Checks whether an account profile represents a Business Account.
  * Never relies on hardcoded emails or domain substring matches.
