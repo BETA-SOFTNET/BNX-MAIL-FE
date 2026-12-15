@@ -220,6 +220,9 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
 
   useEffect(() => {
     const handleClickOutside = (event) => {
+      if (event.target?.closest?.("#virtual-keyboard-root")) {
+        return;
+      }
       const inDesktopSearch = searchContainerRef.current && searchContainerRef.current.contains(event.target);
       const inMobileSearch = mobileSearchContainerRef.current && mobileSearchContainerRef.current.contains(event.target);
       const inMobileSearchBtn = mobileSearchBtnRef.current && mobileSearchBtnRef.current.contains(event.target);

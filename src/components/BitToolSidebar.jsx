@@ -384,6 +384,7 @@ const BitToolSidebar = ({
             <button
               className="w-10 h-10 rounded-xl border border-gray-200/60 dark:border-gray-850 hover:bg-gray-50 dark:hover:bg-gray-850 text-gray-500 dark:text-gray-400 flex items-center justify-center transition-all cursor-pointer bg-white/50 dark:bg-gray-900/50 shadow-sm"
               aria-label="Virtual Keyboard"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
                 setSelectedTool(selectedTool === 'keyboard' ? null : 'keyboard');
                 setHoveredTool(null);

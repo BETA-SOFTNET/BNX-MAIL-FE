@@ -108,6 +108,16 @@ const VirtualKeyboard = ({ onClose }) => {
 
   // Keep track of the active or last focused input/textarea/contentEditable element
   useEffect(() => {
+    const active = document.activeElement;
+    if (
+      active &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "TEXTAREA" ||
+        active.isContentEditable)
+    ) {
+      lastTargetRef.current = active;
+    }
+
     const handleFocusIn = (e) => {
       const target = e.target;
       if (
@@ -187,6 +197,17 @@ const VirtualKeyboard = ({ onClose }) => {
     return null;
   };
 
+  // Safe selection range update (avoids InvalidStateError on email/number inputs)
+  const safeSetSelectionRange = (element, start, end) => {
+    try {
+      if (typeof element.setSelectionRange === "function") {
+        element.setSelectionRange(start, end);
+      }
+    } catch {
+      // Ignore for input types that do not support selection ranges
+    }
+  };
+
   // Helper to trigger React-compatible input change
   const setNativeValue = (element, value) => {
     const isTextarea = element.tagName === "TEXTAREA";
@@ -235,6 +256,59 @@ const VirtualKeyboard = ({ onClose }) => {
         setIsShift((prev) => !prev);
       } else if (keyData.action === "caps") {
         setCapsLock((prev) => !prev);
+      } else if (keyData.action === "ctrl") {
+        setIsCtrl((prev) => !prev);
+      } else if (keyData.action === "alt") {
+        setIsAlt((prev) => !prev);
+      } else if (keyData.action === "esc") {
+        target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            keyCode: 27,
+            which: 27,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        target.blur();
+      } else if (
+        keyData.action === "left" ||
+        keyData.action === "right" ||
+        keyData.action === "up" ||
+        keyData.action === "down"
+      ) {
+        const keyMap = {
+          left: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+          up: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+          right: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+          down: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+        };
+        const evtInfo = keyMap[keyData.action];
+        const notCancelled = target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            ...evtInfo,
+            which: evtInfo.keyCode,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        if (notCancelled) {
+          const sel = window.getSelection();
+          if (sel && typeof sel.modify === "function") {
+            if (keyData.action === "left") sel.modify("move", "backward", "character");
+            if (keyData.action === "right") sel.modify("move", "forward", "character");
+            if (keyData.action === "up") sel.modify("move", "backward", "line");
+            if (keyData.action === "down") sel.modify("move", "forward", "line");
+          }
+        }
+        target.dispatchEvent(
+          new KeyboardEvent("keyup", {
+            ...evtInfo,
+            which: evtInfo.keyCode,
+            bubbles: true,
+          })
+        );
       } else if (keyData.char) {
         let ch = keyData.char;
         const isUpper = isShift ? !capsLock : capsLock;
@@ -250,9 +324,9 @@ const VirtualKeyboard = ({ onClose }) => {
     }
 
     // 2. Standard Input / Textarea
-    const start = target.selectionStart ?? target.value.length;
-    const end = target.selectionEnd ?? target.value.length;
     const val = target.value || "";
+    const start = target.selectionStart ?? val.length;
+    const end = target.selectionEnd ?? val.length;
     const before = val.substring(0, start);
     const after = val.substring(end);
 
@@ -261,11 +335,11 @@ const VirtualKeyboard = ({ onClose }) => {
         if (start !== end) {
           const newVal = before + after;
           setNativeValue(target, newVal);
-          target.setSelectionRange(start, start);
+          safeSetSelectionRange(target, start, start);
         } else if (start > 0) {
           const newVal = val.substring(0, start - 1) + after;
           setNativeValue(target, newVal);
-          target.setSelectionRange(start - 1, start - 1);
+          safeSetSelectionRange(target, start - 1, start - 1);
         }
         break;
       }
@@ -274,16 +348,17 @@ const VirtualKeyboard = ({ onClose }) => {
         if (target.tagName === "TEXTAREA") {
           const newVal = before + "\n" + after;
           setNativeValue(target, newVal);
-          target.setSelectionRange(start + 1, start + 1);
+          safeSetSelectionRange(target, start + 1, start + 1);
         } else {
           // Trigger Enter key events on input (for search/submit)
-          target.dispatchEvent(
+          const keyDownNotCancelled = target.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: "Enter",
               code: "Enter",
               keyCode: 13,
               which: 13,
               bubbles: true,
+              cancelable: true,
             })
           );
           target.dispatchEvent(
@@ -293,6 +368,7 @@ const VirtualKeyboard = ({ onClose }) => {
               keyCode: 13,
               which: 13,
               bubbles: true,
+              cancelable: true,
             })
           );
           target.dispatchEvent(
@@ -305,8 +381,8 @@ const VirtualKeyboard = ({ onClose }) => {
             })
           );
 
-          // If inside a form and not textarea, submit form
-          if (target.form) {
+          // If inside a form and keydown wasn't already handled, submit form
+          if (keyDownNotCancelled && target.form) {
             target.form.dispatchEvent(
               new Event("submit", { bubbles: true, cancelable: true })
             );
@@ -339,7 +415,7 @@ const VirtualKeyboard = ({ onClose }) => {
       case "space": {
         const newVal = before + " " + after;
         setNativeValue(target, newVal);
-        target.setSelectionRange(start + 1, start + 1);
+        safeSetSelectionRange(target, start + 1, start + 1);
         break;
       }
 
@@ -378,20 +454,89 @@ const VirtualKeyboard = ({ onClose }) => {
       }
 
       case "left": {
-        const newPos = Math.max(0, start - 1);
-        target.setSelectionRange(newPos, newPos);
+        const notCancelled = target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowLeft",
+            code: "ArrowLeft",
+            keyCode: 37,
+            which: 37,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        if (notCancelled) {
+          const newPos = start !== end ? start : Math.max(0, start - 1);
+          safeSetSelectionRange(target, newPos, newPos);
+        }
+        target.dispatchEvent(
+          new KeyboardEvent("keyup", {
+            key: "ArrowLeft",
+            code: "ArrowLeft",
+            keyCode: 37,
+            which: 37,
+            bubbles: true,
+          })
+        );
         break;
       }
 
       case "right": {
-        const newPos = Math.min(val.length, end + 1);
-        target.setSelectionRange(newPos, newPos);
+        const notCancelled = target.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "ArrowRight",
+            code: "ArrowRight",
+            keyCode: 39,
+            which: 39,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        if (notCancelled) {
+          const newPos = start !== end ? end : Math.min(val.length, end + 1);
+          safeSetSelectionRange(target, newPos, newPos);
+        }
+        target.dispatchEvent(
+          new KeyboardEvent("keyup", {
+            key: "ArrowRight",
+            code: "ArrowRight",
+            keyCode: 39,
+            which: 39,
+            bubbles: true,
+          })
+        );
         break;
       }
 
       case "up": {
-        target.dispatchEvent(
+        const notCancelled = target.dispatchEvent(
           new KeyboardEvent("keydown", {
+            key: "ArrowUp",
+            code: "ArrowUp",
+            keyCode: 38,
+            which: 38,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        if (notCancelled) {
+          if (target.tagName === "TEXTAREA") {
+            const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+            const col = start - lineStart;
+            if (lineStart === 0) {
+              safeSetSelectionRange(target, 0, 0);
+            } else {
+              const prevLineEnd = lineStart - 1;
+              const prevLineStart = val.lastIndexOf("\n", prevLineEnd - 1) + 1;
+              const prevLineLen = prevLineEnd - prevLineStart;
+              const newPos = prevLineStart + Math.min(col, prevLineLen);
+              safeSetSelectionRange(target, newPos, newPos);
+            }
+          } else {
+            safeSetSelectionRange(target, 0, 0);
+          }
+        }
+        target.dispatchEvent(
+          new KeyboardEvent("keyup", {
             key: "ArrowUp",
             code: "ArrowUp",
             keyCode: 38,
@@ -399,14 +544,42 @@ const VirtualKeyboard = ({ onClose }) => {
             bubbles: true,
           })
         );
-        const newPos = Math.max(0, start - 20);
-        target.setSelectionRange(newPos, newPos);
         break;
       }
 
       case "down": {
-        target.dispatchEvent(
+        const notCancelled = target.dispatchEvent(
           new KeyboardEvent("keydown", {
+            key: "ArrowDown",
+            code: "ArrowDown",
+            keyCode: 40,
+            which: 40,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        if (notCancelled) {
+          if (target.tagName === "TEXTAREA") {
+            const lineStart = val.lastIndexOf("\n", start - 1) + 1;
+            const col = start - lineStart;
+            const nextNewline = val.indexOf("\n", end);
+            if (nextNewline === -1) {
+              safeSetSelectionRange(target, val.length, val.length);
+            } else {
+              const nextLineStart = nextNewline + 1;
+              const nextLineEnd = val.indexOf("\n", nextLineStart);
+              const actualNextLineEnd =
+                nextLineEnd === -1 ? val.length : nextLineEnd;
+              const nextLineLen = actualNextLineEnd - nextLineStart;
+              const newPos = nextLineStart + Math.min(col, nextLineLen);
+              safeSetSelectionRange(target, newPos, newPos);
+            }
+          } else {
+            safeSetSelectionRange(target, val.length, val.length);
+          }
+        }
+        target.dispatchEvent(
+          new KeyboardEvent("keyup", {
             key: "ArrowDown",
             code: "ArrowDown",
             keyCode: 40,
@@ -414,8 +587,6 @@ const VirtualKeyboard = ({ onClose }) => {
             bubbles: true,
           })
         );
-        const newPos = Math.min(val.length, end + 20);
-        target.setSelectionRange(newPos, newPos);
         break;
       }
 
@@ -438,7 +609,8 @@ const VirtualKeyboard = ({ onClose }) => {
 
           const newVal = before + charToInsert + after;
           setNativeValue(target, newVal);
-          target.setSelectionRange(
+          safeSetSelectionRange(
+            target,
             start + charToInsert.length,
             start + charToInsert.length
           );
@@ -740,6 +912,7 @@ const VirtualKeyboard = ({ onClose }) => {
     <div
       ref={keyboardRef}
       id="virtual-keyboard-root"
+      onMouseDown={(e) => e.preventDefault()}
       className={`fixed z-[999] w-[calc(100vw-80px)] max-w-[620px] bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-200/90 dark:border-gray-800 p-3.5 select-none ${
         position ? "" : "bottom-4 right-16 sm:right-20 animate-fade-in"
       }`}
