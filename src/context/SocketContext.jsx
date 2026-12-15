@@ -412,6 +412,10 @@ export const SocketProvider = ({ children }) => {
                 safeDeactivate(client);
                 return;
             }
+
+            if (currentGen === generationRef.current && isAuthenticatedRef.current && !isSessionInvalidated()) {
+                scheduleReconnect();
+            }
         };
 
         client.onWebSocketError = (event) => {
@@ -644,7 +648,7 @@ export const SocketProvider = ({ children }) => {
 
         const client = clientRef.current;
         const ws = client?.webSocket;
-        const isSocketOpen = client && client.connected && ws && (ws.readyState === 1 || ws.readyState === WebSocket?.OPEN);
+        const isSocketOpen = Boolean(client && client.connected && ws && (ws.readyState === 1 || ws.readyState === WebSocket?.OPEN));
 
         const messageData = {
             destination: '/app/chat.send',
@@ -652,15 +656,13 @@ export const SocketProvider = ({ children }) => {
         };
 
         if (!isSocketOpen) {
-            messageQueueRef.current.push(messageData);
-            return true;
+            return false;
         }
 
         try {
             client.publish(messageData);
             return true;
         } catch (e) {
-            messageQueueRef.current.push(messageData);
             return false;
         }
     }, [userEmailOrUsername]);

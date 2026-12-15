@@ -2,22 +2,33 @@
 // Provides instant (< 50ms) synchronous loads from L1 (Memory) and L2 (SessionStorage),
 // request deduplication, and prefetching on card hover.
 
+import { getActiveEmail, normalizeEmailKey } from '../utils/tokenStorage.js';
+
 const memoryCache = {
-  userChats: new Map(),      // email -> { data, timestamp }
-  chatsById: new Map(),      // chatId (string/num) -> chat
-  messages: new Map(),       // chatId -> { data, timestamp }
-  broadcasts: new Map(),     // chatId -> { data, timestamp }
-  members: new Map(),        // chatId -> { data, timestamp }
-  inFlight: new Map(),       // key -> Promise
+  userChats: new Map(),      // scope -> { data, timestamp }
+  chatsById: new Map(),      // scope::chatId -> chat
+  messages: new Map(),       // scope::chatId -> { data, timestamp }
+  broadcasts: new Map(),     // scope::chatId -> { data, timestamp }
+  members: new Map(),        // scope::chatId -> { data, timestamp }
+  inFlight: new Map(),       // scope::key -> Promise
 };
 
 const SS_PREFIX = 'bnx_colab_';
 const CACHE_TTL_MS = 3 * 60 * 1000; // 3 minutes stale time for background revalidation
 
+const getAccountScope = (explicitEmail = null) => {
+  const raw = explicitEmail || getActiveEmail() || 'anon';
+  return normalizeEmailKey(raw) || 'anon';
+};
+
+const makeScopedKey = (key, explicitEmail = null) => `${getAccountScope(explicitEmail)}::${key}`;
+
+const makeSSKey = (key, explicitEmail = null) => `${getAccountScope(explicitEmail)}_${key}`;
+
 // Safe sessionStorage reader
-const readSS = (key) => {
+const readSS = (key, explicitEmail = null) => {
   try {
-    const raw = sessionStorage.getItem(SS_PREFIX + key);
+    const raw = sessionStorage.getItem(SS_PREFIX + makeSSKey(key, explicitEmail));
     return raw ? JSON.parse(raw) : null;
   } catch (e) {
     return null;
@@ -25,7 +36,8 @@ const readSS = (key) => {
 };
 
 // Safe sessionStorage writer with quota protection
-const writeSS = (key, data) => {
+const writeSS = (key, data, explicitEmail = null) => {
+  const storageKey = SS_PREFIX + makeSSKey(key, explicitEmail);
   try {
     // Sanitize large base64 attachments from storage to keep sessionStorage tiny (< 50KB) and prevent QuotaExceededError
     const serialized = JSON.stringify(data, (k, v) => {
@@ -34,31 +46,31 @@ const writeSS = (key, data) => {
       }
       return v;
     });
-    sessionStorage.setItem(SS_PREFIX + key, serialized);
+    sessionStorage.setItem(storageKey, serialized);
   } catch (e) {
     try {
       // If quota exceeded, clean up stale colab keys and retry once
       Object.keys(sessionStorage).forEach(k => {
-        if (k.startsWith(SS_PREFIX) && k !== SS_PREFIX + key) {
+        if (k.startsWith(SS_PREFIX) && k !== storageKey) {
           sessionStorage.removeItem(k);
         }
       });
-      sessionStorage.setItem(SS_PREFIX + key, JSON.stringify(data));
+      sessionStorage.setItem(storageKey, JSON.stringify(data));
     } catch (e2) {
       // Gracefully ignore storage quota limits
     }
   }
 };
 
-// Initialize memory cache from sessionStorage for instant rehydration on reload
+// Initialize memory cache from sessionStorage for the active account
 const rehydrateFromStorage = () => {
   try {
-    const cachedChats = readSS('chats_list');
+    const scope = getAccountScope();
+    const cachedChats = readSS('chats_list', scope);
     if (Array.isArray(cachedChats)) {
       cachedChats.forEach(c => {
         if (c && c.id) {
-          memoryCache.chatsById.set(String(c.id), c);
-          memoryCache.chatsById.set(Number(c.id), c);
+          memoryCache.chatsById.set(makeScopedKey(String(c.id), scope), c);
         }
       });
     }
@@ -73,30 +85,32 @@ export const chatCache = {
   // Clear any existing in-flight promise for a key
   clearInFlight(key) {
     if (key) {
-      memoryCache.inFlight.delete(key);
+      memoryCache.inFlight.delete(makeScopedKey(key));
     }
   },
 
-  // Deduplicate inflight requests to prevent redundant simultaneous network calls
+  // Deduplicate inflight requests per account to prevent redundant simultaneous network calls
   dedupe(key, fetcher, signal = null, force = false) {
     if (!key) return typeof fetcher === 'function' ? fetcher() : Promise.resolve(fetcher);
     if (signal?.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
 
+    const scoped = makeScopedKey(key);
+
     if (force) {
-      memoryCache.inFlight.delete(key);
+      memoryCache.inFlight.delete(scoped);
     }
 
-    let promise = memoryCache.inFlight.get(key);
+    let promise = memoryCache.inFlight.get(scoped);
     if (!promise) {
       try {
         const result = fetcher();
         promise = Promise.resolve(result)
           .finally(() => {
-            memoryCache.inFlight.delete(key);
+            memoryCache.inFlight.delete(scoped);
           });
-        memoryCache.inFlight.set(key, promise);
+        memoryCache.inFlight.set(scoped, promise);
       } catch (err) {
-        memoryCache.inFlight.delete(key);
+        memoryCache.inFlight.delete(scoped);
         return Promise.reject(err);
       }
     }
@@ -105,7 +119,7 @@ export const chatCache = {
       return new Promise((resolve, reject) => {
         const abortHandler = () => {
           // Immediately evict in-flight request when aborted so subsequent attempts / retries don't hang on an aborted promise
-          memoryCache.inFlight.delete(key);
+          memoryCache.inFlight.delete(scoped);
           reject(new DOMException('Aborted', 'AbortError'));
         };
         signal.addEventListener('abort', abortHandler, { once: true });
@@ -127,17 +141,17 @@ export const chatCache = {
 
   // User Chats (Colab list)
   getUserChats(email) {
-    if (!email) return null;
-    const mem = memoryCache.userChats.get(email);
+    const scope = getAccountScope(email);
+    if (!email && scope === 'anon') return null;
+    const mem = memoryCache.userChats.get(scope);
     if (mem?.data) return mem.data;
 
-    const stored = readSS(`user_chats_${email}`);
+    const stored = readSS(`user_chats`, scope);
     if (stored && Array.isArray(stored)) {
-      memoryCache.userChats.set(email, { data: stored, timestamp: Date.now() });
+      memoryCache.userChats.set(scope, { data: stored, timestamp: Date.now() });
       stored.forEach(c => {
         if (c?.id) {
-          memoryCache.chatsById.set(String(c.id), c);
-          memoryCache.chatsById.set(Number(c.id), c);
+          memoryCache.chatsById.set(makeScopedKey(String(c.id), scope), c);
         }
       });
       return stored;
@@ -146,16 +160,16 @@ export const chatCache = {
   },
 
   setUserChats(email, chats) {
-    if (!email || !Array.isArray(chats)) return;
-    memoryCache.userChats.set(email, { data: chats, timestamp: Date.now() });
+    const scope = getAccountScope(email);
+    if ((!email && scope === 'anon') || !Array.isArray(chats)) return;
+    memoryCache.userChats.set(scope, { data: chats, timestamp: Date.now() });
     chats.forEach(c => {
       if (c?.id) {
-        memoryCache.chatsById.set(String(c.id), c);
-        memoryCache.chatsById.set(Number(c.id), c);
+        memoryCache.chatsById.set(makeScopedKey(String(c.id), scope), c);
       }
     });
-    writeSS(`user_chats_${email}`, chats);
-    writeSS('chats_list', chats);
+    writeSS('user_chats', chats, scope);
+    writeSS('chats_list', chats, scope);
   },
 
   hasUserChats(email) {
@@ -165,12 +179,13 @@ export const chatCache = {
   // Single Chat lookup
   getChat(chatId) {
     if (!chatId) return null;
-    const fromMem = memoryCache.chatsById.get(String(chatId)) || memoryCache.chatsById.get(Number(chatId));
+    const scoped = makeScopedKey(String(chatId));
+    const fromMem = memoryCache.chatsById.get(scoped);
     if (fromMem) return fromMem;
 
     const fromSS = readSS(`chat_${chatId}`);
     if (fromSS) {
-      memoryCache.chatsById.set(String(chatId), fromSS);
+      memoryCache.chatsById.set(scoped, fromSS);
       return fromSS;
     }
 
@@ -188,20 +203,20 @@ export const chatCache = {
 
   setChat(chatId, chat) {
     if (!chatId || !chat) return;
-    memoryCache.chatsById.set(String(chatId), chat);
-    memoryCache.chatsById.set(Number(chatId), chat);
+    memoryCache.chatsById.set(makeScopedKey(String(chatId)), chat);
     writeSS(`chat_${chatId}`, chat);
   },
 
   // Messages
   getMessages(chatId) {
     if (!chatId) return null;
-    const mem = memoryCache.messages.get(String(chatId));
+    const scoped = makeScopedKey(String(chatId));
+    const mem = memoryCache.messages.get(scoped);
     if (mem?.data) return mem.data;
 
     const stored = readSS(`messages_${chatId}`);
     if (stored && Array.isArray(stored)) {
-      memoryCache.messages.set(String(chatId), { data: stored, timestamp: Date.now() });
+      memoryCache.messages.set(scoped, { data: stored, timestamp: Date.now() });
       return stored;
     }
     return null;
@@ -209,8 +224,9 @@ export const chatCache = {
 
   setMessages(chatId, messages) {
     if (!chatId || !Array.isArray(messages)) return;
-    memoryCache.messages.set(String(chatId), { data: messages, timestamp: Date.now() });
-    writeSS(`messages_${chatId}`, messages);
+    const confirmedOnly = messages.filter(m => m && !m.isOptimistic && !m.sendFailed);
+    memoryCache.messages.set(makeScopedKey(String(chatId)), { data: confirmedOnly, timestamp: Date.now() });
+    writeSS(`messages_${chatId}`, confirmedOnly);
   },
 
   hasMessages(chatId) {
@@ -221,12 +237,13 @@ export const chatCache = {
   // Broadcasts
   getBroadcasts(chatId) {
     if (!chatId) return null;
-    const mem = memoryCache.broadcasts.get(String(chatId));
+    const scoped = makeScopedKey(String(chatId));
+    const mem = memoryCache.broadcasts.get(scoped);
     if (mem?.data) return mem.data;
 
     const stored = readSS(`broadcasts_${chatId}`);
     if (stored && Array.isArray(stored)) {
-      memoryCache.broadcasts.set(String(chatId), { data: stored, timestamp: Date.now() });
+      memoryCache.broadcasts.set(scoped, { data: stored, timestamp: Date.now() });
       return stored;
     }
     return null;
@@ -234,7 +251,7 @@ export const chatCache = {
 
   setBroadcasts(chatId, broadcasts) {
     if (!chatId || !Array.isArray(broadcasts)) return;
-    memoryCache.broadcasts.set(String(chatId), { data: broadcasts, timestamp: Date.now() });
+    memoryCache.broadcasts.set(makeScopedKey(String(chatId)), { data: broadcasts, timestamp: Date.now() });
     writeSS(`broadcasts_${chatId}`, broadcasts);
   },
 
@@ -245,27 +262,28 @@ export const chatCache = {
 
   invalidateBroadcasts(chatId) {
     if (!chatId) return;
-    memoryCache.broadcasts.delete(String(chatId));
+    memoryCache.broadcasts.delete(makeScopedKey(String(chatId)));
     try {
-      sessionStorage.removeItem(SS_PREFIX + `broadcasts_${chatId}`);
+      sessionStorage.removeItem(SS_PREFIX + makeSSKey(`broadcasts_${chatId}`));
     } catch (e) {}
   },
 
   invalidateChat(chatId) {
     if (!chatId) return;
-    memoryCache.chatsById.delete(String(chatId));
+    memoryCache.chatsById.delete(makeScopedKey(String(chatId)));
     this.invalidateBroadcasts(chatId);
   },
 
   // Members
   getMembers(chatId) {
     if (!chatId) return null;
-    const mem = memoryCache.members.get(String(chatId));
+    const scoped = makeScopedKey(String(chatId));
+    const mem = memoryCache.members.get(scoped);
     if (mem?.data) return mem.data;
 
     const stored = readSS(`members_${chatId}`);
     if (stored && Array.isArray(stored)) {
-      memoryCache.members.set(String(chatId), { data: stored, timestamp: Date.now() });
+      memoryCache.members.set(scoped, { data: stored, timestamp: Date.now() });
       return stored;
     }
     return null;
@@ -273,24 +291,29 @@ export const chatCache = {
 
   setMembers(chatId, members) {
     if (!chatId || !Array.isArray(members)) return;
-    memoryCache.members.set(String(chatId), { data: members, timestamp: Date.now() });
+    memoryCache.members.set(makeScopedKey(String(chatId)), { data: members, timestamp: Date.now() });
     writeSS(`members_${chatId}`, members);
   },
 
   invalidateMembers(chatId) {
     if (!chatId) return;
-    memoryCache.members.delete(String(chatId));
+    memoryCache.members.delete(makeScopedKey(String(chatId)));
     try {
-      sessionStorage.removeItem(SS_PREFIX + `members_${chatId}`);
+      sessionStorage.removeItem(SS_PREFIX + makeSSKey(`members_${chatId}`));
     } catch (e) {}
   },
 
   // Pending Invitations
   getInvitations() {
-    if (memoryCache.invitations?.data) return memoryCache.invitations.data;
-    const stored = readSS('invitations');
+    const scope = getAccountScope();
+    const mem = memoryCache.invitations?.get?.(scope);
+    if (mem?.data) return mem.data;
+    const stored = readSS('invitations', scope);
     if (stored && Array.isArray(stored)) {
-      memoryCache.invitations = { data: stored, timestamp: Date.now() };
+      if (!(memoryCache.invitations instanceof Map)) {
+        memoryCache.invitations = new Map();
+      }
+      memoryCache.invitations.set(scope, { data: stored, timestamp: Date.now() });
       return stored;
     }
     return null;
@@ -298,8 +321,12 @@ export const chatCache = {
 
   setInvitations(invitations) {
     if (!Array.isArray(invitations)) return;
-    memoryCache.invitations = { data: invitations, timestamp: Date.now() };
-    writeSS('invitations', invitations);
+    const scope = getAccountScope();
+    if (!(memoryCache.invitations instanceof Map)) {
+      memoryCache.invitations = new Map();
+    }
+    memoryCache.invitations.set(scope, { data: invitations, timestamp: Date.now() });
+    writeSS('invitations', invitations, scope);
   },
 
   // Clear all memory & sessionStorage caches on account switch or login
@@ -310,7 +337,11 @@ export const chatCache = {
     memoryCache.broadcasts.clear();
     memoryCache.members.clear();
     memoryCache.inFlight.clear();
-    delete memoryCache.invitations;
+    if (memoryCache.invitations instanceof Map) {
+      memoryCache.invitations.clear();
+    } else {
+      delete memoryCache.invitations;
+    }
     if (this._prefetchTimer) {
       clearTimeout(this._prefetchTimer);
       this._prefetchTimer = null;
@@ -328,10 +359,10 @@ export const chatCache = {
   _prefetchTimer: null,
   prefetchChat(chatId, chatAPI) {
     if (!chatId || !chatAPI) return;
-    const idStr = String(chatId);
+    const scoped = makeScopedKey(String(chatId));
 
     // If already in memory and fresh, skip
-    const existingMsgs = memoryCache.messages.get(idStr);
+    const existingMsgs = memoryCache.messages.get(scoped);
     if (existingMsgs && (Date.now() - existingMsgs.timestamp < CACHE_TTL_MS)) {
       return;
     }

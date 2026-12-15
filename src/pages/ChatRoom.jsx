@@ -36,6 +36,13 @@ import {
 import { chatAPI, mailAPI, templateAPI } from "../services/api";
 import MessageUndoToast from "../components/MessageUndoToast";
 import chatCache from "../services/chatCache";
+import {
+  parseChatMessageDate,
+  isGroupMessageFromUser,
+  normalizeGroupComment,
+  sortGroupMessagesChronologically,
+  mergeGroupMessages,
+} from "../utils/chatMessageSync";
 import { useAuth } from "../context/AuthContext";
 import { useSocket } from "../context/SocketContext";
 import { useTheme } from "../context/ThemeContext";
@@ -413,48 +420,7 @@ const CommentAttachmentItem = React.memo(({ att, isMe, onOpenImage, handleDownlo
   );
 });
 
-const parseMessageDate = (timestamp) => {
-  if (!timestamp) return null;
-
-  if (timestamp instanceof Date) {
-    return isNaN(timestamp.getTime()) ? null : timestamp;
-  }
-
-  if (typeof timestamp === 'number') {
-    const d = new Date(timestamp);
-    return isNaN(d.getTime()) ? null : d;
-  }
-
-  if (Array.isArray(timestamp)) {
-    // Jackson array format: [year, month, day, hour, minute, second, nano]
-    const [year, month, day, hour = 0, minute = 0, second = 0] = timestamp;
-    const d = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
-    return isNaN(d.getTime()) ? null : d;
-  }
-
-  if (typeof timestamp === 'string') {
-    let str = timestamp.trim();
-    if (!str) return null;
-
-    if (str.includes(' ') && !str.includes('T')) {
-      str = str.replace(' ', 'T');
-    }
-
-    // Backend stores and sends UTC timestamps formatted with ISO_LOCAL_DATE_TIME (without 'Z').
-    // In JavaScript ECMAScript, ISO strings without timezone are treated as local time.
-    // If no timezone offset (Z or +/-HH:mm) is present, treat as UTC by appending 'Z'.
-    const hasTimezone = /Z$|[+-]\d{2}(:?\d{2})?$/i.test(str);
-    if (!hasTimezone) {
-      str = `${str}Z`;
-    }
-
-    const d = new Date(str);
-    return isNaN(d.getTime()) ? null : d;
-  }
-
-  const d = new Date(timestamp);
-  return isNaN(d.getTime()) ? null : d;
-};
+const parseMessageDate = parseChatMessageDate;
 
 const formatMessageTime = (timestamp) => {
   const date = parseMessageDate(timestamp);
@@ -495,25 +461,7 @@ export const formatBroadcastTimestamp = (timestamp, userTimeZone) => {
   return formatted;
 };
 
-const isMessageFromMe = (msg, currentUser) => {
-  if (!msg || !currentUser) return false;
-  const userEmail = (currentUser.email || "").toLowerCase().trim();
-  const userUsername = (currentUser.username || "").toLowerCase().trim();
-  const senderEmail = (msg.senderEmail || msg.sender_email || "").toLowerCase().trim();
-  const rawSender = (msg.sender || msg.from || "").toLowerCase().trim();
-  const senderUsername = (msg.senderUsername || msg.sender_username || msg.username || msg.userName || "").toLowerCase().trim();
-
-  if (userEmail) {
-    if (senderEmail && senderEmail === userEmail) return true;
-    if (rawSender && (rawSender === userEmail || (rawSender.includes('@') && rawSender.split('@')[0] === userEmail.split('@')[0]))) return true;
-  }
-  if (userUsername) {
-    if (senderUsername && senderUsername === userUsername) return true;
-    if (rawSender && (rawSender === userUsername || (rawSender.includes('@') && rawSender.split('@')[0] === userUsername))) return true;
-    if (senderEmail && (senderEmail === userUsername || (senderEmail.includes('@') && senderEmail.split('@')[0] === userUsername))) return true;
-  }
-  return false;
-};
+const isMessageFromMe = isGroupMessageFromUser;
 
 const getCommentSenderName = (msg, isMe, currentUser) => {
   if (!msg) return "";
@@ -612,6 +560,7 @@ const CommentMessageItem = React.memo(({
   isMe,
   canDelete,
   onDelete,
+  onRetry,
   senderName,
   theme,
   onOpenImage,
@@ -682,10 +631,24 @@ const CommentMessageItem = React.memo(({
 
           {/* Timestamp outside and below the bubble */}
           <div 
-            className="text-[9px] mt-1 opacity-60 font-medium select-none text-gray-500 dark:text-gray-400 self-end mr-2 text-right print:opacity-100 print:text-gray-500"
+            className="text-[9px] mt-1 opacity-60 font-medium select-none text-gray-500 dark:text-gray-400 self-end mr-2 text-right print:opacity-100 print:text-gray-500 flex items-center gap-1"
           >
-            {formatTime(msg.timestamp)}
-            {msg.isOptimistic && " • sending..."}
+            <span>{formatTime(msg.timestamp)}</span>
+            {msg.isOptimistic && <span>• sending...</span>}
+            {msg.sendFailed && (
+              <>
+                <span className="text-red-500 dark:text-red-400 font-semibold">• Failed to send</span>
+                {onRetry && (
+                  <button
+                    type="button"
+                    onClick={() => onRetry(msg)}
+                    className="text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer ml-0.5"
+                  >
+                    Retry
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -697,11 +660,13 @@ const CommentMessageItem = React.memo(({
     prev.msg.content === next.msg.content &&
     prev.msg.message === next.msg.message &&
     prev.msg.isOptimistic === next.msg.isOptimistic &&
+    prev.msg.sendFailed === next.msg.sendFailed &&
     prev.msg.timestamp === next.msg.timestamp &&
     prev.msg.attachmentsJson === next.msg.attachmentsJson &&
     prev.isMe === next.isMe &&
     prev.canDelete === next.canDelete &&
     prev.onDelete === next.onDelete &&
+    prev.onRetry === next.onRetry &&
     prev.senderName === next.senderName &&
     prev.theme?.accent === next.theme?.accent &&
     prev.theme?.text === next.theme?.text &&
@@ -1332,79 +1297,86 @@ const ChatRoom = () => {
 
 
   const handleIncomingMessage = useCallback((response, fromRestTempId = null) => {
-    if (!response || !response.id) return;
-    const msgId = String(response.id);
-
-    // If this message ID was already processed, ignore to prevent duplicate processing
-    if (processedMessageIdsRef.current.has(msgId)) {
-      if (fromRestTempId) {
-        setMessages(prev => prev.filter(m => m.id !== fromRestTempId));
-      }
+    if (!response || (response.id === undefined && response._id === undefined)) return;
+    if (
+      response.chatId !== undefined &&
+      response.chatId !== null &&
+      String(response.chatId) !== String(activeCommentsChatIdRef.current)
+    ) {
       return;
     }
 
-    // Mark message ID as processed immediately
+    const msgId = String(response.id !== undefined && response.id !== null ? response.id : response._id);
+    const receivedAt = fromRestTempId ? undefined : Date.now();
+    const isAlreadyProcessed = processedMessageIdsRef.current.has(msgId);
     processedMessageIdsRef.current.add(msgId);
 
-    const msgSender = response.sender || response.senderEmail || user?.email || "";
-    const msgContent = response.content !== undefined && response.content !== null 
-      ? response.content 
-      : (response.message !== undefined && response.message !== null ? response.message : "");
-    const isMe = isMessageFromMe(response, user);
+    const normalized = normalizeGroupComment(response, getNormalizedAttachments);
+    if (!normalized) return;
+    const msgSender = normalized.sender || user?.email || "";
+    const msgContent = normalized.content;
+    const isMe = isMessageFromMe(normalized, user);
     const nearBottom = isUserNearBottom();
 
     setMessages(prev => {
-      // Check if message is already in list
-      if (prev.some(m => String(m.id) === msgId)) {
+      const hasConfirmedMsg = prev.some(m => String(m.id) === msgId && !m.isOptimistic && !m.sendFailed);
+      if (isAlreadyProcessed && hasConfirmedMsg) {
         if (fromRestTempId) {
-          return prev.filter(m => m.id !== fromRestTempId);
+          const next = prev.filter(m => m.id !== fromRestTempId);
+          chatCache.setMessages(activeCommentsChatIdRef.current, next);
+          return next;
         }
         return prev;
       }
 
       const completeMsg = {
-        ...response,
-        id: response.id,
+        ...normalized,
+        id: response.id !== undefined && response.id !== null ? response.id : response._id,
         sender: msgSender,
         content: msgContent,
         message: msgContent,
-        attachmentsJson: response.attachmentsJson !== undefined && response.attachmentsJson !== null 
-          ? response.attachmentsJson 
-          : null,
-        parsedAttachments: getNormalizedAttachments(response),
-        timestamp: response.timestamp || new Date().toISOString(),
-        isOptimistic: false
+        timestamp: normalized.timestamp || new Date().toISOString(),
+        isOptimistic: false,
+        sendFailed: false,
+        ...(receivedAt ? { _receivedViaWsAt: receivedAt } : {}),
       };
 
-      // Find optimistic message to replace:
-      // 1. By exact tempId if passed from REST
-      // 2. Or by optimistic flag and sender/content match from WebSocket
+      // Replace optimistic/failed copy if matched by explicit tempId or sender+content
       let replaceIdx = -1;
       if (fromRestTempId) {
         replaceIdx = prev.findIndex(m => m.id === fromRestTempId);
       }
       if (replaceIdx === -1) {
-        replaceIdx = prev.findIndex(m => 
-          m.isOptimistic && 
+        replaceIdx = prev.findIndex(m =>
+          (m.isOptimistic || m.sendFailed) &&
           (m.sender === msgSender || m.sender === user?.email || isMessageFromMe(m, user)) &&
-          ((m.content || "") === (msgContent || "") || (!m.content && !msgContent))
+          ((m.content || "").trim() === (msgContent || "").trim())
         );
       }
 
+      let nextMsgs;
       if (replaceIdx !== -1) {
-        const newMsgs = [...prev];
-        // Preserve optimistic attachment details if server response had empty parsedAttachments
-        if (!completeMsg.parsedAttachments?.length && newMsgs[replaceIdx].parsedAttachments?.length) {
-          completeMsg.parsedAttachments = newMsgs[replaceIdx].parsedAttachments;
+        nextMsgs = [...prev];
+        if (!completeMsg.parsedAttachments?.length && nextMsgs[replaceIdx].parsedAttachments?.length) {
+          completeMsg.parsedAttachments = nextMsgs[replaceIdx].parsedAttachments;
         }
-        if (!completeMsg.attachmentsJson && newMsgs[replaceIdx].attachmentsJson) {
-          completeMsg.attachmentsJson = newMsgs[replaceIdx].attachmentsJson;
+        if (!completeMsg.attachmentsJson && nextMsgs[replaceIdx].attachmentsJson) {
+          completeMsg.attachmentsJson = nextMsgs[replaceIdx].attachmentsJson;
         }
-        newMsgs[replaceIdx] = completeMsg;
-        return newMsgs;
+        nextMsgs[replaceIdx] = completeMsg;
+      } else {
+        const existingIdx = prev.findIndex(m => String(m.id) === msgId);
+        if (existingIdx !== -1) {
+          nextMsgs = [...prev];
+          nextMsgs[existingIdx] = completeMsg;
+        } else {
+          nextMsgs = [...prev, completeMsg];
+        }
       }
 
-      return [...prev, completeMsg];
+      const sorted = sortGroupMessagesChronologically(nextMsgs);
+      chatCache.setMessages(activeCommentsChatIdRef.current, sorted);
+      return sorted;
     });
 
     if (isMe || nearBottom) {
@@ -1412,7 +1384,7 @@ const ChatRoom = () => {
     } else {
       setHasNewMessagesBelow(true);
     }
-  }, [user?.email]);
+  }, [user, isUserNearBottom, scrollToBottom]);
 
   const removeAttachment = (index) => {
     setSelectedAttachments(prev => prev.filter((_, i) => i !== index));
@@ -1502,53 +1474,68 @@ const ChatRoom = () => {
 
   const commentsAbortControllerRef = useRef(null);
   const activeCommentsChatIdRef = useRef(chatId);
+  const activeCommentsAccountRef = useRef((user?.email || user?.username || "").toLowerCase().trim());
+  activeCommentsAccountRef.current = (user?.email || user?.username || "").toLowerCase().trim();
   const activeFetchingChatIdRef = useRef(null);
   const isFetchingCommentsRef = useRef(false);
 
-  const fetchHistory = useCallback(async (isUserRetry = false) => {
+  const fetchHistory = useCallback(async (isUserRetry = false, { background = false } = {}) => {
     if (!chatId) {
       setLoadingComments(false);
       return;
     }
 
-    // Prevent duplicate in-flight requests for the same chatId unless it is an explicit user retry
-    if (activeFetchingChatIdRef.current === chatId && !isUserRetry) {
+    // Prevent duplicate in-flight requests for the same chatId unless explicit retry or background catch-up
+    if (activeFetchingChatIdRef.current === chatId && !isUserRetry && !background) {
       return;
     }
 
-    // Cancel any previous in-flight fetch for a different chat
-    if (commentsAbortControllerRef.current) {
+    if (commentsAbortControllerRef.current && !background) {
       commentsAbortControllerRef.current.abort();
     }
     const controller = new AbortController();
-    commentsAbortControllerRef.current = controller;
+    if (!background) {
+      commentsAbortControllerRef.current = controller;
+    }
     const signal = controller.signal;
+    const fetchStartedAt = Date.now();
+    const startedAccount = activeCommentsAccountRef.current;
     activeCommentsChatIdRef.current = chatId;
     activeFetchingChatIdRef.current = chatId;
 
-    // Check if comments are already available in cache or memory
     const cached = chatCache.getMessages(chatId);
     const hasCachedData = Array.isArray(cached) && cached.length > 0;
 
-    if (hasCachedData) {
-      // Immediately display cached comments without blocking
-      setMessages(cached);
-      setLoadingComments(false);
-      cached.forEach(m => {
-        if (m && m.id) processedMessageIdsRef.current.add(String(m.id));
-      });
-    } else {
-      // Show loading indicator only when comments genuinely need to be fetched and are not yet available
-      setLoadingComments(true);
+    if (!background) {
+      if (hasCachedData) {
+        setMessages(prev =>
+          prev.length > 0
+            ? prev
+            : sortGroupMessagesChronologically(cached)
+        );
+        setLoadingComments(false);
+        cached.forEach(m => {
+          if (m && m.id) processedMessageIdsRef.current.add(String(m.id));
+        });
+      } else {
+        setLoadingComments(true);
+      }
+      setCommentsError(null);
     }
-    setCommentsError(null);
     isFetchingCommentsRef.current = true;
 
     try {
-      const res = await chatAPI.getMessageHistory(chatId, { signal, forceRefresh: isUserRetry });
-      
-      // If user switched to another chat while fetching, discard this result
-      if (activeCommentsChatIdRef.current !== chatId || signal.aborted) {
+      const res = await chatAPI.getMessageHistory(chatId, {
+        signal,
+        forceRefresh: Boolean(isUserRetry || background)
+      });
+
+      // Discard stale response if user switched chat or account while fetching
+      if (
+        activeCommentsChatIdRef.current !== chatId ||
+        activeCommentsAccountRef.current !== startedAccount ||
+        signal.aborted
+      ) {
         return;
       }
 
@@ -1567,52 +1554,65 @@ const ChatRoom = () => {
         }
       }
 
-      const normalizedHistory = history.map(msg => {
-        if (!msg) return null;
-        const content = msg.content !== undefined && msg.content !== null
-          ? msg.content
-          : (msg.message !== undefined && msg.message !== null ? msg.message : (msg.text || msg.body || ""));
-        const sender = msg.sender || msg.senderEmail || msg.sender_email || msg.from || "";
-        const timestamp = msg.timestamp || msg.createdAt || msg.created_at || msg.time || msg.sentDate || "";
-        
-        return {
-          ...msg,
-          id: msg.id || msg._id,
-          content,
-          message: content,
-          sender,
-          timestamp,
-          parsedAttachments: msg.parsedAttachments || getNormalizedAttachments(msg)
-        };
-      }).filter(Boolean);
+      const normalizedHistory = sortGroupMessagesChronologically(
+        history
+          .map(msg => normalizeGroupComment(msg, getNormalizedAttachments))
+          .filter(Boolean)
+      );
 
-      normalizedHistory.forEach(msg => {
-        if (msg && msg.id) {
-          processedMessageIdsRef.current.add(String(msg.id));
+      const pendingDeleteIds = new Set(
+        Object.values(pendingColabDeletionsRef.current || {})
+          .filter(op => op && !op.committed && op.msgId !== undefined && op.msgId !== null)
+          .map(op => String(op.msgId))
+      );
+
+      let addedNewMessages = false;
+      setMessages(prev => {
+        const merged = mergeGroupMessages(prev, normalizedHistory, {
+          fetchStartedAt,
+          pendingDeleteIds,
+          currentUser: user
+        });
+        if (merged.length > prev.length) {
+          addedNewMessages = true;
         }
+        processedMessageIdsRef.current.clear();
+        merged.forEach(m => {
+          if (m && m.id && !m.isOptimistic && !m.sendFailed) {
+            processedMessageIdsRef.current.add(String(m.id));
+          }
+        });
+        chatCache.setMessages(chatId, merged);
+        return merged;
       });
 
-      // Render messages immediately without blocking
-      setMessages(normalizedHistory);
       setCommentsError(null);
-      chatCache.setMessages(chatId, normalizedHistory);
+      if (background && addedNewMessages && !isUserNearBottom()) {
+        setHasNewMessagesBelow(true);
+      } else if (!background || (addedNewMessages && isUserNearBottom())) {
+        scrollToBottom(!background);
+      }
     } catch (err) {
-      if (activeCommentsChatIdRef.current !== chatId || signal.aborted) {
+      if (
+        activeCommentsChatIdRef.current !== chatId ||
+        activeCommentsAccountRef.current !== startedAccount ||
+        signal.aborted
+      ) {
         return;
       }
 
       const isCanceled = (
-        err?.name === 'CanceledError' || 
+        err?.name === 'CanceledError' ||
         err?.name === 'AbortError' ||
-        err?.code === 'ERR_CANCELED' || 
+        err?.code === 'ERR_CANCELED' ||
         err?.message === 'canceled' ||
         signal.aborted
       );
 
-      if (!isCanceled) {
+      if (!isCanceled && !background) {
         const fallback = chatCache.getMessages(chatId);
         if (fallback && fallback.length > 0) {
-          setMessages(fallback);
+          setMessages(prev => (prev.length > 0 ? prev : sortGroupMessagesChronologically(fallback)));
           setCommentsError(null);
         } else {
           const isTimeout = err?.code === 'ECONNABORTED' || err?.message?.includes('timeout');
@@ -1627,21 +1627,23 @@ const ChatRoom = () => {
             return;
           }
           console.warn("Could not fetch comments history:", err?.message || err);
-          setCommentsError(isTimeout 
+          setCommentsError(isTimeout
             ? "Request timed out while loading comments. Please try again."
             : (err?.response?.data?.message || "Unable to load comments. Please check your connection.")
           );
         }
       }
     } finally {
-      if (activeCommentsChatIdRef.current === chatId) {
+      if (activeCommentsChatIdRef.current === chatId && activeCommentsAccountRef.current === startedAccount) {
         activeFetchingChatIdRef.current = null;
         isFetchingCommentsRef.current = false;
         setLoadingComments(false);
-        scrollToBottom(true);
+        if (!background) {
+          scrollToBottom(true);
+        }
       }
     }
-  }, [chatId]);
+  }, [chatId, user, isUserNearBottom, scrollToBottom]);
   fetchHistoryRef.current = fetchHistory;
 
   useEffect(() => {
@@ -1654,21 +1656,24 @@ const ChatRoom = () => {
     prevChatIdRef.current = chatId;
     prevMessagesLengthRef.current = 0;
 
-    // Immediately display cached comments if available
+    // Immediately display account-scoped cached comments if available
     const cached = chatCache.getMessages(chatId);
     if (cached && Array.isArray(cached) && cached.length > 0) {
-      setMessages(cached);
+      const sortedCached = sortGroupMessagesChronologically(cached);
+      setMessages(sortedCached);
       setLoadingComments(false);
-      cached.forEach(m => {
+      processedMessageIdsRef.current.clear();
+      sortedCached.forEach(m => {
         if (m && m.id) processedMessageIdsRef.current.add(String(m.id));
       });
     } else {
+      processedMessageIdsRef.current.clear();
       setMessages([]);
       setLoadingComments(true);
     }
     setCommentsError(null);
 
-    // Load comments
+    // Load authoritative group comment history
     fetchHistory();
 
     return () => {
@@ -1679,7 +1684,7 @@ const ChatRoom = () => {
       activeFetchingChatIdRef.current = null;
       isFetchingCommentsRef.current = false;
     };
-  }, [chatId, fetchHistory]);
+  }, [chatId, user?.email, user?.id, fetchHistory]);
 
   const fetchChatDetails = async (signal) => {
     if (chat) return;
@@ -1850,23 +1855,53 @@ const ChatRoom = () => {
     };
   }, [chatId]);
 
-  // Subscribe to live messages over WebSocket
+  // Subscribe to live messages over WebSocket, catch up missed messages on reconnect,
+  // and keep fallback polling active only if WebSocket is disconnected
+  const wasSocketConnectedRef = useRef(false);
   useEffect(() => {
     let subscription = null;
     if (chatId && isConnected) {
       subscription = subscribeToChat(chatId, (response) => {
         handleIncomingMessage(response);
       });
+
+      if (wasSocketConnectedRef.current) {
+        // Reconnected after drop -> fetch any missed comments silently
+        fetchHistoryRef.current?.(false, { background: true });
+      }
+      wasSocketConnectedRef.current = true;
+    } else if (!isConnected) {
+      wasSocketConnectedRef.current = false;
     }
 
+    let fallbackTimer = null;
+    if (chatId && !isConnected) {
+      fallbackTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          fetchHistoryRef.current?.(false, { background: true });
+        }
+      }, 8000);
+    }
+
+    const handleVisibilityOrFocus = () => {
+      if (chatId && document.visibilityState === 'visible') {
+        fetchHistoryRef.current?.(false, { background: true });
+      }
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
+      if (fallbackTimer) clearInterval(fallbackTimer);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       try {
         if (subscription && typeof subscription.unsubscribe === 'function') {
           subscription.unsubscribe();
         }
       } catch (e) {}
     };
-  }, [chatId, isConnected, handleIncomingMessage]);
+  }, [chatId, isConnected, subscribeToChat, handleIncomingMessage, user?.email]);
 
   // Lazy load templates ONLY when user actually opens the Compose Broadcast modal
   useEffect(() => {
@@ -1875,16 +1910,65 @@ const ChatRoom = () => {
     }
   }, [showComposeModal]);
 
+  const deliverCommentPayload = useCallback(async (payload, tempId) => {
+    const sendTimeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error("Send request timed out")), 15000)
+    );
+
+    try {
+      const res = await Promise.race([
+        chatAPI.sendMessage(payload),
+        sendTimeout
+      ]);
+      const response = res?.data?.data || res?.data;
+      if (response && (response.id !== undefined || response._id !== undefined)) {
+        handleIncomingMessage(response, tempId);
+      } else {
+        setMessages(prev => {
+          const next = prev.map(m =>
+            m.id === tempId ? { ...m, isOptimistic: false, sendFailed: false } : m
+          );
+          chatCache.setMessages(activeCommentsChatIdRef.current, next);
+          return next;
+        });
+      }
+    } catch (err) {
+      console.error("Failed to send comment:", err);
+      toast.error(err?.response?.data?.message || "Failed to send comment. Click Retry to resend.");
+      setMessages(prev =>
+        prev.map(m =>
+          m.id === tempId
+            ? { ...m, isOptimistic: false, sendFailed: true, _retryPayload: payload }
+            : m
+        )
+      );
+    }
+  }, [handleIncomingMessage]);
+
+  const handleRetryComment = useCallback(async (failedMsg) => {
+    if (!failedMsg || !failedMsg.id) return;
+    const retryPayload = failedMsg._retryPayload || {
+      chatId: parseInt(chatId),
+      sender: failedMsg.senderEmail || failedMsg.sender || user?.email || user?.username || "",
+      message: failedMsg.content || failedMsg.message || "",
+      attachmentsJson: failedMsg.attachmentsJson || null
+    };
+    const tempId = failedMsg.id;
+
+    setMessages(prev =>
+      prev.map(m =>
+        m.id === tempId
+          ? { ...m, isOptimistic: true, sendFailed: false, timestamp: new Date().toISOString() }
+          : m
+      )
+    );
+    await deliverCommentPayload(retryPayload, tempId);
+  }, [chatId, user?.email, user?.username, deliverCommentPayload]);
+
   const handleSend = async (e) => {
     e.preventDefault();
-    if (isSendingComment) return;
     if (!newMessage.trim() && selectedAttachments.length === 0) return;
 
-    // Save current input to restore in case sending fails
-    const savedText = newMessage;
-    const savedAttachments = [...selectedAttachments];
-
-    // Create attachment objects with structure: { name, url, type, size }
     const attachments = selectedAttachments.map(a => ({
       name: a.name || a.fileName || "attachment",
       url: a.url || a.fileUrl || a.content || "",
@@ -1892,39 +1976,12 @@ const ChatRoom = () => {
       size: a.size || a.fileSize || 0
     }));
 
-    // Convert the attachment array to JSON
     const attachmentsJson = attachments.length > 0 ? JSON.stringify(attachments) : null;
-
     const contentText = newMessage.trim();
     const senderEmail = user?.email || user?.username || "";
     const senderDisplayName = [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() || user?.displayName || user?.name || user?.username || "";
 
-    // Optimistic update with unique temp ID
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const tempMsg = {
-      id: tempId,
-      chatId: parseInt(chatId),
-      sender: senderEmail,
-      senderEmail: user?.email || "",
-      senderUsername: user?.username || "",
-      senderName: senderDisplayName,
-      content: contentText,
-      message: contentText,
-      attachmentsJson: attachmentsJson,
-      parsedAttachments: attachments,
-      timestamp: new Date().toISOString(),
-      isOptimistic: true
-    };
-    
-    setMessages(prev => [...prev, tempMsg]);
-    setNewMessage("");
-    newMessageRef.current = "";
-    commentCursorRef.current = { start: 0, end: 0 };
-    setSelectedAttachments([]);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    setIsSendingComment(true);
-    scrollToBottom(true);
-
     const payload = {
       chatId: parseInt(chatId),
       sender: senderEmail,
@@ -1932,57 +1989,33 @@ const ChatRoom = () => {
       attachmentsJson: attachmentsJson
     };
 
-    const sendTimeout = new Promise((_, reject) => 
-      setTimeout(() => reject(new Error("Send request timed out")), 10000)
-    );
+    const tempMsg = {
+      id: tempId,
+      chatId: parseInt(chatId),
+      sender: senderEmail,
+      senderEmail: user?.email || "",
+      senderId: user?.id ?? user?.userId,
+      senderUsername: user?.username || "",
+      senderName: senderDisplayName,
+      content: contentText,
+      message: contentText,
+      attachmentsJson: attachmentsJson,
+      parsedAttachments: attachments,
+      timestamp: new Date().toISOString(),
+      isOptimistic: true,
+      sendFailed: false,
+      _retryPayload: payload
+    };
 
-    try {
-      if (attachmentsJson) {
-        // Messages with attachments are sent via HTTP REST (POST /api/chat/message)
-        const res = await Promise.race([
-          chatAPI.sendMessage(payload),
-          sendTimeout
-        ]);
-        const response = res.data?.data || res.data;
-        if (response && response.id) {
-          handleIncomingMessage(response, tempId);
-        } else {
-          setMessages(prev => prev.map(m => m.id === tempId ? { ...m, isOptimistic: false } : m));
-        }
-      } else {
-        let isSentViaWs = false;
-        if (isConnected) {
-          try {
-            isSentViaWs = sendMessage(chatId, contentText, null) !== false;
-          } catch (wsErr) {
-            isSentViaWs = false;
-          }
-        }
-        if (!isSentViaWs) {
-          const res = await Promise.race([
-            chatAPI.sendMessage(payload),
-            sendTimeout
-          ]);
-          const response = res.data?.data || res.data;
-          if (response && response.id) {
-            handleIncomingMessage(response, tempId);
-          } else {
-            setMessages(prev => prev.map(m => m.id === tempId ? { ...m, isOptimistic: false } : m));
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Failed to send comment:", err);
-      toast.error("Failed to send comment. Please try again.");
-      // Restore previous input and remove temporary message
-      setMessages(prev => prev.filter(m => m.id !== tempId));
-      setNewMessage(savedText);
-      newMessageRef.current = savedText;
-      commentCursorRef.current = { start: savedText.length, end: savedText.length };
-      setSelectedAttachments(savedAttachments);
-    } finally {
-      setIsSendingComment(false);
-    }
+    setMessages(prev => [...prev, tempMsg]);
+    setNewMessage("");
+    newMessageRef.current = "";
+    commentCursorRef.current = { start: 0, end: 0 };
+    setSelectedAttachments([]);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    scrollToBottom(true);
+
+    await deliverCommentPayload(payload, tempId);
   };
 
   // Admin & Member role detection
@@ -2562,6 +2595,7 @@ const ChatRoom = () => {
                       isMe={isMe}
                       canDelete={canDelete}
                       onDelete={handleDeleteColabMessage}
+                      onRetry={handleRetryComment}
                       senderName={senderName}
                       theme={theme}
                       onOpenImage={setPreviewMedia}
