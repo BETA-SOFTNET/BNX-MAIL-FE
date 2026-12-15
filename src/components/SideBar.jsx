@@ -27,8 +27,7 @@ import {
   Archive,
   BarChart2,
   Bookmark,
-  Database,
-  Tag
+  Database
 } from "lucide-react";
 import { 
   MdLabel, 
@@ -203,7 +202,22 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
       case 'Subscriptions':
         return <Bookmark size={20} strokeWidth={strokeWidth} className={iconClass} />;
       case 'Manage Labels':
-        return <Tag size={20} strokeWidth={strokeWidth} className={iconClass} />;
+        return (
+          <svg
+            width={20}
+            height={20}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={iconClass}
+            aria-hidden="true"
+          >
+            <path d="M15.5 5H5C3.9 5 3 5.9 3 7v10c0 1.1.9 2 2 2h10.5c.67 0 1.27-.33 1.63-.84L21 12l-3.87-6.16C16.77 5.33 16.17 5 15.5 5z" />
+          </svg>
+        );
       case 'Mail Backup':
         return <Database size={20} strokeWidth={strokeWidth} className={iconClass} />;
       default:
