@@ -1593,17 +1593,17 @@ const Settings = () => {
   const handleToggleWritingSuggestions = async (newValue) => {
     const prev = writingSuggestions;
     setWritingSuggestions(newValue);
+    localStorage.setItem("bnx_setting_writingSuggestions", String(newValue));
     window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: newValue } }));
     try {
-      await settingsAPI.updateComposing({
-        spellingCheckEnabled: spellingCheck,
-        grammarCheckEnabled: grammarCheck,
-        autoCorrectEnabled: autoCorrect,
-        smartComposeEnabled: newValue
-      });
+      const res = await userAPI.updateSettings({ smartComposeEnabled: newValue });
+      if (res.status !== 200 && res.status !== 204 && !res.data?.success) {
+        throw new Error("Failed to update writing suggestions setting");
+      }
     } catch (err) {
       console.error("Failed to update smart compose setting:", err);
       setWritingSuggestions(prev);
+      localStorage.setItem("bnx_setting_writingSuggestions", String(prev));
       window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: prev } }));
       toast.error(t("settings.update_smart_compose_failed", "Failed to update writing suggestions setting"), { id: "settings-save-toast" });
     }
@@ -1730,7 +1730,34 @@ const Settings = () => {
     const accountEmail = resolveAccountScopeEmail(user?.email);
 
     try {
-      // 1. Persist Undo Send Delay & user composing preferences to backend
+      // 1. Run legacy /api/settings/* endpoints BEFORE PATCH /api/users/settings.
+      // SettingsController builds UserSettings with Lombok @Builder.Default (undoSendDelay = 0),
+      // so calling /api/settings/language, /composing, or /text-style AFTER /api/users/settings
+      // resets undoSendDelay back to 0 in the database.
+      await settingsAPI.updateLanguage(targetLang);
+
+      try {
+        await settingsAPI.updateComposing({
+          spellingCheckEnabled: spellingCheck,
+          grammarCheckEnabled: grammarCheck,
+          autoCorrectEnabled: autoCorrect,
+          smartComposeEnabled: writingSuggestions
+        });
+      } catch (err) {
+        console.warn("Failed to save composing preferences to endpoint:", err);
+      }
+
+      try {
+        await settingsAPI.updateTextStyle({
+          fontFamily: defaultFontFamily,
+          fontSize: defaultFontSize,
+          textColor: defaultTextColor
+        });
+      } catch (tsErr) {
+        console.warn("Failed to sync default text style to backend:", tsErr);
+      }
+
+      // 2. Persist authoritative Undo Send Delay & composing fields via PATCH /api/users/settings LAST
       const userSettingsRes = await userAPI.updateSettings({
         undoSendDelay: targetUndoDelay,
         language: targetLang,
@@ -1763,25 +1790,19 @@ const Settings = () => {
         throw new Error(`Server returned Undo Send Delay ${confirmedDelay}s instead of ${targetUndoDelay}s`);
       }
 
-      settingsLoadedRef.current = false;
-      setUndoSendDelay(confirmedDelay);
-      saveStoredUndoSendDelay(accountEmail, confirmedDelay, { broadcast: true });
-
-      // 2. Persist language and composing preferences
-      await settingsAPI.updateLanguage(targetLang);
-
-      try {
-        await settingsAPI.updateComposing({
-          spellingCheckEnabled: spellingCheck,
-          grammarCheckEnabled: grammarCheck,
-          autoCorrectEnabled: autoCorrect,
-          smartComposeEnabled: writingSuggestions
-        });
-      } catch (err) {
-        console.warn("Failed to save composing preferences to endpoint:", err);
+      // Re-verify persisted delay from GET /api/users/settings so client never masks a server overwrite
+      const verifyRes = await userAPI.getSettings();
+      const verifiedDelay = extractUndoSendDelayFromResponse(verifyRes);
+      if (verifiedDelay !== null && verifiedDelay !== targetUndoDelay) {
+        throw new Error(`Settings reload returned Undo Send Delay ${verifiedDelay}s instead of ${targetUndoDelay}s`);
       }
+      const finalDelay = verifiedDelay !== null ? verifiedDelay : confirmedDelay;
 
-      // 3. Apply language & cache secondary client settings ONLY after server save succeeds
+      settingsLoadedRef.current = true;
+      setUndoSendDelay(finalDelay);
+      saveStoredUndoSendDelay(accountEmail, finalDelay, { broadcast: true });
+
+      // 3. Apply language & cache secondary client settings ONLY after server save is verified
       applyLanguage(targetLang);
 
       localStorage.setItem("bnx_setting_writingSuggestions", writingSuggestions ? "true" : "false");
@@ -1796,15 +1817,6 @@ const Settings = () => {
           textColor: defaultTextColor
         }
       }));
-      try {
-        await settingsAPI.updateTextStyle({
-          fontFamily: defaultFontFamily,
-          fontSize: defaultFontSize,
-          textColor: defaultTextColor
-        });
-      } catch (tsErr) {
-        console.warn("Failed to sync default text style to backend:", tsErr);
-      }
       localStorage.setItem("bnx_bulk_mail_filter", bulkMailEnabled ? "true" : "false");
       localStorage.setItem("bnx_notification_filter", notificationEnabled ? "true" : "false");
 

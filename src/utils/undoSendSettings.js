@@ -1,6 +1,6 @@
 import { getActiveEmail, normalizeEmailKey } from './tokenStorage.js';
 
-export const ALLOWED_UNDO_SEND_DELAYS = [0, 5, 10, 20, 30];
+export const ALLOWED_UNDO_SEND_DELAYS = [0, 5, 10, 15, 20, 30];
 export const UNDO_SEND_SETTINGS_EVENT = 'bnx_undo_send_settings_changed';
 const UNDO_SEND_STORAGE_PREFIX = 'bnx_setting_undoSendDelay_';
 const LEGACY_UNDO_SEND_STORAGE_KEY = 'bnx_setting_undoSendDelay';
