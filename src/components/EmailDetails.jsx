@@ -1918,7 +1918,7 @@ const EmailDetails = ({
       setCustomSnooze(false);
       let ok = true;
       if (unsnoozeAction) {
-        ok = await unsnoozeAction(email?.uid || email?.id, email);
+        ok = await unsnoozeAction(email?.uid ?? email?.id, email);
       }
       if (ok === false) {
         setIsLocallySnoozed(prevSnoozed);

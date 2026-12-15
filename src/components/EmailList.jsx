@@ -639,7 +639,7 @@ const EmailList = ({
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            unsnoozeAction?.(email.uid, email);
+                            unsnoozeAction?.(email.uid ?? email.id, email);
                           }}
                           className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-blue-600 dark:text-blue-400 hover:text-blue-700 cursor-pointer"
                           title="Unsnooze (Return to Inbox)"

@@ -5200,13 +5200,20 @@ export const MailProvider = ({ children }) => {
             const preferredFolder = targetEmail?.folderName || (currentFolderRef.current?.toLowerCase() === 'snoozed' ? 'SNOOZED' : 'INBOX');
 
             // 1. Execute backend unsnooze request (try email's current folder, fallback to INBOX if needed)
+            let snoozeRes;
             try {
-                await mailAPI.snooze(resolvedUid, pastIso, preferredFolder);
+                snoozeRes = await mailAPI.snooze(resolvedUid, pastIso, preferredFolder);
+                if (snoozeRes?.data?.success === false) {
+                    throw new Error(snoozeRes?.data?.message || 'Unsnooze rejected for primary folder');
+                }
             } catch (primaryErr) {
                 if (primaryErr?.response?.status === 401 || preferredFolder.toUpperCase() === 'INBOX') {
                     throw primaryErr;
                 }
-                await mailAPI.snooze(resolvedUid, pastIso, 'INBOX');
+                snoozeRes = await mailAPI.snooze(resolvedUid, pastIso, 'INBOX');
+                if (snoozeRes?.data?.success === false) {
+                    throw new Error(snoozeRes?.data?.message || 'Failed to unsnooze email');
+                }
             }
 
             // 2. Mark as unsnoozed in local snooze tracking after backend confirms success
@@ -5244,7 +5251,7 @@ export const MailProvider = ({ children }) => {
 
             setUnreadCounts(prev => ({
                 ...prev,
-                snoozed: Math.max(0, Math.min(prev.snoozed > 0 ? prev.snoozed - 1 : 0, getActiveSnoozedCount(user?.email)))
+                snoozed: Math.max(0, (prev.snoozed || 0) > 0 ? prev.snoozed - 1 : getActiveSnoozedCount(user?.email))
             }));
 
             // 4. Invalidate affected caches and update All Mail in-place
