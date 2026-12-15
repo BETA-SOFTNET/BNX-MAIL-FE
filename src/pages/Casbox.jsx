@@ -822,6 +822,7 @@ const Casbox = () => {
   // Three-Dot Message Actions: Reply, Pin, Edit, Unsend, Forward
   const [activeMessageMenuId, setActiveMessageMenuId] = useState(null);
   const [messageMenuPosition, setMessageMenuPosition] = useState(null);
+  const activeMessageMenuAnchorRef = useRef(null);
   const [replyingToMessage, setReplyingToMessage] = useState(null);
   const [forwardingMessage, setForwardingMessage] = useState(null);
   const [forwardSearchTerm, setForwardSearchTerm] = useState("");
@@ -1068,37 +1069,65 @@ const Casbox = () => {
         }
       }
       if (messageMenuRef.current && !messageMenuRef.current.contains(e.target)) {
-        setActiveMessageMenuId(null);
-        setMessageMenuPosition(null);
+        if (!e.target?.closest?.('[data-casbox-message-menu-trigger]')) {
+          setActiveMessageMenuId(null);
+          setMessageMenuPosition(null);
+          activeMessageMenuAnchorRef.current = null;
+        }
       }
       if (reactionBarRef.current && !reactionBarRef.current.contains(e.target)) {
         setActiveReactionMsgId(null);
         setShowFullEmojiPicker(false);
       }
     };
-    const handleScrollOrResize = () => {
-      setActiveMessageMenuId(null);
-      setMessageMenuPosition(null);
+
+    let touchStartInfo = null;
+    const handleTouchStart = (e) => {
+      const touch = e.touches?.[0];
+      if (!touch) return;
+      touchStartInfo = {
+        x: touch.clientX,
+        y: touch.clientY,
+        target: e.target,
+        moved: false,
+      };
     };
+    const handleTouchMove = (e) => {
+      if (!touchStartInfo) return;
+      const touch = e.touches?.[0];
+      if (!touch) return;
+      if (Math.abs(touch.clientX - touchStartInfo.x) > 10 || Math.abs(touch.clientY - touchStartInfo.y) > 10) {
+        touchStartInfo.moved = true;
+      }
+    };
+    const handleTouchEnd = (e) => {
+      if (!touchStartInfo) return;
+      const info = touchStartInfo;
+      touchStartInfo = null;
+      if (info.moved) return;
+      handleOutsideClick({ target: info.target || e.target });
+    };
+
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
         setOpenMenuId(null);
         setOpenCombineMenuId(null);
         setActiveMessageMenuId(null);
         setMessageMenuPosition(null);
+        activeMessageMenuAnchorRef.current = null;
       }
     };
     document.addEventListener("mousedown", handleOutsideClick);
-    document.addEventListener("touchstart", handleOutsideClick);
+    document.addEventListener("touchstart", handleTouchStart, { passive: true });
+    document.addEventListener("touchmove", handleTouchMove, { passive: true });
+    document.addEventListener("touchend", handleTouchEnd, { passive: true });
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", handleScrollOrResize);
-    window.addEventListener("scroll", handleScrollOrResize, true);
     return () => {
       document.removeEventListener("mousedown", handleOutsideClick);
-      document.removeEventListener("touchstart", handleOutsideClick);
+      document.removeEventListener("touchstart", handleTouchStart);
+      document.removeEventListener("touchmove", handleTouchMove);
+      document.removeEventListener("touchend", handleTouchEnd);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", handleScrollOrResize);
-      window.removeEventListener("scroll", handleScrollOrResize, true);
     };
   }, [openMenuId, openCombineMenuId]);
 
@@ -3534,8 +3563,6 @@ const Casbox = () => {
   const selectedContactRef = React.useRef(null);
 
   const handleChatScroll = useCallback((e) => {
-    setActiveMessageMenuId(null);
-    setMessageMenuPosition(null);
     const container = e?.currentTarget || chatContainerRef.current;
     if (!container) return;
     const { scrollTop, scrollHeight, clientHeight } = container;
@@ -3543,66 +3570,161 @@ const Casbox = () => {
     isNearBottomRef.current = scrollHeight - scrollTop - clientHeight <= 120;
   }, []);
 
-  const calculateMessageMenuPosition = useCallback((btnElement) => {
+  const isMessageAnchorVisible = useCallback((btnElement) => {
+    if (!btnElement || typeof document === "undefined" || !document.body.contains(btnElement)) {
+      return false;
+    }
+    const btnRect = btnElement.getBoundingClientRect();
+    if (btnRect.width === 0 && btnRect.height === 0) return false;
+
+    const container = chatContainerRef.current;
+    if (container) {
+      const containerRect = container.getBoundingClientRect();
+      const msgElement = btnElement.closest('[id^="casbox-msg-"]') || btnElement;
+      const msgRect = msgElement.getBoundingClientRect();
+      const msgOutOfContainer =
+        msgRect.bottom <= containerRect.top + 2 ||
+        msgRect.top >= containerRect.bottom - 2;
+      const btnOutOfContainer =
+        btnRect.bottom <= containerRect.top + 2 ||
+        btnRect.top >= containerRect.bottom - 2;
+      if (msgOutOfContainer || btnOutOfContainer) {
+        return false;
+      }
+    }
+
+    if (btnRect.bottom <= 2 || btnRect.top >= window.innerHeight - 2) {
+      return false;
+    }
+    return true;
+  }, []);
+
+  const calculateMessageMenuPosition = useCallback((btnElement, menuElement = null) => {
     if (!btnElement) return null;
     const btnRect = btnElement.getBoundingClientRect();
-    const containerRect = chatContainerRef.current
-      ? chatContainerRef.current.getBoundingClientRect()
-      : { top: 0, bottom: window.innerHeight, left: 0, right: window.innerWidth };
-
     const viewportHeight = window.innerHeight;
     const viewportWidth = window.innerWidth;
+    const margin = 8;
+    const gap = 4;
 
-    const visibleTop = Math.max(0, containerRect.top);
-    const visibleBottom = Math.min(viewportHeight, containerRect.bottom);
-    const visibleLeft = Math.max(0, containerRect.left);
-    const visibleRight = Math.min(viewportWidth, containerRect.right);
+    const spaceBelow = viewportHeight - btnRect.bottom - gap - margin;
+    const spaceAbove = btnRect.top - gap - margin;
 
-    const spaceBelow = visibleBottom - btnRect.bottom;
-    const spaceAbove = btnRect.top - visibleTop;
-
-    const estimatedMenuHeight = 330;
-    const menuWidth = 168;
+    const actualHeight = menuElement
+      ? Math.max(160, (menuElement.scrollHeight || 0) + 2)
+      : 320;
+    const actualWidth = menuElement
+      ? Math.max(150, menuElement.offsetWidth || 0)
+      : 172;
 
     let placement = 'below';
-    let maxHeight = 340;
+    let maxHeight = Math.max(100, spaceBelow);
 
-    if (spaceBelow >= estimatedMenuHeight) {
+    if (spaceBelow >= actualHeight) {
       placement = 'below';
-      maxHeight = Math.min(340, spaceBelow - 12);
-    } else if (spaceAbove >= estimatedMenuHeight) {
+      maxHeight = Math.floor(spaceBelow);
+    } else if (spaceAbove >= actualHeight) {
       placement = 'above';
-      maxHeight = Math.min(340, spaceAbove - 12);
+      maxHeight = Math.floor(spaceAbove);
     } else if (spaceBelow >= spaceAbove) {
       placement = 'below';
-      maxHeight = Math.max(160, spaceBelow - 12);
+      maxHeight = Math.max(100, Math.floor(spaceBelow));
     } else {
       placement = 'above';
-      maxHeight = Math.max(160, spaceAbove - 12);
+      maxHeight = Math.max(100, Math.floor(spaceAbove));
     }
 
     let left = btnRect.left;
-    if (left + menuWidth > visibleRight - 8) {
-      left = Math.max(visibleLeft + 8, btnRect.right - menuWidth);
+    if (left + actualWidth > viewportWidth - margin) {
+      left = btnRect.right - actualWidth;
     }
-    if (left < visibleLeft + 8) {
-      left = visibleLeft + 8;
-    }
+    left = Math.max(
+      margin,
+      Math.min(Math.round(left), Math.max(margin, viewportWidth - actualWidth - margin))
+    );
 
     if (placement === 'below') {
+      const top = Math.max(margin, Math.round(btnRect.bottom + gap));
+      const clampedMaxHeight = Math.max(100, Math.floor(viewportHeight - top - margin));
       return {
-        top: `${Math.round(btnRect.bottom + 4)}px`,
-        left: `${Math.round(left)}px`,
-        maxHeight: `${Math.round(maxHeight)}px`
+        top: `${top}px`,
+        left: `${left}px`,
+        maxHeight: `${Math.min(maxHeight, clampedMaxHeight)}px`
       };
     } else {
+      const bottom = Math.max(margin, Math.round(viewportHeight - btnRect.top + gap));
+      const clampedMaxHeight = Math.max(100, Math.floor(viewportHeight - bottom - margin));
       return {
-        bottom: `${Math.round(viewportHeight - btnRect.top + 4)}px`,
-        left: `${Math.round(left)}px`,
-        maxHeight: `${Math.round(maxHeight)}px`
+        bottom: `${bottom}px`,
+        left: `${left}px`,
+        maxHeight: `${Math.min(maxHeight, clampedMaxHeight)}px`
       };
     }
   }, []);
+
+  // Keep open three-dot message menu anchored during conversation scroll/resize
+  // and close only if the associated message leaves the visible conversation area
+  useLayoutEffect(() => {
+    if (!activeMessageMenuId) {
+      activeMessageMenuAnchorRef.current = null;
+      return;
+    }
+
+    const syncPosition = () => {
+      const btnEl = activeMessageMenuAnchorRef.current;
+      if (!btnEl || !isMessageAnchorVisible(btnEl)) {
+        setActiveMessageMenuId(null);
+        setMessageMenuPosition(null);
+        activeMessageMenuAnchorRef.current = null;
+        return;
+      }
+      const nextPos = calculateMessageMenuPosition(btnEl, messageMenuRef.current);
+      if (!nextPos) return;
+      setMessageMenuPosition((prev) => {
+        if (
+          prev &&
+          prev.top === nextPos.top &&
+          prev.bottom === nextPos.bottom &&
+          prev.left === nextPos.left &&
+          prev.maxHeight === nextPos.maxHeight
+        ) {
+          return prev;
+        }
+        return nextPos;
+      });
+    };
+
+    syncPosition();
+
+    let rafId = null;
+    const handleScrollOrResize = (e) => {
+      if (e?.type === "scroll" && messageMenuRef.current && messageMenuRef.current.contains(e.target)) {
+        return;
+      }
+      if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          syncPosition();
+        });
+      }
+    };
+
+    const container = chatContainerRef.current;
+    if (container) {
+      container.addEventListener("scroll", handleScrollOrResize, { passive: true });
+    }
+    window.addEventListener("scroll", handleScrollOrResize, true);
+    window.addEventListener("resize", handleScrollOrResize);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (container) {
+        container.removeEventListener("scroll", handleScrollOrResize);
+      }
+      window.removeEventListener("scroll", handleScrollOrResize, true);
+      window.removeEventListener("resize", handleScrollOrResize);
+    };
+  }, [activeMessageMenuId, calculateMessageMenuPosition, isMessageAnchorVisible]);
 
   useEffect(() => {
     const fetchSettings = async () => {
@@ -7988,6 +8110,7 @@ const Casbox = () => {
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setActiveMessageMenuId(null);
+                                    setMessageMenuPosition(null);
                                     setActiveReactionMsgId(prev => prev === msgUniqueId ? null : msgUniqueId);
                                     setShowFullEmojiPicker(false);
                                     setEmojiSearchTerm("");
@@ -8005,6 +8128,7 @@ const Casbox = () => {
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setActiveMessageMenuId(null);
+                                    setMessageMenuPosition(null);
                                     setActiveReactionMsgId(null);
                                     setShowFullEmojiPicker(false);
                                     handleInitiateForward(msg, senderLabel);
@@ -8019,6 +8143,7 @@ const Casbox = () => {
                                 {/* Three-Dot Menu Button */}
                                 <button
                                   type="button"
+                                  data-casbox-message-menu-trigger={msgUniqueId}
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setActiveReactionMsgId(null);
@@ -8026,7 +8151,9 @@ const Casbox = () => {
                                     if (activeMessageMenuId === msgUniqueId) {
                                       setActiveMessageMenuId(null);
                                       setMessageMenuPosition(null);
+                                      activeMessageMenuAnchorRef.current = null;
                                     } else {
+                                      activeMessageMenuAnchorRef.current = e.currentTarget;
                                       const pos = calculateMessageMenuPosition(e.currentTarget);
                                       setMessageMenuPosition(pos);
                                       setActiveMessageMenuId(msgUniqueId);
@@ -8042,30 +8169,15 @@ const Casbox = () => {
 
                                 {/* Three-Dot Dropdown Menu Rendered via Portal to Avoid Any Parent/Header Clipping */}
                                 {activeMessageMenuId === msgUniqueId && messageMenuPosition && typeof document !== "undefined" && createPortal(
-                                  <>
-                                    {/* Invisible backdrop to capture outside clicks */}
-                                    <div
-                                      className="fixed inset-0 z-[99998]"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        setActiveMessageMenuId(null);
-                                        setMessageMenuPosition(null);
-                                      }}
-                                      onContextMenu={(e) => {
-                                        e.preventDefault();
-                                        setActiveMessageMenuId(null);
-                                        setMessageMenuPosition(null);
-                                      }}
-                                    />
-                                    <div
-                                      ref={messageMenuRef}
-                                      className="fixed z-[99999] min-w-[130px] max-w-[calc(100vw-16px)] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 rounded-2xl shadow-xl py-1.5 px-1 animate-in fade-in zoom-in-95 duration-150 select-none overflow-y-auto hidden-scrollbar"
-                                      style={{
-                                        ...messageMenuPosition,
-                                        borderColor: theme?.border || '#e2e8f0',
-                                      }}
-                                      onClick={(e) => e.stopPropagation()}
-                                    >
+                                  <div
+                                    ref={messageMenuRef}
+                                    className="fixed z-[99999] min-w-[130px] max-w-[calc(100vw-16px)] bg-white dark:bg-[#1e1e1e] border border-gray-100 dark:border-gray-800 rounded-2xl shadow-xl py-1.5 px-1 animate-in fade-in zoom-in-95 duration-150 select-none overflow-y-auto overscroll-contain hidden-scrollbar"
+                                    style={{
+                                      ...messageMenuPosition,
+                                      borderColor: theme?.border || '#e2e8f0',
+                                    }}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -8187,8 +8299,7 @@ const Casbox = () => {
                                         <MdDeleteOutline size={16} className="text-red-600 shrink-0" />
                                         <span>Delete</span>
                                       </button>
-                                    </div>
-                                  </>,
+                                    </div>,
                                   document.body
                                 )}
                               </div>
