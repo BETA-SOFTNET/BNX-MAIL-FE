@@ -173,6 +173,9 @@ export const uploadDraftAttachmentFile = async (draftId, file, { signal, onProgr
     throw new Error("Missing draft ID for attachment upload");
   }
   const preparedFile = prepareUploadFile(file);
+  if (preparedFile && Number(preparedFile.size) === 0) {
+    throw new Error(`Cannot upload empty file "${preparedFile.name}".`);
+  }
   const fileForm = new FormData();
   fileForm.append("file", preparedFile, preparedFile.name);
 

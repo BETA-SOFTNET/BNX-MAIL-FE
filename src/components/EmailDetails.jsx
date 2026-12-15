@@ -96,6 +96,7 @@ import {
   saveDraftAttachments,
   removeDraftAttachmentFromStorage,
   clearDraftAttachments,
+  formatFileSize,
 } from "../utils/draftAttachmentStorage";
 import {
   getMimeType,
@@ -4239,14 +4240,18 @@ const EmailDetails = ({
                   }`}
                   style={hasError ? { color: theme.text } : { borderColor: theme.border, color: theme.text }}
                 >
-                  {file.previewUrl && (
+                  {file.previewUrl ? (
                     <img
                       src={file.previewUrl}
                       alt={fileName}
                       onClick={() => handlePreviewAttachment(file)}
                       className="w-6 h-6 rounded object-cover shrink-0 cursor-pointer border border-black/10 dark:border-white/10"
                     />
-                  )}
+                  ) : isImageFileName(fileName) ? (
+                    <MdImage size={15} className="text-blue-500 dark:text-blue-400 shrink-0" />
+                  ) : isVideoFileName(fileName) ? (
+                    <span className="text-sm leading-none shrink-0 select-none">🎥</span>
+                  ) : null}
                   <span 
                     onClick={() => {
                       if (!hasError || file.rawFile instanceof Blob) {
@@ -4267,7 +4272,9 @@ const EmailDetails = ({
                       ? (file.progress > 0 ? `Uploading ${file.progress}%` : "Uploading...")
                       : hasError
                       ? "Failed"
-                      : `(${Math.max(1, Math.round((file.size || 0) / 1024))} KB)`}
+                      : file.size > 0
+                      ? `(${formatFileSize(file.size) || `${Math.max(1, Math.round(file.size / 1024))} KB`})`
+                      : ""}
                   </span>
                   {hasError && (file.rawFile instanceof Blob || (file.isOriginalForward && file.sourceEmail)) && (
                     <button
