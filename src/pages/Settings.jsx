@@ -104,6 +104,12 @@ import {
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
 } from "../utils/undoSendSettings";
+import {
+  NOTIFICATION_SETTINGS_EVENT,
+  getStoredNotificationPreferences,
+  saveStoredNotificationPreferences,
+  extractNotificationPreferencesFromResponse,
+} from "../utils/notificationSettings";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -333,10 +339,11 @@ const Settings = () => {
   const [phoneNumber, setPhoneNumber] = useState("");
   const [location, setLocation] = useState("");
   const [jobTitle, setJobTitle] = useState("");
-  const [inboxNotifications, setInboxNotifications] = useState(true);
-  const [sentNotifications, setSentNotifications] = useState(false);
-  const [starredNotifications, setStarredNotifications] = useState(true);
-  const [snoozedNotifications, setSnoozedNotifications] = useState(true);
+  const initialNotifPrefs = getStoredNotificationPreferences(user?.email);
+  const [inboxNotifications, setInboxNotifications] = useState(initialNotifPrefs.inboxNotifications);
+  const [sentNotifications, setSentNotifications] = useState(initialNotifPrefs.sentNotifications);
+  const [starredNotifications, setStarredNotifications] = useState(initialNotifPrefs.starredNotifications);
+  const [snoozedNotifications, setSnoozedNotifications] = useState(initialNotifPrefs.snoozedNotifications);
   const [updatingNotificationKey, setUpdatingNotificationKey] = useState(null);
   const notifPreferencesContext = useNotificationPreferences();
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -756,6 +763,12 @@ const Settings = () => {
       recoveryLoadedRef.current = false;
       setSecuritySettingsLoaded(false);
       setUndoSendDelay(getStoredUndoSendDelay(activeAccountEmail));
+      const scopedNotifs = getStoredNotificationPreferences(activeAccountEmail);
+      setInboxNotifications(scopedNotifs.inboxNotifications);
+      setSentNotifications(scopedNotifs.sentNotifications);
+      setStarredNotifications(scopedNotifs.starredNotifications);
+      setSnoozedNotifications(scopedNotifs.snoozedNotifications);
+      setDesktopNotifications(scopedNotifs.desktopNotifications);
     }
   }, [activeAccountEmail]);
 
@@ -885,10 +898,28 @@ const Settings = () => {
           setPhoneNumber(d.phoneNumber || "");
           setLocation(d.location || "");
           setJobTitle(d.jobTitle || "");
-          setInboxNotifications(d.inboxNotifications ?? true);
-          setSentNotifications(d.sentNotifications ?? false);
-          setStarredNotifications(d.starredNotifications ?? true);
-          setSnoozedNotifications(d.snoozedNotifications ?? true);
+          const nextInboxNotif = d.inboxNotifications ?? true;
+          const nextSentNotif = d.sentNotifications ?? false;
+          const nextStarredNotif = d.starredNotifications ?? true;
+          const nextSnoozedNotif = d.snoozedNotifications ?? true;
+          const nextDesktopNotif = d.desktopNotifications ?? false;
+          setInboxNotifications(Boolean(nextInboxNotif));
+          setSentNotifications(Boolean(nextSentNotif));
+          setStarredNotifications(Boolean(nextStarredNotif));
+          setSnoozedNotifications(Boolean(nextSnoozedNotif));
+          saveStoredNotificationPreferences(reqEmail, {
+            inboxNotifications: Boolean(nextInboxNotif),
+            sentNotifications: Boolean(nextSentNotif),
+            starredNotifications: Boolean(nextStarredNotif),
+            snoozedNotifications: Boolean(nextSnoozedNotif),
+            desktopNotifications: Boolean(nextDesktopNotif),
+          });
+          if (notifPreferencesContext?.updatePreference) {
+            notifPreferencesContext.updatePreference("inboxNotifications", Boolean(nextInboxNotif), reqEmail);
+            notifPreferencesContext.updatePreference("sentNotifications", Boolean(nextSentNotif), reqEmail);
+            notifPreferencesContext.updatePreference("starredNotifications", Boolean(nextStarredNotif), reqEmail);
+            notifPreferencesContext.updatePreference("snoozedNotifications", Boolean(nextSnoozedNotif), reqEmail);
+          }
           setSoundEnabled(d.soundEnabled ?? true);
           setVibrationEnabled(d.vibrationEnabled ?? true);
           setQuietHoursEnabled(d.quietHoursEnabled ?? false);
@@ -1758,6 +1789,13 @@ const Settings = () => {
       }
 
       // 2. Persist authoritative Undo Send Delay & composing fields via PATCH /api/users/settings LAST
+      // Include active notification toggles so earlier PUT /api/settings/* calls do not revert them to @Builder.Default
+      const effectiveInboxNotif = settingsLoadedRef.current ? inboxNotifications : (notifPreferencesContext?.inboxNotifications ?? inboxNotifications);
+      const effectiveSentNotif = settingsLoadedRef.current ? sentNotifications : (notifPreferencesContext?.sentNotifications ?? sentNotifications);
+      const effectiveStarredNotif = settingsLoadedRef.current ? starredNotifications : (notifPreferencesContext?.starredNotifications ?? starredNotifications);
+      const effectiveSnoozedNotif = settingsLoadedRef.current ? snoozedNotifications : (notifPreferencesContext?.snoozedNotifications ?? snoozedNotifications);
+      const effectiveDesktopNotif = settingsLoadedRef.current ? desktopNotifications : (notifPreferencesContext?.desktopNotifications ?? desktopNotifications);
+
       const userSettingsRes = await userAPI.updateSettings({
         undoSendDelay: targetUndoDelay,
         language: targetLang,
@@ -1767,7 +1805,12 @@ const Settings = () => {
         smartComposeEnabled: writingSuggestions,
         fontFamily: defaultFontFamily,
         textStyleFontSize: defaultFontSize,
-        textColor: defaultTextColor
+        textColor: defaultTextColor,
+        inboxNotifications: Boolean(effectiveInboxNotif),
+        sentNotifications: Boolean(effectiveSentNotif),
+        starredNotifications: Boolean(effectiveStarredNotif),
+        snoozedNotifications: Boolean(effectiveSnoozedNotif),
+        desktopNotifications: Boolean(effectiveDesktopNotif),
       });
 
       const userSaveSucceeded = Boolean(
@@ -1849,6 +1892,9 @@ const Settings = () => {
       snoozedNotifications,
     };
     const prevValue = prevValues[key];
+    const accountEmail = resolveAccountScopeEmail(user?.email);
+    settingsFetchGenRef.current += 1;
+
     if (key === 'inboxNotifications') setInboxNotifications(newValue);
     if (key === 'sentNotifications') setSentNotifications(newValue);
     if (key === 'starredNotifications') setStarredNotifications(newValue);
@@ -1856,23 +1902,34 @@ const Settings = () => {
     setUpdatingNotificationKey(key);
     try {
       const res = await userAPI.updateSettings({ [key]: newValue });
-      if (res.status === 200 || res.data?.success) {
-        window.dispatchEvent(new CustomEvent('bnx_notification_settings_changed', {
-          detail: { key, value: newValue }
-        }));
-        if (notifPreferencesContext?.updatePreference) {
-          notifPreferencesContext.updatePreference(key, newValue);
-        }
-        const labelMap = {
-          inboxNotifications: 'Inbox mail alerts',
-          sentNotifications: 'Sent confirmation alerts',
-          starredNotifications: 'Starred email alerts',
-          snoozedNotifications: 'Snoozed email alerts'
-        };
-        toast.success(`${labelMap[key] || 'Notification preference'} ${newValue ? 'enabled' : 'disabled'}`);
-      } else {
-        throw new Error(res.data?.message || 'Failed to update notification preference');
+      const ok = Boolean(
+        res && (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === 'success')
+      );
+      if (!ok) {
+        throw new Error(res?.data?.message || 'Failed to update notification preference');
       }
+
+      const serverPrefs = extractNotificationPreferencesFromResponse(res);
+      if (serverPrefs && serverPrefs[key] !== undefined && serverPrefs[key] !== Boolean(newValue)) {
+        throw new Error(`Server did not retain ${key} preference`);
+      }
+
+      const persistedValue = serverPrefs && serverPrefs[key] !== undefined ? serverPrefs[key] : Boolean(newValue);
+      saveStoredNotificationPreferences(accountEmail, { [key]: persistedValue });
+      if (notifPreferencesContext?.updatePreference) {
+        notifPreferencesContext.updatePreference(key, persistedValue, accountEmail);
+      }
+      window.dispatchEvent(new CustomEvent(NOTIFICATION_SETTINGS_EVENT, {
+        detail: { email: accountEmail, key, value: persistedValue }
+      }));
+
+      const labelMap = {
+        inboxNotifications: 'Inbox mail alerts',
+        sentNotifications: 'Sent confirmation alerts',
+        starredNotifications: 'Starred email alerts',
+        snoozedNotifications: 'Snoozed email alerts'
+      };
+      toast.success(`${labelMap[key] || 'Notification preference'} ${persistedValue ? 'enabled' : 'disabled'}`);
     } catch (err) {
       if (key === 'inboxNotifications') setInboxNotifications(prevValue);
       if (key === 'sentNotifications') setSentNotifications(prevValue);
@@ -1887,17 +1944,68 @@ const Settings = () => {
   const handleSaveNotificationSettings = async (e) => {
     e.preventDefault();
     if (savingRef.current) return;
-    await saveBackendSettings({
-      inboxNotifications,
-      sentNotifications,
-      starredNotifications,
-      snoozedNotifications,
-      soundEnabled,
-      vibrationEnabled,
-      quietHoursEnabled,
+    savingRef.current = true;
+    setLoading(true);
+    settingsFetchGenRef.current += 1;
+
+    const accountEmail = resolveAccountScopeEmail(user?.email);
+    const payload = {
+      inboxNotifications: Boolean(inboxNotifications),
+      sentNotifications: Boolean(sentNotifications),
+      starredNotifications: Boolean(starredNotifications),
+      snoozedNotifications: Boolean(snoozedNotifications),
+      soundEnabled: Boolean(soundEnabled),
+      vibrationEnabled: Boolean(vibrationEnabled),
+      quietHoursEnabled: Boolean(quietHoursEnabled),
       quietHoursStart,
       quietHoursEnd
-    });
+    };
+
+    try {
+      const res = await userAPI.updateSettings(payload);
+      const ok = Boolean(
+        res && (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === 'success')
+      );
+      if (!ok) {
+        throw new Error(res?.data?.message || 'Failed to save notification settings');
+      }
+
+      const serverPrefs = extractNotificationPreferencesFromResponse(res);
+      if (serverPrefs && serverPrefs.inboxNotifications !== undefined && serverPrefs.inboxNotifications !== payload.inboxNotifications) {
+        throw new Error('Server did not persist Inbox Alert preference');
+      }
+
+      const persistedPrefs = {
+        inboxNotifications: serverPrefs?.inboxNotifications ?? payload.inboxNotifications,
+        sentNotifications: serverPrefs?.sentNotifications ?? payload.sentNotifications,
+        starredNotifications: serverPrefs?.starredNotifications ?? payload.starredNotifications,
+        snoozedNotifications: serverPrefs?.snoozedNotifications ?? payload.snoozedNotifications,
+        desktopNotifications: serverPrefs?.desktopNotifications ?? Boolean(desktopNotifications),
+      };
+
+      setInboxNotifications(persistedPrefs.inboxNotifications);
+      setSentNotifications(persistedPrefs.sentNotifications);
+      setStarredNotifications(persistedPrefs.starredNotifications);
+      setSnoozedNotifications(persistedPrefs.snoozedNotifications);
+      saveStoredNotificationPreferences(accountEmail, persistedPrefs);
+      if (notifPreferencesContext?.updatePreference) {
+        notifPreferencesContext.updatePreference('inboxNotifications', persistedPrefs.inboxNotifications, accountEmail);
+        notifPreferencesContext.updatePreference('sentNotifications', persistedPrefs.sentNotifications, accountEmail);
+        notifPreferencesContext.updatePreference('starredNotifications', persistedPrefs.starredNotifications, accountEmail);
+        notifPreferencesContext.updatePreference('snoozedNotifications', persistedPrefs.snoozedNotifications, accountEmail);
+      }
+      window.dispatchEvent(new CustomEvent(NOTIFICATION_SETTINGS_EVENT, {
+        detail: { email: accountEmail, preferences: persistedPrefs }
+      }));
+      settingsLoadedRef.current = true;
+      toast.success("Settings saved to cloud", { id: "settings-save-toast", duration: 3000 });
+    } catch (err) {
+      console.error("Save notification settings error:", err);
+      toast.error(err.response?.data?.message || err.message || "Failed to sync settings with server", { id: "settings-save-toast", duration: 3000 });
+    } finally {
+      setLoading(false);
+      savingRef.current = false;
+    }
   };
 
   const handleSaveAppearanceSettings = async (e) => {

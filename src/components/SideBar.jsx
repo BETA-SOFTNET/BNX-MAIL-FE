@@ -40,6 +40,8 @@ import {
   MdCloudUpload
 } from "react-icons/md";
 import { canAccessAllInbox } from "../utils/accountUtils";
+import { useNotificationPreferences } from "../context/NotificationPreferenceContext";
+import { shouldShowFolderUnreadBadge } from "../utils/notificationSettings";
 import { getFullLabelPath, getValidParentCandidates } from "../utils/labelHierarchy";
 
 const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) => {
@@ -48,6 +50,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
   const location = useLocation();
   const { theme, backgroundImage, sidebarVisibilityPreferences } = useTheme();
   const { unreadCounts, labels, handleCreateLabel, handleUpdateLabel, handleDeleteLabel } = useMail();
+  const { inboxNotifications = true } = useNotificationPreferences();
   const { user, getSessions } = useAuth();
 
   const handleNavigation = (path) => {
@@ -382,7 +385,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
                       </div>
 
                       {/* Unread badge on the right */}
-                      {item.name !== 'Starred' && item.name !== 'Snoozed' && count > 0 && (
+                      {shouldShowFolderUnreadBadge(item.name, count, inboxNotifications) && (
                         <span
                           className={`text-xs px-2.5 py-0.5 rounded-full hide-on-collapse font-sans shrink-0 ${
                             isActive
@@ -457,7 +460,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
                                 </span>
                               </div>
 
-                              {item.name !== 'Starred' && item.name !== 'Snoozed' && count > 0 && (
+                              {shouldShowFolderUnreadBadge(item.name, count, inboxNotifications) && (
                                 <span
                                   className={`text-xs px-2.5 py-0.5 rounded-full hide-on-collapse font-sans shrink-0 ${
                                     isActive

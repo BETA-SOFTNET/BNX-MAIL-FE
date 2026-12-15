@@ -165,7 +165,7 @@ export const SocketProvider = ({ children }) => {
                     const msg = String(data.message).toLowerCase();
                     if (msg.includes('sent') && !sentNotifications) {
                         // Suppressed by sent confirmation preference
-                    } else if (msg.includes('new email') && !inboxNotifications) {
+                    } else if ((msg.includes('new email') || msg.includes('new message') || msg.includes('inbox')) && !inboxNotifications) {
                         // Suppressed by inbox alert preference
                     } else if (msg.includes('star') && !starredNotifications) {
                         // Suppressed by starred alert preference

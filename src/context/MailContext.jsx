@@ -663,7 +663,11 @@ export const MailProvider = ({ children }) => {
             }
         }
 
-        if (newEmails.length > 0 && notifPrefsRef.current?.desktopNotifications === true) {
+        if (
+            newEmails.length > 0 &&
+            notifPrefsRef.current?.inboxNotifications !== false &&
+            notifPrefsRef.current?.desktopNotifications === true
+        ) {
             // Cap to 5 notifications per batch to avoid flooding the OS notification center
             for (const email of newEmails.slice(0, 5)) {
                 showNewEmailDesktopNotification(email, userRef.current?.email);
