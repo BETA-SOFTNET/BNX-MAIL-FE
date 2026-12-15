@@ -30,7 +30,7 @@ const Starred = ({ searchQuery }) => {
   const location = useLocation();
   const { theme, readingPaneMode } = useTheme();
   const { user } = useAuth();
-  const { emails, totalEmails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, dateFilter, isEmailStarred, recordEmailOpen } = useMail();
+  const { emails, totalEmails, currentPage, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleArchive, handleUnarchive, handleSnooze, openCompose, matchesDateFilter, dateFilter, isEmailStarred, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -52,6 +52,10 @@ const Starred = ({ searchQuery }) => {
   }, [location.pathname]);
 
   useEffect(() => {
+    setSelectedIds(new Set());
+  }, [currentPage]);
+
+  useEffect(() => {
     const handleOpenEmail = (e) => {
       const email = e.detail?.email;
       const uid = e.detail?.uid;
@@ -69,6 +73,10 @@ const Starred = ({ searchQuery }) => {
   }, [fetchEmails]);
 
   const visibleEmails = emails.filter((e) => {
+    const fLower = (e.folderName || '').toLowerCase();
+    if (fLower === 'archive' || fLower === 'archived' || e.isArchived === true || e.archived === true) {
+      return false;
+    }
     if (isSpamEmailItem(e, e.folderName) || isExcludedFromStarred(e, user?.email, e.folderName || 'starred')) {
       return false;
     }
@@ -120,6 +128,28 @@ const Starred = ({ searchQuery }) => {
 
   const selectedEmail = sortedEmails.find((e) => String(e.uid) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid) === String(selectedEmailUid) || String(selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
+
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const validKeys = new Set();
+      sortedEmails.forEach((e) => {
+        if (e._rowKey) {
+          validKeys.add(e._rowKey);
+          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
+        }
+        validKeys.add(`${e.uid}__${e.folderName || ''}`);
+        validKeys.add(String(e.uid));
+      });
+      const next = new Set();
+      prev.forEach((id) => {
+        if (validKeys.has(String(id))) {
+          next.add(id);
+        }
+      });
+      return next.size === prev.size ? prev : next;
+    });
+  }, [sortedEmails]);
 
   const handleSelectEmail = (email) => {
     if (isDraftEmail(email)) {
@@ -195,7 +225,14 @@ const Starred = ({ searchQuery }) => {
       }}
       onStar={handleUnstar}
       onArchive={(uid) => {
-        handleArchive(uid, "starred");
+        const target = selectedEmail && String(selectedEmail.uid ?? selectedEmail.id) === String(uid)
+          ? selectedEmail
+          : sortedEmails.find((e) => String(e.uid ?? e.id) === String(uid));
+        handleArchive(
+          { uid, folder: target?.folderName || "starred", email: target || null },
+          target?.folderName || "starred"
+        ).catch(() => {});
+        setSelectedEmailOverride(null);
         setSelectedEmailUid(null);
       }}
       onUnarchive={(uid) => {
@@ -258,7 +295,13 @@ const Starred = ({ searchQuery }) => {
           onSelectEmail={handleSelectEmail}
           onStar={handleUnstar}
           onDelete={handleDelete}
-          onArchive={(uid) => handleArchive(uid, "starred")}
+          onArchive={(uid, rowFolder) => {
+            const target = sortedEmails.find((e) => String(e.uid ?? e.id) === String(uid));
+            handleArchive(
+              { uid, folder: rowFolder || target?.folderName || "starred", email: target || null },
+              rowFolder || target?.folderName || "starred"
+            ).catch(() => {});
+          }}
           onSnooze={handleSnooze}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}

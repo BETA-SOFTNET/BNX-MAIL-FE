@@ -1780,7 +1780,8 @@ export const MailProvider = ({ children }) => {
             apiEmails.forEach(item => {
                 const isDraft = item.isDraft === true || item.draft === true || item.folderName?.toLowerCase()?.includes('draft');
                 const isTrash = item.folderName?.toLowerCase() === 'trash' || item.isTrash === true || item.deleted === true;
-                if (isTrash) {
+                const isArchivedItem = item.folderName?.toLowerCase() === 'archive' || item.folderName?.toLowerCase() === 'archived' || item.isArchived === true || item.archived === true;
+                if (isTrash || isArchivedItem) {
                     excludedApiCount += 1;
                     return;
                 }
@@ -1818,9 +1819,9 @@ export const MailProvider = ({ children }) => {
             storedMap.forEach((email) => {
                 const isDraft = email.isDraft === true || email.draft === true || email.folderName?.toLowerCase()?.includes('draft');
                 const isTrash = email.folderName?.toLowerCase() === 'trash' || email.isTrash === true || email.deleted === true;
-                if (isTrash) return;
-
                 const uidStr = String(email.uid ?? email.id ?? '');
+                const isArchivedItem = email.folderName?.toLowerCase() === 'archive' || email.folderName?.toLowerCase() === 'archived' || email.isArchived === true || email.archived === true || Boolean(findStoredArchiveOrigin(user?.email, email, uidStr));
+                if (isTrash || isArchivedItem) return;
                 const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
 
                 if (isExcludedFromStarred(email, user?.email, normFolder, liveSpamIdentities)) {
@@ -6027,6 +6028,9 @@ export const MailProvider = ({ children }) => {
                     }
 
                     const archiveRes = await mailAPI.archive(liveUid, liveSourceFolder);
+                    if (archiveRes?.data?.success === false) {
+                        throw new Error(archiveRes?.data?.message || 'Failed to archive email');
+                    }
                     const returnedUid = archiveRes?.data?.data?.uid ? String(archiveRes.data.data.uid) : null;
 
                     if (snap.trueOriginFolder === 'sent' || snap.itemSourceKey === 'sent') {
