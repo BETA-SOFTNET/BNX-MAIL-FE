@@ -1938,6 +1938,16 @@ const ChatRoom = () => {
       fallbackTimer = setInterval(() => {
         if (document.visibilityState === 'visible') {
           fetchHistoryRef.current?.(false, { background: true });
+        }
+      }, 8000);
+    }
+
+    // Backend POST /api/chat/{chatId}/broadcast does not emit STOMP events over /topic/chat/{chatId},
+    // so periodically sync authorized broadcasts for open GROUP chats even while WebSocket is connected
+    let broadcastSyncTimer = null;
+    if (chatId && chat?.type === 'GROUP') {
+      broadcastSyncTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
           fetchBroadcastsRef.current?.(undefined, { background: true, force: true });
         }
       }, 8000);
@@ -1954,6 +1964,7 @@ const ChatRoom = () => {
 
     return () => {
       if (fallbackTimer) clearInterval(fallbackTimer);
+      if (broadcastSyncTimer) clearInterval(broadcastSyncTimer);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       try {
@@ -1962,7 +1973,7 @@ const ChatRoom = () => {
         }
       } catch (e) {}
     };
-  }, [chatId, isConnected, subscribeToChat, handleIncomingMessage, handleIncomingBroadcast, user?.email]);
+  }, [chatId, chat?.type, isConnected, subscribeToChat, handleIncomingMessage, handleIncomingBroadcast, user?.email]);
 
   // Lazy load templates ONLY when user actually opens the Compose Broadcast modal
   useEffect(() => {

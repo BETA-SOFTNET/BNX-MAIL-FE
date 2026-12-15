@@ -218,7 +218,8 @@ export const mergeGroupMessages = (
 
 export const isBroadcastSocketEvent = (payload) => {
   if (!payload || typeof payload !== 'object') return false;
-  if (payload.type === 'BROADCAST' || payload.eventType === 'BROADCAST') return true;
+  const t = String(payload.type || payload.eventType || '').toUpperCase();
+  if (t === 'BROADCAST' || t === 'GROUP_BROADCAST' || t === 'NEW_BROADCAST') return true;
   return (
     payload.subject !== undefined &&
     payload.body !== undefined &&
