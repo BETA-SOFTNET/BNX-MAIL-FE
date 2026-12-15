@@ -457,7 +457,9 @@ export const updateSnoozedEmailReadState = (userEmail, identifier, isRead, messa
 };
 
 /**
- * Marks a snoozed email as unsnoozed in localStorage.
+ * Marks a snoozed email as unsnoozed: clears its snooze schedule metadata,
+ * removes active snooze tracking from localStorage (without leaving permanent
+ * exclusion filters), and returns the cleared snapshot for Inbox UI updates.
  */
 export const markEmailUnsnoozed = (userEmail, identifier) => {
   if (!identifier && identifier !== 0) return null;
@@ -467,23 +469,43 @@ export const markEmailUnsnoozed = (userEmail, identifier) => {
   const list = getStoredSnoozedList(userEmail);
 
   let target = null;
-  const updated = list.map(item => {
+  const remaining = [];
+  for (const item of list) {
     const match = (
       String(item.uid) === strId ||
       String(item.originalUid) === strId ||
       (normId && normalizeSnoozeMsgId(item.messageId) === normId)
     );
     if (match) {
-      target = { ...item, status: 'unsnoozed', unsnoozedAt: new Date().toISOString() };
-      return target;
+      const cleanedEmailData = item.emailData
+        ? {
+            ...item.emailData,
+            folderName: item.originalFolderName || item.emailData.originalFolderName || 'INBOX',
+            isSnoozed: false,
+            wakeUpAt: null,
+            snoozedUntil: null,
+            snoozeUntil: null,
+          }
+        : item.emailData;
+      target = {
+        ...item,
+        status: 'unsnoozed',
+        wakeUpAt: null,
+        wakeUpTime: null,
+        unsnoozedAt: new Date().toISOString(),
+        emailData: cleanedEmailData,
+      };
+    } else {
+      remaining.push(item);
     }
-    return item;
-  });
+  }
 
-  try {
-    localStorage.setItem(userKey, JSON.stringify(updated));
-    emitSnoozeStorageChange();
-  } catch (e) {}
+  if (target) {
+    try {
+      localStorage.setItem(userKey, JSON.stringify(remaining));
+      emitSnoozeStorageChange();
+    } catch (e) {}
+  }
 
   return target;
 };
@@ -567,7 +589,7 @@ export const isEmailReturnedOrUnsnoozed = (email, userEmail) => {
   });
 
   if (found) {
-    if (found.status === 'returned' || found.status === 'unsnoozed') return true;
+    if (found.status === 'returned') return true;
     if (found.wakeUpTime && found.wakeUpTime <= Date.now()) return true;
   }
   return false;
@@ -671,13 +693,15 @@ export const reconcileSnoozedWithServer = (apiEmails = [], userEmail, options = 
       } else {
         changed = true;
       }
-    } else if (pruneMissing && (item.status === 'returned' || item.status === 'unsnoozed')) {
-      const actionAtMs = new Date(item.returnedAt || item.unsnoozedAt || 0).getTime();
+    } else if (pruneMissing && item.status === 'returned') {
+      const actionAtMs = new Date(item.returnedAt || 0).getTime();
       if (actionAtMs && (now - actionAtMs) < 120000) {
         nextList.push(item);
       } else {
         changed = true;
       }
+    } else if (item.status === 'unsnoozed') {
+      changed = true;
     } else {
       nextList.push(item);
     }

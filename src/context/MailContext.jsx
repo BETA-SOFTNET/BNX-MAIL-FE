@@ -3047,7 +3047,7 @@ export const MailProvider = ({ children }) => {
                 if (countKey === 'snoozed') {
                     setUnreadCounts(prev => ({
                         ...prev,
-                        snoozed: normalizedEmails.length
+                        snoozed: calculatedTotal
                     }));
                 } else if (countKey === 'inbox' || countKey === 'unread') {
                     const unread = (targetPage === 1 && normalizedEmails.length === 0)
@@ -3343,7 +3343,7 @@ export const MailProvider = ({ children }) => {
                     if (countKey === 'snoozed') {
                         setUnreadCounts(prev => ({
                             ...prev,
-                            snoozed: normalizedEmails.length
+                            snoozed: calculatedTotal
                         }));
                     } else {
                         const unread = folderKey === 'spam'
@@ -5195,7 +5195,22 @@ export const MailProvider = ({ children }) => {
         unsnoozeInFlightRef.current.add(strUid);
 
         try {
-            const targetEmail = emailObj || emailsRef.current.find(m => String(m.uid ?? m.id) === strUid);
+            const findCachedEmail = (cacheBucket) => {
+                if (!cacheBucket || typeof cacheBucket !== 'object') return null;
+                for (const pageItems of Object.values(cacheBucket)) {
+                    if (!Array.isArray(pageItems)) continue;
+                    const found = pageItems.find(m => String(m?.uid ?? m?.id) === strUid);
+                    if (found) return found;
+                }
+                return null;
+            };
+            const targetEmail =
+                emailObj ||
+                emailsRef.current.find(m => String(m?.uid ?? m?.id) === strUid) ||
+                findCachedEmail(pagesCache.current['snoozed']) ||
+                findCachedEmail(pagesCache.current['all-mail']) ||
+                findCachedEmail(pagesCache.current['allmail']);
+
             const pastIso = new Date(Date.now() - 60000).toISOString();
             const preferredFolder = targetEmail?.folderName || (currentFolderRef.current?.toLowerCase() === 'snoozed' ? 'SNOOZED' : 'INBOX');
 
@@ -5216,20 +5231,31 @@ export const MailProvider = ({ children }) => {
                 }
             }
 
-            // 2. Mark as unsnoozed in local snooze tracking after backend confirms success
-            bumpFolderMutationVersion(['snoozed', 'inbox', 'all-inbox', 'allmail', 'unread']);
+            // 2. Clear local snooze schedule & tracking for this email after backend confirms success
+            bumpFolderMutationVersion(['snoozed', 'inbox', 'all-inbox', 'allinbox', 'all-mail', 'allmail', 'unread', 'starred', 'important']);
             const unsnoozeRecord = markEmailUnsnoozed(user?.email, strUid);
             const unsnoozeMsgId = normalizeMessageId((targetEmail || unsnoozeRecord?.emailData)?.messageId);
             if (unsnoozeMsgId) {
                 markEmailUnsnoozed(user?.email, unsnoozeMsgId);
             }
+            if (targetEmail?.originalUid && String(targetEmail.originalUid) !== strUid) {
+                markEmailUnsnoozed(user?.email, targetEmail.originalUid);
+            }
+
+            const matchesUnsnoozedEmail = (m) => {
+                if (!m) return false;
+                const mUid = String(m.uid ?? m.id ?? '');
+                if (mUid && mUid === strUid) return true;
+                if (unsnoozeMsgId && normalizeMessageId(m.messageId) === unsnoozeMsgId) return true;
+                return false;
+            };
 
             // 3. Remove from snoozed cache & active list immediately
             if (pagesCache.current['snoozed']) {
                 Object.keys(pagesCache.current['snoozed']).forEach(pKey => {
                     if (Array.isArray(pagesCache.current['snoozed'][pKey])) {
                         pagesCache.current['snoozed'][pKey] = pagesCache.current['snoozed'][pKey].filter(
-                            m => String(m.uid ?? m.id) !== strUid && (!unsnoozeMsgId || normalizeMessageId(m.messageId) !== unsnoozeMsgId)
+                            m => !matchesUnsnoozedEmail(m)
                         );
                     }
                 });
@@ -5240,9 +5266,7 @@ export const MailProvider = ({ children }) => {
 
             if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
                 setEmails(prev => {
-                    const next = prev.filter(
-                        m => String(m.uid ?? m.id) !== strUid && (!unsnoozeMsgId || normalizeMessageId(m.messageId) !== unsnoozeMsgId)
-                    );
+                    const next = prev.filter(m => !matchesUnsnoozedEmail(m));
                     emailsRef.current = next;
                     return next;
                 });
@@ -5254,24 +5278,26 @@ export const MailProvider = ({ children }) => {
                 snoozed: Math.max(0, (prev.snoozed || 0) > 0 ? prev.snoozed - 1 : getActiveSnoozedCount(user?.email))
             }));
 
-            // 4. Invalidate affected caches and update All Mail in-place
+            // 4. Invalidate affected caches and clear snooze date/time in All Mail, Starred & Important
             invalidateCache('snoozed');
             invalidateCache('inbox');
             invalidateCache('all-inbox');
             invalidateCache('allinbox');
             invalidateCache('unread');
+            invalidateCache('starred');
+            invalidateCache('important');
 
-            patchAllMailState(
-                m => String(m.uid ?? m.id) === strUid || (unsnoozeMsgId && normalizeMessageId(m.messageId) === unsnoozeMsgId),
-                m => ({
-                    ...m,
-                    folderName: 'INBOX',
-                    isSnoozed: false,
-                    snoozedUntil: null,
-                    wakeUpAt: null,
-                    snoozeUntil: null
-                })
-            );
+            const restoredFolder = unsnoozeRecord?.originalFolderName || targetEmail?.originalFolderName || 'INBOX';
+            const clearSnoozeFields = (m) => ({
+                ...m,
+                folderName: restoredFolder,
+                isSnoozed: false,
+                snoozedUntil: null,
+                wakeUpAt: null,
+                snoozeUntil: null
+            });
+
+            patchAllMailState(matchesUnsnoozedEmail, clearSnoozeFields);
 
             // 5. If viewing inbox, immediately add to emails list
             const itemData = targetEmail || unsnoozeRecord?.emailData;
@@ -5288,12 +5314,7 @@ export const MailProvider = ({ children }) => {
                     if (exists) return prev;
                     insertedToInbox = true;
                     const next = [{
-                        ...itemData,
-                        folderName: 'INBOX',
-                        isSnoozed: false,
-                        snoozedUntil: null,
-                        wakeUpAt: null,
-                        snoozeUntil: null,
+                        ...clearSnoozeFields(itemData),
                         isRead: originalRead,
                         read: originalRead
                     }, ...prev];
@@ -5315,14 +5336,28 @@ export const MailProvider = ({ children }) => {
                 }));
             }
 
-            // 7. Synchronize Snoozed & Inbox with latest backend data (unless batched)
+            // 7. Synchronize Snoozed & Inbox with authoritative backend data (unless batched)
             if (!options?.skipRefresh) {
                 if (currentFolderRef.current?.toLowerCase() === 'snoozed') {
-                    fetchEmails('snoozed', true, currentPageRef.current, true);
+                    await fetchEmails('snoozed', true, currentPageRef.current, true);
                 } else {
-                    fetchEmailsSilently('snoozed');
+                    await fetchEmailsSilently('snoozed');
                 }
                 fetchEmailsSilently('inbox');
+
+                const snoozedListAfterRefresh = currentFolderRef.current?.toLowerCase() === 'snoozed'
+                    ? emailsRef.current
+                    : (pagesCache.current['snoozed']?.[currentPageRef.current || 1] || []);
+                const stillReturnedByServer = (snoozedListAfterRefresh || []).some(matchesUnsnoozedEmail);
+                if (stillReturnedByServer) {
+                    console.error(
+                        `[Unsnooze] Backend GET /api/mail/snoozed still returned email ${strUid} after POST /api/mail/snooze completed.`
+                    );
+                    if (!silent) {
+                        toast.error('Failed to unsnooze: server still lists this email in Snoozed');
+                    }
+                    return false;
+                }
             }
 
             if (!silent) toast.success('Email unsnoozed and returned to Inbox');
