@@ -11,8 +11,12 @@ const VIRTUAL_FOLDERS = new Set(["starred", "important", "unread", "all-inbox", 
 
 export const parseArchiveTargetUid = (rawUid) => {
   if (rawUid === null || rawUid === undefined) return "";
+  if (typeof rawUid === "object") {
+    const nested = rawUid.uid ?? rawUid.id ?? "";
+    return nested === rawUid ? "" : parseArchiveTargetUid(nested);
+  }
   const str = String(rawUid).trim();
-  if (!str) return "";
+  if (!str || str === "[object Object]") return "";
   if (str.includes("__")) {
     return str.split("__")[0].trim();
   }

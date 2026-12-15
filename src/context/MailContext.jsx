@@ -5766,7 +5766,9 @@ export const MailProvider = ({ children }) => {
     const handleArchive = async (targetOrTargets, folder, silent = false) => {
         const rawList = Array.isArray(targetOrTargets)
             ? targetOrTargets
-            : [{ uid: targetOrTargets, folder }];
+            : (typeof targetOrTargets === 'object' && targetOrTargets !== null
+                ? [targetOrTargets]
+                : [{ uid: targetOrTargets, folder }]);
 
         const defaultSourceFolder = folder || currentFolderRef.current || 'inbox';
         const seenUids = new Set();
