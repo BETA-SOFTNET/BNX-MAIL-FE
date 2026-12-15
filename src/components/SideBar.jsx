@@ -133,7 +133,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
       case 'Mail Backup': return t('sidebar.mail_backup', 'Mail Backup');
       case 'Groups': return t('sidebar.groups', 'Groups');
       case 'Chat Room': return t('sidebar.chat_room', 'Chat Room');
-      case 'Casbox': return t('sidebar.casbox', 'Cashbox');
+      case 'Casbox': return t('sidebar.casbox', 'Casbox');
       case 'Vault': return t('sidebar.vault', 'Vault');
       case 'Storage Management': return t('sidebar.storage_management', 'Storage Management');
       case 'Subscriptions': return t('sidebar.subscriptions', 'Subscriptions');
@@ -493,7 +493,7 @@ const SideBar = ({ isDesktopOpen, isMobileOpen, onCloseMobile, onOpenNotes }) =>
                 <div className="w-5 flex items-center justify-center shrink-0">
                   <MdChat size={20} className="shrink-0" />
                 </div>
-                <span className="ml-3.5 text-[15px] hide-on-collapse text-left flex-1">{t('sidebar.casbox', 'Cashbox')}</span>
+                <span className="ml-3.5 text-[15px] hide-on-collapse text-left flex-1">{t('sidebar.casbox', 'Casbox')}</span>
               </button>
 
               {/* Colab Item & Nested Archived Item */}
