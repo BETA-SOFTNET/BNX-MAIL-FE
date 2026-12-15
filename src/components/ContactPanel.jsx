@@ -5,6 +5,7 @@ import { Search, Plus, X, User, Phone, Mail, Briefcase, AlertCircle, Edit2 } fro
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { getAccessToken } from '../utils/tokenStorage';
+import { isValidEmailAddress } from '../utils/recipientSuggestions';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,6 +27,30 @@ const getAppColor = (appName) => {
 };
 
 const initialFormState = { name: '', email: '', phonenumber: '', role: '' };
+const initialErrorsState = { name: '', email: '', phonenumber: '' };
+
+const validateContactName = (value) => {
+  if (!value || !value.trim()) return 'Full name is required';
+  return '';
+};
+
+const validateContactEmail = (value) => {
+  const clean = (value || '').trim();
+  if (!clean) return 'Email address is required';
+  if (/\s/.test(clean) || !isValidEmailAddress(clean)) {
+    return 'Please enter a valid email address';
+  }
+  return '';
+};
+
+const validateContactPhone = (value) => {
+  const clean = (value || '').trim();
+  if (!clean) return '';
+  if (!/^\d{10}$/.test(clean)) {
+    return 'Phone number must be exactly 10 digits';
+  }
+  return '';
+};
 
 function ContactPanelInner() {
   const { t } = useTranslation();
@@ -36,6 +61,7 @@ function ContactPanelInner() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [formData, setFormData] = useState(initialFormState);
+  const [formErrors, setFormErrors] = useState(initialErrorsState);
 
   const { data: contacts = [], isLoading, error, refetch } = useQuery({
     queryKey: ['global-contacts', userEmail],
@@ -59,21 +85,30 @@ function ContactPanelInner() {
     setIsModalOpen(false);
     setEditingId(null);
     setFormData(initialFormState);
+    setFormErrors(initialErrorsState);
   };
 
   const openAddModal = () => {
     setEditingId(null);
     setFormData(initialFormState);
+    setFormErrors(initialErrorsState);
     setIsModalOpen(true);
   };
 
   const openEditModal = (contact) => {
     setEditingId(contact.id || contact._id);
-    setFormData({
+    const rawPhone = String(contact.phonenumber || contact.phone || '').replace(/\D/g, '');
+    const nextData = {
       name: contact.name || '',
       email: contact.email || '',
-      phonenumber: contact.phonenumber || contact.phone || '',
+      phonenumber: rawPhone,
       role: contact.role || contact.designation || contact.jobTitle || ''
+    };
+    setFormData(nextData);
+    setFormErrors({
+      name: '',
+      email: '',
+      phonenumber: validateContactPhone(rawPhone)
     });
     setIsModalOpen(true);
   };
@@ -161,13 +196,31 @@ function ContactPanelInner() {
 
   const isSubmitting = createMutation.isPending || updateMutation.isPending;
 
+  const isFormValid =
+    !validateContactName(formData.name) &&
+    !validateContactEmail(formData.email) &&
+    !validateContactPhone(formData.phonenumber);
+
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!formData.name || !formData.email) return;
+    const nextErrors = {
+      name: validateContactName(formData.name),
+      email: validateContactEmail(formData.email),
+      phonenumber: validateContactPhone(formData.phonenumber)
+    };
+    setFormErrors(nextErrors);
+    if (nextErrors.name || nextErrors.email || nextErrors.phonenumber) return;
+
+    const cleanPayload = {
+      name: formData.name.trim(),
+      email: formData.email.trim(),
+      phonenumber: formData.phonenumber.trim(),
+      role: formData.role.trim()
+    };
     if (editingId) {
-      updateMutation.mutate({ id: editingId, payload: formData });
+      updateMutation.mutate({ id: editingId, payload: cleanPayload });
     } else {
-      createMutation.mutate(formData);
+      createMutation.mutate(cleanPayload);
     }
   };
 
@@ -305,16 +358,26 @@ function ContactPanelInner() {
               </button>
             </div>
             
-            <form onSubmit={handleSubmit} className="flex flex-col gap-3.5 text-sm">
+            <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-3.5 text-sm">
               <div>
                 <label className="block mb-1.5 text-xs font-medium text-gray-600 dark:text-gray-300">Full Name *</label>
                 <input 
                   required 
                   placeholder="Jane Smith"
                   value={formData.name}
-                  onChange={e => setFormData({...formData, name: e.target.value})}
-                  className="w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100" 
+                  onChange={e => {
+                    const val = e.target.value;
+                    setFormData({ ...formData, name: val });
+                    if (formErrors.name) {
+                      setFormErrors(prev => ({ ...prev, name: validateContactName(val) }));
+                    }
+                  }}
+                  onBlur={() => setFormErrors(prev => ({ ...prev, name: validateContactName(formData.name) }))}
+                  className={`w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border ${formErrors.name ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : 'border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-blue-500'} focus:ring-1 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100`} 
                 />
+                {formErrors.name && (
+                  <p className="mt-1 text-xs text-red-500">{formErrors.name}</p>
+                )}
               </div>
               
               <div>
@@ -324,20 +387,44 @@ function ContactPanelInner() {
                   required 
                   placeholder="jane@example.com"
                   value={formData.email}
-                  onChange={e => setFormData({...formData, email: e.target.value})}
-                  className="w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100" 
+                  onChange={e => {
+                    const val = e.target.value;
+                    setFormData({ ...formData, email: val });
+                    setFormErrors(prev => ({ ...prev, email: val.trim() ? validateContactEmail(val) : prev.email ? validateContactEmail(val) : '' }));
+                  }}
+                  onBlur={() => {
+                    const trimmed = formData.email.trim();
+                    if (trimmed !== formData.email) {
+                      setFormData(prev => ({ ...prev, email: trimmed }));
+                    }
+                    setFormErrors(prev => ({ ...prev, email: validateContactEmail(trimmed) }));
+                  }}
+                  className={`w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border ${formErrors.email ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : 'border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-blue-500'} focus:ring-1 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100`} 
                 />
+                {formErrors.email && (
+                  <p className="mt-1 text-xs text-red-500">{formErrors.email}</p>
+                )}
               </div>
 
               <div className="flex gap-3">
                 <div className="flex-1">
                   <label className="block mb-1.5 text-xs font-medium text-gray-600 dark:text-gray-300">Phone</label>
                   <input 
-                    placeholder="+1 234 567 890"
+                    type="tel"
+                    inputMode="numeric"
+                    placeholder="9876543210"
                     value={formData.phonenumber}
-                    onChange={e => setFormData({...formData, phonenumber: e.target.value})}
-                    className="w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100" 
+                    onChange={e => {
+                      const digitsOnly = e.target.value.replace(/\D/g, '');
+                      setFormData({ ...formData, phonenumber: digitsOnly });
+                      setFormErrors(prev => ({ ...prev, phonenumber: validateContactPhone(digitsOnly) }));
+                    }}
+                    onBlur={() => setFormErrors(prev => ({ ...prev, phonenumber: validateContactPhone(formData.phonenumber) }))}
+                    className={`w-full bg-gray-50 dark:bg-gray-900/50 px-3 py-2.5 rounded-lg outline-none border ${formErrors.phonenumber ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : 'border-gray-200 dark:border-gray-700 focus:border-blue-500 focus:ring-blue-500'} focus:ring-1 transition-all placeholder-gray-400 text-gray-800 dark:text-gray-100`} 
                   />
+                  {formErrors.phonenumber && (
+                    <p className="mt-1 text-xs text-red-500">{formErrors.phonenumber}</p>
+                  )}
                 </div>
                 <div className="flex-1">
                   <label className="block mb-1.5 text-xs font-medium text-gray-600 dark:text-gray-300">Role</label>
@@ -351,9 +438,9 @@ function ContactPanelInner() {
               </div>
 
               <button 
-                disabled={isSubmitting} 
+                disabled={isSubmitting || !isFormValid} 
                 type="submit" 
-                className="mt-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg shadow-sm shadow-blue-500/20 disabled:opacity-50 transition-all active:scale-[0.98] cursor-pointer"
+                className="mt-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-medium rounded-lg shadow-sm shadow-blue-500/20 disabled:opacity-50 disabled:cursor-not-allowed transition-all active:scale-[0.98] cursor-pointer"
               >
                 {isSubmitting ? 'Saving...' : (editingId ? 'Save Changes' : 'Save Contact')}
               </button>
