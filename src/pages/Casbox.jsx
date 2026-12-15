@@ -5710,7 +5710,7 @@ const Casbox = () => {
           <div className="flex flex-col items-center justify-center h-full text-gray-400 dark:text-gray-600 opacity-80 pb-20 px-4 text-center">
             <MdSend className="text-4xl mb-3 opacity-30" />
             <p className="text-sm font-medium">
-              {isCasboxFiltering ? "No matching Cashbox messages found" : "No messages found"}
+              {isCasboxFiltering ? "No matching Casbox messages found" : "No messages found"}
             </p>
             {isCasboxFiltering && (
               <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
@@ -5893,7 +5893,7 @@ const Casbox = () => {
             {isCasboxFiltering ? (
               <>
                 <MdSearch className="text-4xl mb-3 opacity-30" />
-                <p className="text-sm font-medium">No matching Cashbox messages found</p>
+                <p className="text-sm font-medium">No matching Casbox messages found</p>
                 <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
                   No messages match the selected date filter or search query.
                 </p>
