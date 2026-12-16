@@ -36,6 +36,7 @@ const Inbox = ({ searchQuery }) => {
   const lastDeepLinkedOpenRef = React.useRef(null);
 
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
+  const [selectedEmailKey, setSelectedEmailKey] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
   const [activeTab, setActiveTab] = useState(() => {
     try {
@@ -152,7 +153,10 @@ const Inbox = ({ searchQuery }) => {
     return getServerPageDisplayedEmails(sortedEmails, emailsPerPage);
   }, [isAllInbox, allInboxDisplayedEmails, isInboxImportantTab, sortedEmails, currentPage, emailsPerPage]);
 
-  const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
+  const baseSelectedEmail = (isAllInbox && selectedEmailKey
+    ? sortedEmails.find((e) => getAllInboxEmailSelectionKey(e) === selectedEmailKey)
+    : null) ||
+    sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
   const selectedEmail = baseSelectedEmail ? {
@@ -162,6 +166,7 @@ const Inbox = ({ searchQuery }) => {
 
   useEffect(() => {
     setSelectedEmailUid(null);
+    setSelectedEmailKey(null);
     setSelectedEmailOverride(null);
     setSelectedIds(new Set());
   }, [location.pathname, activeTab, currentPage, emailsPerPage, dateFilter, customDateRange]);
@@ -183,6 +188,7 @@ const Inbox = ({ searchQuery }) => {
         }
       }
       setSelectedEmailUid(stateUid);
+      setSelectedEmailKey(stateEmail && isAllInbox ? getAllInboxEmailSelectionKey(stateEmail) : null);
       if (stateEmail) setSelectedEmailOverride(stateEmail);
       if (stateEmail && !stateEmail.isRead && handleMarkRead) {
         handleMarkRead(stateUid, true, stateEmail);
@@ -200,6 +206,7 @@ const Inbox = ({ searchQuery }) => {
           recordEmailOpen(email);
         }
         setSelectedEmailUid(uid);
+        setSelectedEmailKey(email && isAllInbox ? getAllInboxEmailSelectionKey(email) : null);
         if (email) setSelectedEmailOverride(email);
         if (email && !email.isRead && handleMarkRead) {
           handleMarkRead(uid, true, email);
@@ -264,6 +271,7 @@ const Inbox = ({ searchQuery }) => {
       recordEmailOpen(email);
     }
     setSelectedEmailOverride(null);
+    setSelectedEmailKey(isAllInbox ? getAllInboxEmailSelectionKey(email) : null);
     setSelectedEmailUid(email.uid);
     const unread = typeof isEmailRead === 'function'
       ? !isEmailRead(email.uid ?? email.id, email)
@@ -457,6 +465,7 @@ const Inbox = ({ searchQuery }) => {
           recordEmailOpen(email);
         }
         setSelectedEmailOverride(null);
+        setSelectedEmailKey(isAllInbox ? getAllInboxEmailSelectionKey(email) : null);
         setSelectedEmailUid(email.uid);
         const unread = typeof isEmailRead === 'function'
           ? !isEmailRead(email.uid ?? email.id, email)
@@ -468,15 +477,18 @@ const Inbox = ({ searchQuery }) => {
       email={selectedEmail}
       onBack={() => {
         setSelectedEmailOverride(null);
+        setSelectedEmailKey(null);
         setSelectedEmailUid(null);
       }}
       onDelete={(uid) => {
         handleMoveToTrash(uid, currentFolder);
+        setSelectedEmailKey(null);
         setSelectedEmailUid(null);
       }}
       onStar={(uid, f) => handleToggleStar(uid, f || currentFolder || "inbox")}
       onArchive={(uid) => {
         handleArchive(uid, currentFolder);
+        setSelectedEmailKey(null);
         setSelectedEmailUid(null);
       }}
       onSnooze={handleSnooze}

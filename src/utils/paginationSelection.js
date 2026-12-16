@@ -268,6 +268,9 @@ export function computeEmailDetailsPagination({
   const startOffset = isClientPaginatedView ? 0 : (safePage - 1) * pageSize;
 
   const targetRowKey = email?._rowKey ? String(email._rowKey) : null;
+  const targetAccountEmail = email?.accountEmail
+    ? String(email.accountEmail).trim().toLowerCase()
+    : null;
   const targetUid = email?.uid ?? email?.id;
   const targetUidStr = targetUid !== undefined && targetUid !== null ? String(targetUid) : null;
   const targetFolder = email?.folderName ? String(email.folderName).toLowerCase() : null;
@@ -275,6 +278,17 @@ export function computeEmailDetailsPagination({
   let localIdx = -1;
   if (targetRowKey) {
     localIdx = list.findIndex((e) => e?._rowKey && String(e._rowKey) === targetRowKey);
+  }
+  if (localIdx === -1 && targetAccountEmail && targetUidStr !== null) {
+    localIdx = list.findIndex((e) => {
+      const eAcc = e?.accountEmail ? String(e.accountEmail).trim().toLowerCase() : "";
+      const eUid = String(e?.uid ?? e?.id ?? "");
+      if (eAcc !== targetAccountEmail || eUid !== targetUidStr) return false;
+      if (targetFolder && e?.folderName) {
+        return String(e.folderName).toLowerCase() === targetFolder;
+      }
+      return true;
+    });
   }
   if (localIdx === -1 && targetUidStr !== null && targetFolder) {
     localIdx = list.findIndex(
