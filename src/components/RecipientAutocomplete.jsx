@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useLayoutEffect, useRef } from "react";
+import React, { useState, useLayoutEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { MdPersonAdd } from "react-icons/md";
 import { getAvatarColor, getInitials } from "../utils/recipientSuggestions";
 import { useAuth } from "../context/AuthContext";
-import { resolveProfilePictureUrl } from "../utils/accountUtils";
+import UserAvatar from "./UserAvatar";
 
 const computeDropdownCoords = (anchorEl) => {
   if (!anchorEl) return null;
@@ -70,7 +70,6 @@ const RecipientAutocomplete = ({
 }) => {
   const { user } = useAuth();
   const hasSuggestions = Array.isArray(suggestions) && suggestions.length > 0;
-  const [imageErrorMap, setImageErrorMap] = useState({});
   const [dropdownCoords, setDropdownCoords] = useState(null);
   const internalDropdownRef = useRef(null);
 
@@ -82,10 +81,6 @@ const RecipientAutocomplete = ({
     } else if (dropdownRef) {
       dropdownRef.current = node;
     }
-  };
-
-  const handleImageError = (cacheKey) => {
-    setImageErrorMap((prev) => ({ ...prev, [cacheKey]: true }));
   };
 
   // Keep position synchronized on resize, scroll, or anchor layout changes
@@ -173,17 +168,18 @@ const RecipientAutocomplete = ({
         const category = (suggestion.category || suggestion.source || "INBOX").toUpperCase();
         const avatarColor = getAvatarColor(suggestion.email);
         const displayName = isNew ? "Add Recipient" : (suggestion.name || suggestion.email.split("@")[0]);
-        const isCurrentUser = Boolean(
-          user?.email &&
-          suggestion.email &&
-          suggestion.email.trim().toLowerCase() === user.email.trim().toLowerCase()
-        );
-        const rawAvatarUrl = isCurrentUser
-          ? (user?.profilePictureUrl || suggestion.avatarUrl || suggestion.profilePictureUrl || suggestion.profilePicture || suggestion.avatar)
-          : (suggestion.avatarUrl || suggestion.profilePictureUrl || suggestion.profilePicture || suggestion.avatar);
-        const resolvedAvatarUrl = resolveProfilePictureUrl(rawAvatarUrl);
-        const errorCacheKey = `${suggestion.email}::${resolvedAvatarUrl || ""}`;
-        const hasValidImage = Boolean(resolvedAvatarUrl && !imageErrorMap[errorCacheKey]);
+        const hasExplicitAvatarField =
+          suggestion.avatarResolved === true ||
+          suggestion.avatarUrl !== undefined ||
+          suggestion.profilePictureUrl !== undefined ||
+          suggestion.profilePicture !== undefined ||
+          suggestion.avatar !== undefined;
+        const rawSuggestionAvatar =
+          suggestion.avatarUrl ??
+          suggestion.profilePictureUrl ??
+          suggestion.profilePicture ??
+          suggestion.avatar ??
+          undefined;
 
         return (
           <div
@@ -205,19 +201,18 @@ const RecipientAutocomplete = ({
               <div className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs bg-blue-600 text-white shadow-xs shrink-0">
                 <MdPersonAdd size={16} />
               </div>
-            ) : hasValidImage ? (
-              <img
-                src={resolvedAvatarUrl}
-                alt={displayName}
-                onError={() => handleImageError(errorCacheKey)}
-                className="w-8 h-8 rounded-full object-cover shrink-0 shadow-xs border border-gray-100 dark:border-neutral-700"
-              />
             ) : (
-              <div
-                className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs uppercase text-white shadow-xs shrink-0 ${avatarColor}`}
-              >
-                {getInitials(displayName)}
-              </div>
+              <UserAvatar
+                email={suggestion.email}
+                name={displayName}
+                avatarUrl={rawSuggestionAvatar}
+                explicitlyResolved={Boolean(suggestion.avatarResolved && rawSuggestionAvatar === null && hasExplicitAvatarField)}
+                currentUser={user}
+                imgContainerClassName="w-8 h-8 rounded-full shrink-0 shadow-xs border border-gray-100 dark:border-neutral-700 overflow-hidden"
+                imgClassName="w-full h-full object-cover"
+                fallbackClassName={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs uppercase text-white shadow-xs shrink-0 ${avatarColor}`}
+                fallbackContent={getInitials(displayName)}
+              />
             )}
 
             {/* Gmail-Style Two-Line Text (Display Name on Line 1, Email Address on Line 2) */}

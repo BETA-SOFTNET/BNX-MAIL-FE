@@ -257,8 +257,8 @@ const ComposePage = () => {
             setSuggestions(merged);
             setShowSuggestions(merged.length > 0);
           }
-        } else if (!isCompleteValidEmail) {
-          // Stage 1: Partial query -> only sync communication contacts
+        } else {
+          // Stage 1: Sync communication contacts (also refreshes avatarUrl for matched contacts)
           const res = await mailAPI.autocompleteRecipients(clean, 8, 'contacts');
           if (searchRequestIdRef.current[field] !== currentReqId) return; // Discard outdated response
 

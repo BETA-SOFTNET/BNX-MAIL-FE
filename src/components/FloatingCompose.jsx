@@ -740,8 +740,8 @@ const ComposeWindow = ({
             const finalMerged = isCasbox ? merged.filter((s) => s && s.email && !isExternalEmailDomain(s.email)) : merged;
             setSuggestions(finalMerged);
           }
-        } else if (!isCompleteValidEmail) {
-          // Stage 1: Partial query -> only sync communication contacts (contacts mode)
+        } else {
+          // Stage 1: Sync communication contacts (also refreshes avatarUrl when a complete email is in local contacts)
           const res = await mailAPI.autocompleteRecipients(clean, 10, 'contacts');
           if (searchRequestIdRef.current[field] !== currentReqId) return; // Discard outdated response
 

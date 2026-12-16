@@ -85,6 +85,13 @@ import logo from "../assets/bnx-remove.png";
 import html2pdf from "html2pdf.js";
 import { sanitizeAndTargetEmailLinks, linkifyPlainText, isHtmlContentString } from "../utils/htmlUtils";
 import RecipientAutocomplete from "./RecipientAutocomplete";
+import UserAvatar from "./UserAvatar";
+import {
+  doesUserMatchEmail,
+  fetchDeduplicatedUserAvatar,
+  getCachedAvatar,
+  seedAvatarCache,
+} from "../utils/profileAvatarCache";
 import {
   formatRecipientsDisplay,
   formatRecipientGroupDisplay,
@@ -919,6 +926,62 @@ const EmailDetails = ({
     return colors[Math.abs(hash) % colors.length];
   }, [senderDisplayName]);
 
+  const isCurrentSenderUser = useMemo(
+    () => doesUserMatchEmail(user, cleanSenderEmail),
+    [user, cleanSenderEmail]
+  );
+
+  const [fetchedSenderAvatar, setFetchedSenderAvatar] = useState(undefined);
+
+  useEffect(() => {
+    let active = true;
+    setFetchedSenderAvatar(undefined);
+
+    if (!cleanSenderEmail) {
+      return () => { active = false; };
+    }
+
+    if (isCurrentSenderUser) {
+      return () => { active = false; };
+    }
+
+    if (typeof email?.avatarUrl === "string" && email.avatarUrl.trim()) {
+      seedAvatarCache(cleanSenderEmail, email.avatarUrl.trim());
+      return () => { active = false; };
+    }
+
+    if (email?.avatarUrl === null) {
+      seedAvatarCache(cleanSenderEmail, null);
+      return () => { active = false; };
+    }
+
+    const cached = getCachedAvatar(cleanSenderEmail);
+    if (cached.found) {
+      setFetchedSenderAvatar(cached.avatarUrl);
+      return () => { active = false; };
+    }
+
+    fetchDeduplicatedUserAvatar(cleanSenderEmail, mailAPI).then((resolved) => {
+      if (active) {
+        setFetchedSenderAvatar(resolved ?? null);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [email?.uid, email?.id, email?.avatarUrl, cleanSenderEmail, isCurrentSenderUser]);
+
+  const resolvedSenderAvatarValue = isCurrentSenderUser
+    ? (user?.profilePictureUrl ?? null)
+    : (typeof email?.avatarUrl === "string" && email.avatarUrl.trim()
+        ? email.avatarUrl.trim()
+        : (email?.avatarUrl === null ? null : fetchedSenderAvatar));
+
+  const isSenderAvatarExplicit = Boolean(
+    isCurrentSenderUser || email?.avatarUrl === null || fetchedSenderAvatar !== undefined
+  );
+
   const emailDateFormatted = useMemo(() => {
     if (!email) return "";
     const rawDate = email.sentDate || email.receivedDate || email.date || email.createdAt || email.timestamp;
@@ -1596,7 +1659,7 @@ const EmailDetails = ({
             setForwardSuggestions(merged);
             setShowForwardSuggestions(merged.length > 0);
           }
-        } else if (!isCompleteValidEmail) {
+        } else {
           const res = await mailAPI.autocompleteRecipients(clean, 10, "contacts");
           if (forwardSearchReqIdRef.current !== currentReqId) return;
           const serverData = res?.data?.data || res?.data || [];
@@ -3986,22 +4049,32 @@ const EmailDetails = ({
                   {/* Independent Section 1: Avatar + Sender Identity & Recipients */}
                   <div className="email-detail-sender-section">
                     {/* Sender Avatar */}
-                    <div
+                    <UserAvatar
+                      email={cleanSenderEmail}
+                      name={senderDisplayName}
+                      avatarUrl={resolvedSenderAvatarValue}
+                      explicitlyResolved={isSenderAvatarExplicit}
+                      currentUser={user}
                       className="email-detail-avatar rounded-full flex items-center justify-center text-white font-bold text-sm sm:text-base shadow-xs shrink-0 select-none overflow-hidden"
                       style={{ backgroundColor: avatarColor }}
-                    >
-                    {senderDisplayName.toLowerCase().includes("linkedin") ? (
-                      <svg className="w-5 h-5 fill-current text-[#0077b5] bg-white rounded-xs p-0.5" viewBox="0 0 24 24">
-                        <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.46 10.9v8.37H9.2V10.9H6.46M7.83 6.45a1.6 1.6 0 0 0-1.6 1.6 1.6 1.6 0 0 0 1.6 1.6 1.6 1.6 0 0 0 1.6-1.6 1.6 1.6 0 0 0-1.6-1.6Z"/>
-                      </svg>
-                    ) : senderDisplayName.toLowerCase().includes("spotify") ? (
-                      <svg className="w-5 h-5 fill-current text-white" viewBox="0 0 24 24">
-                        <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.503 17.309c-.218.356-.68.47-1.036.252-2.842-1.737-6.42-2.13-10.635-1.168-.407.093-.812-.162-.905-.568-.093-.406.162-.812.568-.905 4.623-1.057 8.577-.615 11.756 1.353.356.218.47.68.252 1.036zm1.47-3.267c-.274.444-.858.587-1.302.313-3.254-2.001-8.214-2.583-12.062-1.413-.497.151-1.025-.136-1.176-.633-.151-.497.136-1.025.633-1.176 4.398-1.336 9.878-.693 13.595 1.595.443.274.586.858.312 1.302zm.126-3.41c-3.903-2.317-10.334-2.53-14.073-1.394-.598.182-1.233-.162-1.415-.76-.182-.598.162-1.233.76-1.415 4.293-1.303 11.393-1.054 15.867 1.602.537.319.715 1.018.396 1.555-.319.537-1.018.715-1.555.396z"/>
-                      </svg>
-                    ) : (
-                      senderDisplayName[0]?.toUpperCase() || "U"
-                    )}
-                    </div>
+                      imgContainerClassName="email-detail-avatar rounded-full flex items-center justify-center shadow-xs shrink-0 select-none overflow-hidden"
+                      imgClassName="w-full h-full object-cover"
+                      fallbackClassName="email-detail-avatar rounded-full flex items-center justify-center text-white font-bold text-sm sm:text-base shadow-xs shrink-0 select-none overflow-hidden"
+                      fallbackStyle={{ backgroundColor: avatarColor }}
+                      fallbackContent={
+                        senderDisplayName.toLowerCase().includes("linkedin") ? (
+                          <svg className="w-5 h-5 fill-current text-[#0077b5] bg-white rounded-xs p-0.5" viewBox="0 0 24 24">
+                            <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.46 10.9v8.37H9.2V10.9H6.46M7.83 6.45a1.6 1.6 0 0 0-1.6 1.6 1.6 1.6 0 0 0 1.6 1.6 1.6 1.6 0 0 0 1.6-1.6 1.6 1.6 0 0 0-1.6-1.6Z"/>
+                          </svg>
+                        ) : senderDisplayName.toLowerCase().includes("spotify") ? (
+                          <svg className="w-5 h-5 fill-current text-white" viewBox="0 0 24 24">
+                            <path d="M12 0C5.373 0 0 5.373 0 12s5.373 12 12 12 12-5.373 12-12S18.627 0 12 0zm5.503 17.309c-.218.356-.68.47-1.036.252-2.842-1.737-6.42-2.13-10.635-1.168-.407.093-.812-.162-.905-.568-.093-.406.162-.812.568-.905 4.623-1.057 8.577-.615 11.756 1.353.356.218.47.68.252 1.036zm1.47-3.267c-.274.444-.858.587-1.302.313-3.254-2.001-8.214-2.583-12.062-1.413-.497.151-1.025-.136-1.176-.633-.151-.497.136-1.025.633-1.176 4.398-1.336 9.878-.693 13.595 1.595.443.274.586.858.312 1.302zm.126-3.41c-3.903-2.317-10.334-2.53-14.073-1.394-.598.182-1.233-.162-1.415-.76-.182-.598.162-1.233.76-1.415 4.293-1.303 11.393-1.054 15.867 1.602.537.319.715 1.018.396 1.555-.319.537-1.018.715-1.555.396z"/>
+                          </svg>
+                        ) : (
+                          senderDisplayName[0]?.toUpperCase() || "U"
+                        )
+                      }
+                    />
 
                     {/* Sender Name & Recipient Info */}
                     <div className="email-detail-sender-text">

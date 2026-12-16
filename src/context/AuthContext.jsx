@@ -18,6 +18,7 @@ import {
     doesTokenMatchProfile,
     isJwtExpired
 } from '../utils/tokenStorage';
+import { clearAvatarCache, seedAvatarCacheFromUser } from '../utils/profileAvatarCache';
 
 const AUTH_INIT_TIMEOUT_MS = 15000;
 
@@ -96,6 +97,7 @@ export const AuthProvider = ({ children }) => {
                 };
 
                 const canonicalEmail = normalizeEmailKey(mergedProfile.email || expectedEmail);
+                seedAvatarCacheFromUser(mergedProfile);
                 setUserProfile(mergedProfile);
                 if (canonicalEmail) {
                     saveStoredSession(canonicalEmail, { userProfile: mergedProfile });
@@ -556,6 +558,7 @@ export const AuthProvider = ({ children }) => {
 
             // Clear THIS tab's session
             clearAuthSession();
+            clearAvatarCache();
 
             // Find another active account if available
             const sessions = getStoredSessions();
@@ -611,6 +614,7 @@ export const AuthProvider = ({ children }) => {
 
         clearAuthSession();
         clearAllStoredSessions();
+        clearAvatarCache();
 
         setAuthError(null);
         setAuthStatus('unauthenticated');

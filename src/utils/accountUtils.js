@@ -4,7 +4,7 @@
  * sub-account relationships, hierarchy/permissions, and All Inbox access.
  */
 
-export const resolveProfilePictureUrl = (url) => {
+export const resolveProfilePictureUrl = (url, options = {}) => {
   if (!url || typeof url !== 'string' || !url.trim()) return null;
   const clean = url.trim();
   if (clean.startsWith('http://') || clean.startsWith('https://') || clean.startsWith('data:') || clean.startsWith('blob:')) {
@@ -17,14 +17,19 @@ export const resolveProfilePictureUrl = (url) => {
     import.meta.env.VITE_API_URL ||
     (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') ? '' : 'https://api.bnxmail.com')
   ).replace(/\/+$/, '');
+  const wantFallback = Boolean(options && options.fallback === true);
   if (clean.startsWith('/')) {
+    if (!wantFallback) {
+      return base ? `${base}${clean}` : clean;
+    }
     const hasQuery = clean.includes('?');
-    const suffix = hasQuery ? '&fallback=true' : '?fallback=true';
+    const suffix = clean.includes('fallback=') ? '' : (hasQuery ? '&fallback=true' : '?fallback=true');
     return base ? `${base}${clean}${suffix}` : `${clean}${suffix}`;
   }
+  const fallbackQuery = wantFallback ? '?fallback=true' : '';
   return base
-    ? `${base}/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true`
-    : `/api/users/profile-picture/${encodeURIComponent(clean)}?fallback=true`;
+    ? `${base}/api/users/profile-picture/${encodeURIComponent(clean)}${fallbackQuery}`
+    : `/api/users/profile-picture/${encodeURIComponent(clean)}${fallbackQuery}`;
 };
 
 /**

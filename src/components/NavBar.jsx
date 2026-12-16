@@ -36,6 +36,7 @@ import {
 } from "../utils/searchUtils";
 import { getEmailPreviewSnippet } from "../utils/htmlUtils";
 import { resolveProfilePictureUrl } from "../utils/accountUtils";
+import { clearAvatarCache } from "../utils/profileAvatarCache";
 
 const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSidebar, onToggleBitToolSidebar, isBitToolSidebarOpen = false, onOpenNotes, isDesktopSidebarOpen = true }) => {
   const { t } = useTranslation();
@@ -472,6 +473,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
       setUploadingAvatar(true);
       const res = await userAPI.updateProfilePicture(formData);
       if (res.data?.success) {
+        clearAvatarCache();
         toast.success("Profile picture updated!");
 
         // Update user session data in localStorage so the reload picks it up

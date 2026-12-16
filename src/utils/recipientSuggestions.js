@@ -4,6 +4,8 @@
  * logged-in user's sent and received email history.
  */
 
+import { getCachedAvatar, seedAvatarCache } from './profileAvatarCache.js';
+
 const AVATAR_COLORS = [
   'bg-blue-600',
   'bg-emerald-600',
@@ -308,10 +310,16 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
     const sentEmails = getList(sentRes);
     const starredEmails = getList(starredRes);
 
-    const addContactToMap = (email, name, category, count = 1, lastSeen = Date.now()) => {
+    const addContactToMap = (email, name, category, count = 1, lastSeen = Date.now(), avatarUrl = undefined) => {
       if (!email || !email.includes('@')) return;
       const cleanEmail = email.trim().toLowerCase();
       if (myEmail && cleanEmail === myEmail) return;
+
+      const hasAvatarField = avatarUrl !== undefined;
+      const normalizedAvatar = typeof avatarUrl === 'string' && avatarUrl.trim() ? avatarUrl.trim() : null;
+      if (hasAvatarField) {
+        seedAvatarCache(cleanEmail, normalizedAvatar);
+      }
 
       const newPriority = getCategoryPriority(category);
       if (contactsMap.has(cleanEmail)) {
@@ -320,6 +328,9 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
         existing.lastSeen = Math.max(existing.lastSeen || 0, lastSeen);
         if (name && name !== cleanEmail.split('@')[0]) {
           existing.name = name;
+        }
+        if (hasAvatarField) {
+          existing.avatarUrl = normalizedAvatar;
         }
         const existingPriority = getCategoryPriority(existing.category || existing.source);
         if (newPriority < existingPriority) {
@@ -332,6 +343,7 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
           name: name || cleanEmail.split('@')[0],
           category,
           source: category,
+          ...(hasAvatarField ? { avatarUrl: normalizedAvatar } : {}),
           isPreviousContact: true,
           count,
           lastSeen
@@ -342,11 +354,12 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
     // 1. Inbox: Senders who previously emailed the user
     inboxEmails.forEach((e) => {
       const fromList = [e.from, e.sender, e.senderEmail].filter(Boolean);
+      const emailAvatar = e.avatarUrl !== undefined ? e.avatarUrl : undefined;
       fromList.forEach((field) => {
         splitAddresses(field).forEach((addr) => {
           const parsed = parseAddress(addr);
           if (parsed && parsed.email) {
-            addContactToMap(parsed.email, parsed.name, 'INBOX', 1, e.receivedDate || e.date || Date.now());
+            addContactToMap(parsed.email, parsed.name, 'INBOX', 1, e.receivedDate || e.date || Date.now(), emailAvatar);
           }
         });
       });
@@ -367,12 +380,18 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
 
     // 3. Starred: Contacts in starred emails
     starredEmails.forEach((e) => {
+      const fromParsed = parseAddress(e.from || e.sender || e.senderEmail);
+      const fromEmail = fromParsed?.email || null;
       const addrs = [e.from, e.sender, e.senderEmail, e.to, e.recipient, e.recipientEmail].filter(Boolean);
       addrs.forEach((field) => {
         splitAddresses(field).forEach((addr) => {
           const parsed = parseAddress(addr);
           if (parsed && parsed.email) {
-            addContactToMap(parsed.email, parsed.name, 'STARRED', 1, e.date || Date.now());
+            const matchedFromAvatar =
+              fromEmail && parsed.email === fromEmail && e.avatarUrl !== undefined
+                ? e.avatarUrl
+                : undefined;
+            addContactToMap(parsed.email, parsed.name, 'STARRED', 1, e.date || Date.now(), matchedFromAvatar);
           }
         });
       });
@@ -384,8 +403,14 @@ export const fetchAndSyncContacts = async (userEmail, mailAPI, connectionAPI) =>
       conns.forEach((c) => {
         const email = c.contactEmail || c.email;
         const name = c.contactDisplayName || c.contactUsername || c.name;
+        const connAvatar =
+          c.contactProfilePictureUrl ||
+          c.contactProfilePicture ||
+          c.avatarUrl ||
+          c.profilePictureUrl ||
+          c.profilePicture;
         if (email) {
-          addContactToMap(email, name, 'SAVED_CONTACT', 1, Date.now());
+          addContactToMap(email, name, 'SAVED_CONTACT', 1, Date.now(), connAvatar !== undefined ? connAvatar : undefined);
         }
       });
     }
@@ -473,12 +498,20 @@ export const filterRecipientSuggestions = (contacts, inputValue, limit = 8, exis
     if (existingEmails.has(emailLower)) return false;
     // Match query dynamically against email or name
     return emailLower.includes(query) || nameLower.includes(query);
-  }).map(c => ({
-    ...c,
-    category: c.category || c.source || 'INBOX',
-    source: c.category || c.source || 'INBOX',
-    isPreviousContact: true
-  }));
+  }).map(c => {
+    const existingAvatar = c.avatarUrl ?? c.profilePictureUrl ?? c.profilePicture ?? c.avatar;
+    const cached = existingAvatar === undefined ? getCachedAvatar(c.email) : null;
+    const resolvedAvatar = existingAvatar !== undefined
+      ? existingAvatar
+      : (cached && cached.found ? cached.avatarUrl : undefined);
+    return {
+      ...c,
+      ...(resolvedAvatar !== undefined ? { avatarUrl: resolvedAvatar } : {}),
+      category: c.category || c.source || 'INBOX',
+      source: c.category || c.source || 'INBOX',
+      isPreviousContact: true
+    };
+  });
 
   // 2. Sort matches by priority:
   // Priority 1: Inbox -> Priority 2: Sent -> Priority 3: Database User -> Priority 4: Starred / Saved contacts
@@ -547,40 +580,72 @@ export const filterRecipientSuggestions = (contacts, inputValue, limit = 8, exis
  */
 export const mergeRecipientSuggestions = (localSuggestions, remoteData, query, limit = 8) => {
   const merged = [];
-  const seen = new Set();
+  const mergedByEmail = new Map();
 
   // 1. Add local communication contacts (Inbox, Sent, Starred, Saved)
   (localSuggestions || []).forEach((item) => {
     if (!item || !item.email) return;
     const k = item.email.toLowerCase();
-    if (item.category !== 'NEW_RECIPIENT' && !seen.has(k)) {
-      seen.add(k);
-      merged.push(item);
+    if (item.category !== 'NEW_RECIPIENT' && !mergedByEmail.has(k)) {
+      const entry = { ...item };
+      mergedByEmail.set(k, entry);
+      merged.push(entry);
     }
   });
 
-  // 2. Add remote items (e.g. Registered database user from Stage 2 lookup or server communication contacts)
+  // 2. Add or enrich from remote items (authoritative avatarUrl + richer name from server)
   const remoteList = Array.isArray(remoteData) ? remoteData : (remoteData && remoteData.email ? [remoteData] : []);
   remoteList.forEach((item) => {
     if (!item || !item.email) return;
     const k = item.email.toLowerCase();
-    if (!seen.has(k)) {
-      seen.add(k);
+    const hasRemoteAvatar =
+      item.avatarUrl !== undefined ||
+      item.profilePictureUrl !== undefined ||
+      item.profilePicture !== undefined ||
+      item.avatar !== undefined;
+    const remoteAvatar =
+      item.avatarUrl ??
+      item.profilePictureUrl ??
+      item.profilePicture ??
+      item.avatar ??
+      null;
+
+    if (hasRemoteAvatar && item.source !== 'NEW_RECIPIENT' && item.category !== 'NEW_RECIPIENT') {
+      seedAvatarCache(k, remoteAvatar);
+    }
+
+    if (mergedByEmail.has(k)) {
+      const existing = mergedByEmail.get(k);
+      if (hasRemoteAvatar) {
+        existing.avatarUrl = remoteAvatar;
+        existing.avatarResolved = true;
+      }
+      if (
+        item.name &&
+        item.name.trim() &&
+        (!existing.name || existing.name.toLowerCase() === k.split('@')[0])
+      ) {
+        existing.name = item.name.trim();
+      }
+    } else {
       const isDbUser = item.source === 'BNXMAIL_USER' || item.category === 'DATABASE_USER';
-      merged.push({
+      const entry = {
         ...item,
-        avatarUrl: item.avatarUrl || item.profilePictureUrl || item.profilePicture || item.avatar || null,
+        avatarUrl: remoteAvatar,
+        avatarResolved: hasRemoteAvatar,
         category: isDbUser ? 'DATABASE_USER' : (item.category || item.source || 'INBOX'),
         source: item.source || 'INBOX'
-      });
+      };
+      mergedByEmail.set(k, entry);
+      merged.push(entry);
     }
   });
 
   // 3. If query is a complete valid email not found in communication contacts or database users:
   // Provide manual new recipient option
   const cleanQ = (query || '').trim().toLowerCase();
-  if (isValidEmailAddress(cleanQ) && !seen.has(cleanQ) && merged.length < limit) {
-    merged.push({
+  if (isValidEmailAddress(cleanQ) && !mergedByEmail.has(cleanQ) && merged.length < limit) {
+    const newEntry = {
       email: cleanQ,
       name: cleanQ.split('@')[0],
       category: 'NEW_RECIPIENT',
@@ -588,7 +653,9 @@ export const mergeRecipientSuggestions = (localSuggestions, remoteData, query, l
       isPreviousContact: false,
       isNewRecipient: true,
       count: 0
-    });
+    };
+    mergedByEmail.set(cleanQ, newEntry);
+    merged.push(newEntry);
   }
 
   // Sort by category priority
