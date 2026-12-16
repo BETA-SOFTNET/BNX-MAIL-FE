@@ -3701,17 +3701,22 @@ const ComposeWindow = ({
           {isReply ? (
             <div className="shrink-0 flex flex-col gap-1.5 px-5 pt-1">
               {/* To Row */}
-              <div ref={toRowRef} className="flex items-center justify-between text-sm min-h-[34px] relative">
+              <div ref={toRowRef} className="flex items-center justify-between gap-2 text-sm min-h-[34px] relative">
                 <div className="flex items-center gap-2.5 flex-1 min-w-0">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium text-sm w-6 shrink-0">To</span>
+                  <span
+                    className="text-gray-500 dark:text-gray-400 font-medium text-sm w-auto min-w-[1.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.to', 'To')}
+                  >
+                    {t('compose.to', 'To')}
+                  </span>
                   {formData.to ? (
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/90 dark:border-blue-800/80 rounded-full text-xs font-medium text-blue-700 dark:text-blue-300 max-w-[calc(100%-40px)]">
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/90 dark:border-blue-800/80 rounded-full text-xs font-medium text-blue-700 dark:text-blue-300 min-w-0 max-w-full">
                       <MdPersonOutline size={14} className="text-blue-600 dark:text-blue-400 shrink-0" />
                       <span className="truncate">{formData.to}</span>
                       <button
                         type="button"
                         onClick={() => setFormData((prev) => ({ ...prev, to: "" }))}
-                        className="text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5 cursor-pointer text-xs leading-none"
+                        className="text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5 cursor-pointer text-xs leading-none shrink-0"
                         title="Remove recipient"
                       >
                         ✕
@@ -3724,8 +3729,8 @@ const ComposeWindow = ({
                         type="text"
                         name="to_input"
                         autoFocus
-                        className="w-full outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
-                        placeholder="Recipient email..."
+                        className="w-full min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
+                        placeholder={toInputValue ? "" : t('compose.recipients', 'Recipient email...')}
                         value={toInputValue}
                         onChange={handleToInputChange}
                         onFocus={handleToInputFocus}
@@ -3767,8 +3772,13 @@ const ComposeWindow = ({
 
               {/* CC */}
               {showCc && (
-                <div className="flex items-center py-1 text-sm shrink-0 animate-fade-in border-b border-gray-100 dark:border-neutral-800">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium text-sm w-6 shrink-0">Cc</span>
+                <div className="flex items-center gap-2.5 py-1 text-sm shrink-0 animate-fade-in border-b border-gray-100 dark:border-neutral-800 min-w-0">
+                  <span
+                    className="text-gray-500 dark:text-gray-400 font-medium text-sm w-auto min-w-[1.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.cc', 'Cc')}
+                  >
+                    {t('compose.cc', 'Cc')}
+                  </span>
                   <input
                     type="text"
                     name="cc"
@@ -3780,15 +3790,15 @@ const ComposeWindow = ({
                       e.stopPropagation();
                       if (e.key === 'Enter') e.preventDefault();
                     }}
-                    className="flex-1 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
-                    placeholder="carboncopy@example.com"
+                    className="flex-1 min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
+                    placeholder={(formData.cc || "").length > 0 ? "" : "carboncopy@example.com"}
                     spellCheck={false}
                     autoCorrect="off"
                   />
                   <button
                     type="button"
                     onClick={() => { setShowCc(false); setFormData(p => ({ ...p, cc: "" })); }}
-                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs ml-2 cursor-pointer"
+                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs ml-2 cursor-pointer shrink-0"
                   >
                     ✕
                   </button>
@@ -3797,8 +3807,13 @@ const ComposeWindow = ({
 
               {/* BCC */}
               {showBcc && (
-                <div className="flex items-center py-1 text-sm shrink-0 animate-fade-in border-b border-gray-100 dark:border-neutral-800">
-                  <span className="text-gray-500 dark:text-gray-400 font-medium text-sm w-6 shrink-0">Bcc</span>
+                <div className="flex items-center gap-2.5 py-1 text-sm shrink-0 animate-fade-in border-b border-gray-100 dark:border-neutral-800 min-w-0">
+                  <span
+                    className="text-gray-500 dark:text-gray-400 font-medium text-sm w-auto min-w-[1.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.bcc', 'Bcc')}
+                  >
+                    {t('compose.bcc', 'Bcc')}
+                  </span>
                   <input
                     type="text"
                     name="bcc"
@@ -3810,15 +3825,15 @@ const ComposeWindow = ({
                       e.stopPropagation();
                       if (e.key === 'Enter') e.preventDefault();
                     }}
-                    className="flex-1 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
-                    placeholder="blindcopy@example.com"
+                    className="flex-1 min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm"
+                    placeholder={(formData.bcc || "").length > 0 ? "" : "blindcopy@example.com"}
                     spellCheck={false}
                     autoCorrect="off"
                   />
                   <button
                     type="button"
                     onClick={() => { setShowBcc(false); setFormData(p => ({ ...p, bcc: "" })); }}
-                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs ml-2 cursor-pointer"
+                    className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-xs ml-2 cursor-pointer shrink-0"
                   >
                     ✕
                   </button>
@@ -3826,7 +3841,13 @@ const ComposeWindow = ({
               )}
 
               {/* SUBJECT */}
-              <div className="pt-1.5 pb-0.5">
+              <div className="flex items-center gap-2.5 pt-1.5 pb-0.5 min-w-0">
+                <span
+                  className="text-xs font-semibold text-gray-500 dark:text-gray-400 w-auto min-w-[2.5rem] whitespace-nowrap shrink-0"
+                  title={t('compose.subject', 'Subject')}
+                >
+                  {t('compose.subject', 'Subject')}:
+                </span>
                 <input
                   type="text"
                   name="subject"
@@ -3839,8 +3860,8 @@ const ComposeWindow = ({
                     handleStandardInputAutoCorrect(e, autoCorrect);
                     if (e.key === 'Enter') e.preventDefault();
                   }}
-                  className="w-full bg-transparent font-bold text-sm text-gray-800 dark:text-gray-100 outline-none border-none placeholder-gray-400"
-                  placeholder="Subject..."
+                  className="flex-1 min-w-0 bg-transparent font-bold text-sm text-gray-800 dark:text-gray-100 outline-none border-none placeholder-gray-400"
+                  placeholder={(formData.subject || "").length > 0 ? "" : t('compose.subject_placeholder', 'Subject...')}
                   spellCheck={spellingCheck ? "true" : "false"}
                   autoCorrect={autoCorrect ? "on" : "off"}
                 />
@@ -3850,8 +3871,13 @@ const ComposeWindow = ({
             <div className="shrink-0 flex flex-col gap-0.5">
               {/* Cc & Bcc toggles */}
               {(composeMode === "mail" || composeMode === "email") && (
-                <div ref={toRowRef} className="flex px-4 py-2 border-b items-center text-sm dark:border-gray-800 shrink-0 relative">
-                  <div className="text-gray-400 dark:text-gray-500 w-10 shrink-0">{t('compose.to', 'To')}</div>
+                <div ref={toRowRef} className="flex px-4 py-2 border-b items-center gap-2 sm:gap-2.5 text-sm dark:border-gray-800 shrink-0 relative min-w-0">
+                  <div
+                    className="text-gray-400 dark:text-gray-500 w-auto min-w-[2.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.to', 'To')}
+                  >
+                    {t('compose.to', 'To')}
+                  </div>
                   <div className="flex-1 flex items-center min-w-0 flex-wrap gap-1.5 py-0.5">
                     {recipientChips.map((recipient, idx) => (
                       <span
@@ -3875,14 +3901,14 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
+                    <div className="flex-1 flex items-center min-w-[60px] max-w-full">
                       <input
                         ref={toInputRef}
                         type="text"
                         name="to_input"
                         autoFocus
-                        className="w-full outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
-                        placeholder={recipientChips.length === 0 ? t('compose.recipients', 'Recipients') : ""}
+                        className="w-full min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
+                        placeholder={recipientChips.length === 0 && !toInputValue ? t('compose.recipients', 'Recipients') : ""}
                         value={toInputValue}
                         onChange={handleToInputChange}
                         onFocus={handleToInputFocus}
@@ -3914,8 +3940,8 @@ const ComposeWindow = ({
                 </div>
               )}
               {(composeMode === "chat" || composeMode === "casbox") && (
-                <div ref={toRowRef} className="flex px-4 py-2 border-b items-center text-sm dark:border-gray-800 shrink-0 relative">
-                  <div className="text-gray-400 dark:text-gray-500 w-10 shrink-0">To</div>
+                <div ref={toRowRef} className="flex px-4 py-2 border-b items-center gap-2 sm:gap-2.5 text-sm dark:border-gray-800 shrink-0 relative min-w-0">
+                  <div className="text-gray-400 dark:text-gray-500 w-auto min-w-[2.5rem] whitespace-nowrap shrink-0">To</div>
                   <div className="flex-1 flex items-center min-w-0 flex-wrap gap-1.5 py-0.5">
                     {recipientChips.map((recipient, idx) => (
                       <span
@@ -3975,8 +4001,13 @@ const ComposeWindow = ({
 
               {/* CC */}
               {showCc && (composeMode === "mail" || composeMode === "email") && (
-                <div ref={ccRowRef} className="flex px-4 py-2 border-b items-center text-sm dark:border-gray-800 shrink-0 animate-fade-in relative">
-                  <div className="text-gray-400 dark:text-gray-500 w-10 shrink-0">Cc:</div>
+                <div ref={ccRowRef} className="flex px-4 py-2 border-b items-center gap-2 sm:gap-2.5 text-sm dark:border-gray-800 shrink-0 animate-fade-in relative min-w-0">
+                  <div
+                    className="text-gray-400 dark:text-gray-500 w-auto min-w-[2.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.cc', 'Cc')}
+                  >
+                    {t('compose.cc', 'Cc')}:
+                  </div>
                   <div className="flex-1 flex items-center min-w-0 flex-wrap gap-1.5 py-0.5">
                     {ccRecipientChips.map((recipient, idx) => (
                       <span
@@ -4000,13 +4031,13 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
+                    <div className="flex-1 flex items-center min-w-[60px] max-w-full">
                       <input
                         ref={ccInputRef}
                         type="text"
                         name="cc_input"
-                        className="w-full outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
-                        placeholder={ccRecipientChips.length === 0 ? "carboncopy@example.com" : ""}
+                        className="w-full min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
+                        placeholder={ccRecipientChips.length === 0 && !ccInputValue ? "carboncopy@example.com" : ""}
                         value={ccInputValue}
                         onChange={(e) => handleFieldInputChange('cc', e)}
                         onFocus={() => handleFieldInputFocus('cc')}
@@ -4034,8 +4065,13 @@ const ComposeWindow = ({
 
               {/* BCC */}
               {showBcc && (composeMode === "mail" || composeMode === "email") && (
-                <div ref={bccRowRef} className="flex px-4 py-2 border-b items-center text-sm dark:border-gray-800 shrink-0 animate-fade-in relative">
-                  <div className="text-gray-400 dark:text-gray-500 w-10 shrink-0">Bcc:</div>
+                <div ref={bccRowRef} className="flex px-4 py-2 border-b items-center gap-2 sm:gap-2.5 text-sm dark:border-gray-800 shrink-0 animate-fade-in relative min-w-0">
+                  <div
+                    className="text-gray-400 dark:text-gray-500 w-auto min-w-[2.5rem] whitespace-nowrap shrink-0"
+                    title={t('compose.bcc', 'Bcc')}
+                  >
+                    {t('compose.bcc', 'Bcc')}:
+                  </div>
                   <div className="flex-1 flex items-center min-w-0 flex-wrap gap-1.5 py-0.5">
                     {bccRecipientChips.map((recipient, idx) => (
                       <span
@@ -4059,13 +4095,13 @@ const ComposeWindow = ({
                         </button>
                       </span>
                     ))}
-                    <div className="flex-1 flex items-center min-w-[80px] max-w-full">
+                    <div className="flex-1 flex items-center min-w-[60px] max-w-full">
                       <input
                         ref={bccInputRef}
                         type="text"
                         name="bcc_input"
-                        className="w-full outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
-                        placeholder={bccRecipientChips.length === 0 ? "blindcopy@example.com" : ""}
+                        className="w-full min-w-0 outline-none bg-transparent dark:text-gray-100 placeholder-gray-400 text-sm py-0.5"
+                        placeholder={bccRecipientChips.length === 0 && !bccInputValue ? "blindcopy@example.com" : ""}
                         value={bccInputValue}
                         onChange={(e) => handleFieldInputChange('bcc', e)}
                         onFocus={() => handleFieldInputFocus('bcc')}
@@ -4092,8 +4128,13 @@ const ComposeWindow = ({
               )}
 
               {/* SUBJECT */}
-              <div className="flex items-center gap-2 border-b py-1.5 shrink-0 min-w-0" style={{ borderColor: theme.border }}>
-                <span className="text-xs font-semibold w-10 text-gray-500 shrink-0">{t('compose.subject', 'Subject')}:</span>
+              <div className="flex items-center gap-2 sm:gap-2.5 border-b px-4 py-2 shrink-0 min-w-0" style={{ borderColor: theme.border }}>
+                <span
+                  className="text-xs font-semibold w-auto min-w-[2.5rem] whitespace-nowrap text-gray-500 shrink-0"
+                  title={t('compose.subject', 'Subject')}
+                >
+                  {t('compose.subject', 'Subject')}:
+                </span>
                 <input
                   ref={subjectInputRef}
                   type="text"
@@ -4112,7 +4153,7 @@ const ComposeWindow = ({
                   }}
                   className="flex-1 min-w-0 bg-transparent text-sm outline-none border-none"
                   style={{ color: theme.text }}
-                  placeholder={t('compose.subject_placeholder', 'Enter subject...')}
+                  placeholder={(formData.subject || "").length > 0 ? "" : t('compose.subject_placeholder', 'Enter subject...')}
                   spellCheck={spellingCheck ? "true" : "false"}
                   autoCorrect={autoCorrect ? "on" : "off"}
                 />
