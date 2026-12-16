@@ -10,6 +10,7 @@ import {
   getSelectionSummary,
   toggleCurrentPageSelectAll,
   pruneSelectedIdsToDisplayedEmails,
+  computeEmailDetailsPagination,
 } from "./paginationSelection.js";
 
 function makeEmails(count, { folderName = "INBOX", startUid = 1, expandRecipientsEvery = 0 } = {}) {
@@ -198,6 +199,168 @@ assert.equal(isClientPaginatedFolder("sent"), false);
   const aiSelP1 = toggleCurrentPageSelectAll(aiPage1, new Set(), { isAllInbox: true });
   assert.equal(getSelectionSummary(aiPage1, aiSelP1, { isAllInbox: true }).selectedUniqueCount, 50);
   assert.equal(getSelectionSummary(aiPage2, aiSelP1, { isAllInbox: true }).selectedUniqueCount, 0);
+}
+
+// 6. Important folder EmailDetails pagination: 43 emails total, 20 per page
+{
+  const important43 = makeEmails(43, { folderName: "INBOX", startUid: 200 });
+
+  const p1First = computeEmailDetailsPagination({
+    email: important43[0],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 1,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p1First.globalPos, 1);
+  assert.equal(p1First.globalTotal, 43);
+  assert.equal(p1First.canGoPrev, false);
+  assert.equal(p1First.canGoNext, true);
+
+  const p1Last = computeEmailDetailsPagination({
+    email: important43[19],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 1,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p1Last.globalPos, 20);
+  assert.equal(p1Last.globalTotal, 43);
+  assert.equal(p1Last.canGoNext, true);
+
+  // Page 2 opened directly (currentPage = 2): displays 21 of 43 and 40 of 43, never 63
+  const p2First = computeEmailDetailsPagination({
+    email: important43[20],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 2,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p2First.globalPos, 21);
+  assert.equal(p2First.globalTotal, 43);
+  assert.equal(p2First.canGoPrev, true);
+  assert.equal(p2First.canGoNext, true);
+
+  const p2Last = computeEmailDetailsPagination({
+    email: important43[39],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 2,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p2Last.globalPos, 40);
+  assert.equal(p2Last.globalTotal, 43);
+  assert.equal(p2Last.canGoPrev, true);
+  assert.equal(p2Last.canGoNext, true);
+
+  // Page 3 opened directly (currentPage = 3): 41 of 43 and 43 of 43
+  const p3First = computeEmailDetailsPagination({
+    email: important43[40],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 3,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p3First.globalPos, 41);
+  assert.equal(p3First.globalTotal, 43);
+
+  const p3Last = computeEmailDetailsPagination({
+    email: important43[42],
+    emailList: important43,
+    currentFolder: "important",
+    visibilityFolder: "important",
+    pathname: "/important",
+    currentPage: 3,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(p3Last.globalPos, 43);
+  assert.equal(p3Last.globalTotal, 43);
+  assert.equal(p3Last.canGoPrev, true);
+  assert.equal(p3Last.canGoNext, false);
+
+  // Varying page sizes (10, 25, 50, 100) keep Important total at 43
+  for (const size of [10, 25, 50, 100]) {
+    const res = computeEmailDetailsPagination({
+      email: important43[24],
+      emailList: important43,
+      currentFolder: "important",
+      currentPage: 2,
+      emailsPerPage: size,
+      totalEmails: 43,
+      canChangePage: true,
+    });
+    assert.equal(res.globalPos, 25);
+    assert.equal(res.globalTotal, 43);
+  }
+
+  // Inbox -> Important tab (currentFolder = "inbox", visibilityFolder = "important")
+  const inboxImpTab = computeEmailDetailsPagination({
+    email: important43[20],
+    emailList: important43,
+    currentFolder: "inbox",
+    visibilityFolder: "important",
+    pathname: "/inbox",
+    currentPage: 2,
+    emailsPerPage: 20,
+    totalEmails: 100,
+    canChangePage: true,
+  });
+  assert.equal(inboxImpTab.globalPos, 21);
+  assert.equal(inboxImpTab.globalTotal, 43);
+
+  // Server-paginated Inbox page 2 (only page 2's 20 items passed) preserves 21..40 of 43
+  const inboxServerPage2 = important43.slice(20, 40);
+  const srvP2First = computeEmailDetailsPagination({
+    email: inboxServerPage2[0],
+    emailList: inboxServerPage2,
+    currentFolder: "inbox",
+    visibilityFolder: "inbox",
+    pathname: "/inbox",
+    currentPage: 2,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(srvP2First.globalPos, 21);
+  assert.equal(srvP2First.globalTotal, 43);
+  assert.equal(srvP2First.canGoPrev, true);
+
+  const srvP2Last = computeEmailDetailsPagination({
+    email: inboxServerPage2[19],
+    emailList: inboxServerPage2,
+    currentFolder: "inbox",
+    visibilityFolder: "inbox",
+    pathname: "/inbox",
+    currentPage: 2,
+    emailsPerPage: 20,
+    totalEmails: 43,
+    canChangePage: true,
+  });
+  assert.equal(srvP2Last.globalPos, 40);
+  assert.equal(srvP2Last.globalTotal, 43);
+  assert.equal(srvP2Last.canGoNext, true);
 }
 
 console.log("paginationSelection tests passed!");

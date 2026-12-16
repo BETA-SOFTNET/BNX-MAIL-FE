@@ -213,3 +213,100 @@ export function pruneSelectedIdsToDisplayedEmails(
   }
   return next;
 }
+
+export function isClientPaginatedPathname(pathname = "") {
+  const lower = String(pathname || "").trim().toLowerCase();
+  return (
+    lower === "/important" ||
+    lower.startsWith("/important/") ||
+    lower === "/all-inbox" ||
+    lower.startsWith("/all-inbox/") ||
+    lower === "/allinbox" ||
+    lower.startsWith("/allinbox/") ||
+    lower === "/all-mail" ||
+    lower.startsWith("/all-mail/") ||
+    lower === "/allmail" ||
+    lower.startsWith("/allmail/") ||
+    lower === "/scheduled" ||
+    lower.startsWith("/scheduled/")
+  );
+}
+
+/**
+ * Computes consistent 1-based position and total count for EmailDetails
+ * Prev/Next navigation across both client-paginated folders (e.g., Important,
+ * All Inbox, All Mail, Scheduled) and server-paginated folders.
+ */
+export function computeEmailDetailsPagination({
+  email = null,
+  emailList = [],
+  currentFolder = "",
+  visibilityFolder = "",
+  pathname = "",
+  isScheduled = false,
+  dateFilter = "ALL",
+  currentPage = 1,
+  emailsPerPage = 20,
+  totalEmails = 0,
+  canChangePage = false,
+} = {}) {
+  const list = Array.isArray(emailList) ? emailList : [];
+  if (list.length === 0) {
+    return null;
+  }
+
+  const isClientPaginatedView = Boolean(
+    isScheduled ||
+    isClientPaginatedFolder(currentFolder) ||
+    isClientPaginatedFolder(visibilityFolder) ||
+    isClientPaginatedPathname(pathname) ||
+    (dateFilter && dateFilter !== "ALL")
+  );
+
+  const pageSize = Math.max(1, Number(emailsPerPage) || 20);
+  const safePage = isClientPaginatedView ? 1 : Math.max(1, Number(currentPage) || 1);
+  const startOffset = isClientPaginatedView ? 0 : (safePage - 1) * pageSize;
+
+  const targetRowKey = email?._rowKey ? String(email._rowKey) : null;
+  const targetUid = email?.uid ?? email?.id;
+  const targetUidStr = targetUid !== undefined && targetUid !== null ? String(targetUid) : null;
+  const targetFolder = email?.folderName ? String(email.folderName).toLowerCase() : null;
+
+  let localIdx = -1;
+  if (targetRowKey) {
+    localIdx = list.findIndex((e) => e?._rowKey && String(e._rowKey) === targetRowKey);
+  }
+  if (localIdx === -1 && targetUidStr !== null && targetFolder) {
+    localIdx = list.findIndex(
+      (e) =>
+        String(e?.uid ?? e?.id ?? "") === targetUidStr &&
+        String(e?.folderName || "").toLowerCase() === targetFolder
+    );
+  }
+  if (localIdx === -1 && targetUidStr !== null) {
+    localIdx = list.findIndex((e) => String(e?.uid ?? e?.id ?? "") === targetUidStr);
+  }
+
+  const globalPos = localIdx !== -1 ? startOffset + localIdx + 1 : 0;
+  const globalTotal = isClientPaginatedView
+    ? list.length
+    : Math.max(Number(totalEmails) || 0, startOffset + list.length);
+
+  const canGoPrev =
+    localIdx > 0 ||
+    (!isClientPaginatedView && localIdx === 0 && safePage > 1 && canChangePage);
+  const canGoNext =
+    (localIdx !== -1 && localIdx < list.length - 1) ||
+    (!isClientPaginatedView && localIdx !== -1 && globalPos < globalTotal && canChangePage);
+
+  return {
+    isClientPaginatedView,
+    safePage,
+    startOffset,
+    localIdx,
+    globalPos,
+    globalTotal,
+    canGoPrev,
+    canGoNext,
+  };
+}

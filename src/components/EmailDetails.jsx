@@ -18,6 +18,7 @@ import {
   isOutgoingEmailForImportant,
   getNormalizedMessageId,
 } from "../utils/importantStorage";
+import { computeEmailDetailsPagination } from "../utils/paginationSelection";
 
 const Size = Quill.import('attributors/style/size');
 Size.whitelist = [
@@ -5197,33 +5198,29 @@ const EmailDetails = ({
           )}
 
           {(() => {
-            if (!emailList || emailList.length === 0) return null;
-            const folderLower = (currentFolder || '').toLowerCase();
-            const isClientPaginatedView = Boolean(
-              isScheduled ||
-              ['scheduled', 'all-mail', 'allmail'].includes(folderLower) ||
-              (dateFilter && dateFilter !== 'ALL')
-            );
-            const pageSize = Math.max(1, Number(emailsPerPage) || 20);
-            const safePage = isClientPaginatedView ? 1 : Math.max(1, Number(currentPage) || 1);
-            const startOffset = isClientPaginatedView ? 0 : (safePage - 1) * pageSize;
-            const localIdx = emailList.findIndex(e => {
-              if (email?._rowKey && e?._rowKey) {
-                return String(e._rowKey) === String(email._rowKey);
-              }
-              const sameUid = String(e.uid ?? e.id) === String(email?.uid ?? email?.id);
-              if (!sameUid) return false;
-              if (email?.folderName && e?.folderName) {
-                return String(e.folderName).toLowerCase() === String(email.folderName).toLowerCase();
-              }
-              return true;
+            const paginationState = computeEmailDetailsPagination({
+              email,
+              emailList,
+              currentFolder,
+              visibilityFolder,
+              pathname: typeof window !== "undefined" ? window.location.pathname : "",
+              isScheduled,
+              dateFilter,
+              currentPage,
+              emailsPerPage,
+              totalEmails,
+              canChangePage: typeof handlePageChange === 'function',
             });
-            const globalPos = localIdx !== -1 ? startOffset + localIdx + 1 : 0;
-            const globalTotal = isClientPaginatedView
-              ? emailList.length
-              : Math.max(Number(totalEmails) || 0, startOffset + emailList.length);
-            const canGoPrev = localIdx > 0 || (!isClientPaginatedView && localIdx === 0 && safePage > 1 && typeof handlePageChange === 'function');
-            const canGoNext = (localIdx !== -1 && localIdx < emailList.length - 1) || (!isClientPaginatedView && localIdx !== -1 && globalPos < globalTotal && typeof handlePageChange === 'function');
+            if (!paginationState) return null;
+            const {
+              isClientPaginatedView,
+              safePage,
+              localIdx,
+              globalPos,
+              globalTotal,
+              canGoPrev,
+              canGoNext,
+            } = paginationState;
 
             return (
               <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400 ml-auto">
