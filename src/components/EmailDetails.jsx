@@ -70,24 +70,35 @@ import {
   MdAlarmOff,
   MdMoreVert,
   MdOutlineAddReaction,
-  MdOpenInNew
+  MdOpenInNew,
+  MdPersonOutline
 } from "react-icons/md";
 import { useMail } from "../context/MailContext";
 import { useNotificationPreferences } from "../context/NotificationPreferenceContext";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { useTranslation } from "../context/LanguageContext";
-import { api, mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI, userAPI } from "../services/api";
+import { api, mailAPI, reportAPI, blockedContactsAPI, readReceiptAPI, userAPI, connectionAPI } from "../services/api";
 import { isBusinessAccount } from "../utils/accountUtils";
 import toast from "react-hot-toast";
 import logo from "../assets/bnx-remove.png";
 import html2pdf from "html2pdf.js";
 import { sanitizeAndTargetEmailLinks, linkifyPlainText, isHtmlContentString } from "../utils/htmlUtils";
+import RecipientAutocomplete from "./RecipientAutocomplete";
 import {
   formatRecipientsDisplay,
   formatRecipientGroupDisplay,
   getRecipientFullTooltip,
-  getParsedRecipientGroups
+  getParsedRecipientGroups,
+  getStoredContacts,
+  fetchAndSyncContacts,
+  filterRecipientSuggestions,
+  mergeRecipientSuggestions,
+  parseRecipientChips,
+  isValidEmailAddress,
+  recordSentRecipient,
+  filterOutExistingRecipients,
+  resolveEffectiveRecipientList,
 } from "../utils/recipientSuggestions";
 import { computeRecipientDetailsPosition } from "../utils/recipientDetailsPosition";
 import {
@@ -830,6 +841,15 @@ const EmailDetails = ({
     setReplyBody("");
     setReplyCc("");
     setForwardTo("");
+    setForwardToInputValue("");
+    setForwardSuggestions([]);
+    setShowForwardSuggestions(false);
+    setForwardHighlightedIndex(0);
+    setIsLoadingForwardSuggestions(false);
+    if (forwardDebounceTimerRef.current) {
+      clearTimeout(forwardDebounceTimerRef.current);
+      forwardDebounceTimerRef.current = null;
+    }
     setDraftId(null);
     draftIdRef.current = null;
     draftInitPromiseRef.current = null;
@@ -1067,6 +1087,18 @@ const EmailDetails = ({
   const [replyBody, setReplyBody] = useState("");
   const [replyCc, setReplyCc] = useState("");
   const [forwardTo, setForwardTo] = useState("");
+  const [forwardToInputValue, setForwardToInputValue] = useState("");
+  const [forwardContacts, setForwardContacts] = useState(() => getStoredContacts(user?.email));
+  const [forwardSuggestions, setForwardSuggestions] = useState([]);
+  const [showForwardSuggestions, setShowForwardSuggestions] = useState(false);
+  const [forwardHighlightedIndex, setForwardHighlightedIndex] = useState(0);
+  const [isLoadingForwardSuggestions, setIsLoadingForwardSuggestions] = useState(false);
+  const forwardInputRef = useRef(null);
+  const forwardFieldAnchorRef = useRef(null);
+  const forwardDropdownRef = useRef(null);
+  const forwardDebounceTimerRef = useRef(null);
+  const forwardSearchReqIdRef = useRef(0);
+  const forwardRecipientChips = useMemo(() => parseRecipientChips(forwardTo || ""), [forwardTo]);
   const [sendingReply, setSendingReply] = useState(false);
   const sendingReplyRef = React.useRef(false);
   const replyModeMenuRef = useRef(null);
@@ -1147,6 +1179,13 @@ const EmailDetails = ({
       ) {
         setShowRecipientDetails(false);
       }
+      if (
+        forwardDropdownRef.current &&
+        !forwardDropdownRef.current.contains(e.target) &&
+        (!forwardInputRef.current || !forwardInputRef.current.contains(e.target))
+      ) {
+        setShowForwardSuggestions(false);
+      }
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
@@ -1154,9 +1193,10 @@ const EmailDetails = ({
         setShowReactionPicker(false);
         setShowReplyModeMenu(false);
         setShowRecipientDetails(false);
+        setShowForwardSuggestions(false);
       }
     };
-    if (showSenderMoreMenu || showReactionPicker || showReplyModeMenu || showRecipientDetails) {
+    if (showSenderMoreMenu || showReactionPicker || showReplyModeMenu || showRecipientDetails || showForwardSuggestions) {
       document.addEventListener("mousedown", handleOutsideSenderMenuClick);
       window.addEventListener("keydown", handleKeyDown);
     }
@@ -1164,7 +1204,26 @@ const EmailDetails = ({
       document.removeEventListener("mousedown", handleOutsideSenderMenuClick);
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [showSenderMoreMenu, showReactionPicker, showReplyModeMenu, showRecipientDetails]);
+  }, [showSenderMoreMenu, showReactionPicker, showReplyModeMenu, showRecipientDetails, showForwardSuggestions]);
+
+  useEffect(() => {
+    setForwardContacts(getStoredContacts(user?.email));
+    if (user?.email) {
+      fetchAndSyncContacts(user.email, mailAPI, connectionAPI).then((synced) => {
+        if (synced && synced.length > 0) {
+          setForwardContacts(synced);
+        }
+      });
+    }
+  }, [user?.email]);
+
+  useEffect(() => {
+    return () => {
+      if (forwardDebounceTimerRef.current) {
+        clearTimeout(forwardDebounceTimerRef.current);
+      }
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (!showRecipientDetails) return;
@@ -1398,8 +1457,215 @@ const EmailDetails = ({
   const uploadControllersRef = React.useRef(new Map());
   const emailSessionKeyRef = React.useRef(`${email?.uid ?? ""}::${email?.id ?? ""}::${user?.email ?? ""}`);
   const forwardPreloadedKeyRef = React.useRef(null);
-  const replyStateRef = React.useRef({ replyMode, forwardTo, replyCc, replyBody });
-  replyStateRef.current = { replyMode, forwardTo, replyCc, replyBody };
+  const resetForwardRecipientState = useCallback(() => {
+    if (forwardDebounceTimerRef.current) {
+      clearTimeout(forwardDebounceTimerRef.current);
+      forwardDebounceTimerRef.current = null;
+    }
+    setForwardTo("");
+    setForwardToInputValue("");
+    setForwardSuggestions([]);
+    setShowForwardSuggestions(false);
+    setForwardHighlightedIndex(0);
+    setIsLoadingForwardSuggestions(false);
+  }, []);
+
+  const triggerForwardSuggestionsSearch = useCallback((val) => {
+    if (forwardDebounceTimerRef.current) {
+      clearTimeout(forwardDebounceTimerRef.current);
+    }
+    const clean = (val || "").trim();
+    if (!clean) {
+      setForwardSuggestions([]);
+      setShowForwardSuggestions(false);
+      setIsLoadingForwardSuggestions(false);
+      return;
+    }
+
+    const currentReqId = forwardSearchReqIdRef.current + 1;
+    forwardSearchReqIdRef.current = currentReqId;
+
+    const existingSet = new Set(forwardRecipientChips.map((c) => c.toLowerCase()));
+    const { suggestions: localMatches, isCompleteValidEmail, needsDatabaseLookup } =
+      filterRecipientSuggestions(forwardContacts, clean, 10, existingSet);
+
+    setForwardSuggestions(localMatches);
+    setShowForwardSuggestions(localMatches.length > 0);
+    setForwardHighlightedIndex(0);
+
+    setIsLoadingForwardSuggestions(true);
+    forwardDebounceTimerRef.current = setTimeout(async () => {
+      try {
+        if (needsDatabaseLookup) {
+          const res = await mailAPI.lookupUser(clean);
+          if (forwardSearchReqIdRef.current !== currentReqId) return;
+          const dbUser = res?.data?.data || (res?.data && res.data.email ? res.data : null);
+          if (dbUser && dbUser.email) {
+            const merged = filterOutExistingRecipients(
+              mergeRecipientSuggestions(localMatches, [dbUser], clean, 10),
+              existingSet
+            );
+            setForwardSuggestions(merged);
+            setShowForwardSuggestions(merged.length > 0);
+          }
+        } else if (!isCompleteValidEmail) {
+          const res = await mailAPI.autocompleteRecipients(clean, 10, "contacts");
+          if (forwardSearchReqIdRef.current !== currentReqId) return;
+          const serverData = res?.data?.data || res?.data || [];
+          if (Array.isArray(serverData)) {
+            const merged = filterOutExistingRecipients(
+              mergeRecipientSuggestions(localMatches, serverData, clean, 10),
+              existingSet
+            );
+            setForwardSuggestions(merged);
+            setShowForwardSuggestions(merged.length > 0);
+          }
+        }
+      } catch {
+        // Keep local matches if server query fails
+      } finally {
+        if (forwardSearchReqIdRef.current === currentReqId) {
+          setIsLoadingForwardSuggestions(false);
+        }
+      }
+    }, 250);
+  }, [forwardRecipientChips, forwardContacts]);
+
+  const handleAddForwardRecipientChip = useCallback((emailToAdd) => {
+    if (!emailToAdd) return;
+    const clean = String(emailToAdd).trim();
+    if (!clean) return;
+
+    const isExisting = (forwardContacts || []).some((c) => c.email?.toLowerCase() === clean.toLowerCase());
+    if (!isExisting && !isValidEmailAddress(clean)) {
+      toast.error("Please enter a complete, valid email address (e.g. name@example.com)");
+      return;
+    }
+
+    const exists = forwardRecipientChips.some((c) => c.toLowerCase() === clean.toLowerCase());
+    if (!exists) {
+      const updated = [...forwardRecipientChips, clean];
+      setForwardTo(updated.join(", "));
+    }
+
+    setForwardToInputValue("");
+    setShowForwardSuggestions(false);
+    setForwardSuggestions([]);
+    setForwardHighlightedIndex(0);
+    if (forwardInputRef.current) {
+      forwardInputRef.current.focus();
+    }
+  }, [forwardContacts, forwardRecipientChips]);
+
+  const handleRemoveForwardRecipientChip = useCallback((idxToRemove) => {
+    const updated = forwardRecipientChips.filter((_, idx) => idx !== idxToRemove);
+    setForwardTo(updated.join(", "));
+    if (forwardInputRef.current) {
+      forwardInputRef.current.focus();
+    }
+  }, [forwardRecipientChips]);
+
+  const handleForwardInputChange = useCallback((e) => {
+    const val = e.target.value;
+    if (val.includes(",") || val.includes(";")) {
+      const parts = val.split(/[,;]/);
+      const trailing = parts.pop() || "";
+      const completeAddrs = parts.map((p) => p.trim()).filter(Boolean);
+      if (completeAddrs.length > 0) {
+        const newChips = [...forwardRecipientChips];
+        completeAddrs.forEach((addr) => {
+          const isExisting = (forwardContacts || []).some((c) => c.email?.toLowerCase() === addr.toLowerCase());
+          if (isExisting || isValidEmailAddress(addr)) {
+            if (!newChips.some((c) => c.toLowerCase() === addr.toLowerCase())) {
+              newChips.push(addr);
+            }
+          }
+        });
+        setForwardTo(newChips.join(", "));
+      }
+      setForwardToInputValue(trailing);
+      triggerForwardSuggestionsSearch(trailing);
+      return;
+    }
+
+    setForwardToInputValue(val);
+    triggerForwardSuggestionsSearch(val);
+  }, [forwardRecipientChips, forwardContacts, triggerForwardSuggestionsSearch]);
+
+  const handleForwardInputFocus = useCallback(() => {
+    if (forwardContacts.length === 0) {
+      setForwardContacts(getStoredContacts(user?.email));
+    }
+    if (forwardToInputValue.trim().length > 0) {
+      triggerForwardSuggestionsSearch(forwardToInputValue);
+    }
+  }, [forwardContacts.length, forwardToInputValue, triggerForwardSuggestionsSearch, user?.email]);
+
+  const handleForwardInputBlur = useCallback(() => {
+    setTimeout(() => {
+      setShowForwardSuggestions(false);
+    }, 200);
+  }, []);
+
+  const handleForwardInputKeyDown = useCallback((e) => {
+    e.stopPropagation();
+    if (showForwardSuggestions && forwardSuggestions.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setForwardHighlightedIndex((prev) => (prev + 1) % forwardSuggestions.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setForwardHighlightedIndex((prev) => (prev - 1 + forwardSuggestions.length) % forwardSuggestions.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        if (forwardSuggestions[forwardHighlightedIndex]?.email) {
+          handleAddForwardRecipientChip(forwardSuggestions[forwardHighlightedIndex].email);
+          return;
+        }
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowForwardSuggestions(false);
+        return;
+      }
+    }
+
+    if (e.key === "Enter" || e.key === "," || e.key === ";") {
+      e.preventDefault();
+      if (forwardToInputValue.trim().length > 0) {
+        handleAddForwardRecipientChip(forwardToInputValue.trim());
+      }
+      return;
+    }
+
+    if (e.key === "Backspace" && (!forwardToInputValue || forwardToInputValue.length === 0)) {
+      if (forwardRecipientChips.length > 0) {
+        e.preventDefault();
+        handleRemoveForwardRecipientChip(forwardRecipientChips.length - 1);
+      }
+    }
+  }, [
+    showForwardSuggestions,
+    forwardSuggestions,
+    forwardHighlightedIndex,
+    forwardToInputValue,
+    forwardRecipientChips,
+    handleAddForwardRecipientChip,
+    handleRemoveForwardRecipientChip,
+  ]);
+
+  const replyStateRef = React.useRef({ replyMode, forwardTo, forwardToInputValue, replyCc, replyBody });
+  replyStateRef.current = {
+    replyMode,
+    forwardTo: resolveEffectiveRecipientList(forwardTo, forwardToInputValue, forwardContacts).recipientString || forwardTo,
+    forwardToInputValue,
+    replyCc,
+    replyBody,
+  };
 
   const computeReplyAllCc = useCallback(() => {
     const selfEmail = normalizeEmail(user?.email || user?.username);
@@ -2266,7 +2532,19 @@ const EmailDetails = ({
   };
 
   const handleSendReply = async () => {
-    const recipient = replyMode === 'forward' ? forwardTo.trim() : cleanSenderEmail;
+    let recipient = cleanSenderEmail;
+    if (replyMode === 'forward') {
+      const { recipientString, invalidTrailing } = resolveEffectiveRecipientList(
+        forwardTo,
+        forwardToInputValue,
+        forwardContacts
+      );
+      if (invalidTrailing) {
+        toast.error("Please enter a complete, valid email address (e.g. name@example.com)");
+        return;
+      }
+      recipient = recipientString.trim();
+    }
     if (!recipient) {
       toast.error("Recipient email is required");
       return;
@@ -2458,6 +2736,10 @@ const EmailDetails = ({
           toast.success("Email sent", { id: "send-email-toast" });
         }
 
+        if (replyMode === 'forward') {
+          recordSentRecipient(user?.email, recipient);
+        }
+
         clearDraftAttachments({
           draftId: activeDraftId,
           to: recipient,
@@ -2468,7 +2750,7 @@ const EmailDetails = ({
         setShowReplyModeMenu(false);
         setReplyBody("");
         setReplyCc("");
-        setForwardTo("");
+        resetForwardRecipientState();
         draftIdRef.current = null;
         draftInitPromiseRef.current = null;
         forwardPreloadedKeyRef.current = null;
@@ -3893,7 +4175,7 @@ const EmailDetails = ({
                             setReplyMode("reply");
                             clearPreloadedForwardAttachments();
                             setReplyBody("");
-                            setForwardTo("");
+                            resetForwardRecipientState();
                           }}
                           className="w-full text-left px-3.5 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 text-gray-700 dark:text-gray-200 flex items-center gap-2.5 cursor-pointer"
                         >
@@ -3907,7 +4189,7 @@ const EmailDetails = ({
                             setShowReply(true);
                             setReplyMode("forward");
                             setReplyBody(getOriginalEmailContentHTML(email));
-                            setForwardTo("");
+                            resetForwardRecipientState();
                             preloadInlineForwardAttachments(email);
                           }}
                           className="w-full text-left px-3.5 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 text-gray-700 dark:text-gray-200 flex items-center gap-2.5 cursor-pointer"
@@ -4108,8 +4390,8 @@ const EmailDetails = ({
           style={{ borderColor: theme.border }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between text-xs sm:text-sm font-medium">
-            <div className="flex items-center gap-1.5 flex-wrap">
+          <div className="flex items-center justify-between gap-2 text-xs sm:text-sm font-medium">
+            <div className="flex items-center gap-1.5 flex-wrap flex-1 min-w-0">
               <div className="relative flex items-center" ref={replyModeMenuRef}>
                 <button
                   type="button"
@@ -4138,6 +4420,7 @@ const EmailDetails = ({
                         setReplyMode("reply");
                         clearPreloadedForwardAttachments();
                         setReplyCc("");
+                        resetForwardRecipientState();
                         setShowReplyModeMenu(false);
                       }}
                       className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200"
@@ -4151,6 +4434,7 @@ const EmailDetails = ({
                         setReplyMode("replyAll");
                         clearPreloadedForwardAttachments();
                         setReplyCc(computeReplyAllCc());
+                        resetForwardRecipientState();
                         setShowReplyModeMenu(false);
                       }}
                       className="w-full text-left px-3 py-2 hover:bg-gray-100 dark:hover:bg-neutral-700/60 flex items-center gap-2 cursor-pointer text-gray-700 dark:text-gray-200"
@@ -4163,6 +4447,7 @@ const EmailDetails = ({
                       onClick={() => {
                         setReplyMode("forward");
                         setReplyCc("");
+                        setShowForwardSuggestions(false);
                         if (!hasVisibleContentOrInlineImage(replyBody)) {
                           setReplyBody(getOriginalEmailContentHTML(email));
                         }
@@ -4179,14 +4464,63 @@ const EmailDetails = ({
               </div>
 
               {replyMode === 'forward' ? (
-                <input
-                  type="text"
-                  placeholder={t("compose.to", "Forward to recipient...")}
-                  value={forwardTo}
-                  onChange={(e) => setForwardTo(e.target.value)}
-                  className="flex-1 min-w-0 w-full sm:min-w-[260px] bg-transparent border-none text-sm outline-none text-gray-800 dark:text-gray-200"
-                  autoFocus
-                />
+                <div
+                  ref={forwardFieldAnchorRef}
+                  className="flex-1 flex items-center min-w-0 flex-wrap gap-1.5 relative"
+                >
+                  {forwardRecipientChips.map((recipient, idx) => (
+                    <span
+                      key={`forward_chip_${idx}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 bg-blue-50 dark:bg-blue-950/60 border border-blue-200/90 dark:border-blue-800/80 rounded-full text-xs font-medium text-blue-700 dark:text-blue-300 max-w-full select-none"
+                    >
+                      <MdPersonOutline size={13} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span className="truncate max-w-[160px] sm:max-w-[220px]" title={recipient}>
+                        {recipient}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveForwardRecipientChip(idx);
+                        }}
+                        className="text-blue-400 hover:text-blue-700 dark:hover:text-blue-200 ml-0.5 cursor-pointer text-xs leading-none p-0.5"
+                        title="Remove recipient"
+                      >
+                        ✕
+                      </button>
+                    </span>
+                  ))}
+                  <div className="flex-1 flex items-center min-w-[120px] max-w-full">
+                    <input
+                      ref={forwardInputRef}
+                      type="text"
+                      placeholder={forwardRecipientChips.length === 0 && !forwardToInputValue ? t("compose.to", "Forward to recipient...") : ""}
+                      value={forwardToInputValue}
+                      onChange={handleForwardInputChange}
+                      onFocus={handleForwardInputFocus}
+                      onBlur={handleForwardInputBlur}
+                      onKeyDown={handleForwardInputKeyDown}
+                      className="w-full min-w-0 bg-transparent border-none text-sm outline-none text-gray-800 dark:text-gray-200 placeholder-gray-400"
+                      autoFocus
+                    />
+                  </div>
+                  {showForwardSuggestions && (
+                    <RecipientAutocomplete
+                      suggestions={forwardSuggestions}
+                      highlightedIndex={forwardHighlightedIndex}
+                      onSelectSuggestion={(suggestion) => {
+                        if (suggestion?.email) {
+                          handleAddForwardRecipientChip(suggestion.email);
+                        }
+                      }}
+                      onHoverIndex={setForwardHighlightedIndex}
+                      dropdownRef={forwardDropdownRef}
+                      anchorRef={forwardFieldAnchorRef}
+                      isLoading={isLoadingForwardSuggestions}
+                      query={forwardToInputValue}
+                    />
+                  )}
+                </div>
               ) : (
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {cleanSenderEmail}
@@ -4542,7 +4876,7 @@ const EmailDetails = ({
                     });
                     setReplyBody("");
                     setReplyCc("");
-                    setForwardTo("");
+                    resetForwardRecipientState();
                     setShowReplyModeMenu(false);
                     setShowReply(false);
                   }
@@ -4573,7 +4907,7 @@ const EmailDetails = ({
                   setReplyMode('reply');
                   clearPreloadedForwardAttachments();
                   setReplyBody("");
-                  setForwardTo("");
+                  resetForwardRecipientState();
                 }}
                 className={`px-6 py-2.5 rounded-full font-medium text-sm transition-all duration-200 flex items-center gap-2
                   ${theme.name === 'dark' 
@@ -4587,7 +4921,7 @@ const EmailDetails = ({
                   setShowReply(true);
                   setReplyMode('forward');
                   setReplyBody(getOriginalEmailContentHTML(email));
-                  setForwardTo("");
+                  resetForwardRecipientState();
                   preloadInlineForwardAttachments(email);
                 }}
                 className={`px-6 py-2.5 rounded-full font-medium text-sm transition-all duration-200 flex items-center gap-2

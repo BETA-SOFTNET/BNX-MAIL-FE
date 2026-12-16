@@ -794,4 +794,57 @@ export const expandEmailByRecipients = (email) => {
   return rows;
 };
 
+/**
+ * Exclude any suggestion whose email already exists in the selected recipients set.
+ */
+export const filterOutExistingRecipients = (suggestions = [], existingRecipients = new Set()) => {
+  const existingSet = existingRecipients instanceof Set
+    ? existingRecipients
+    : new Set(
+        Array.isArray(existingRecipients)
+          ? existingRecipients.map((e) => String(e || '').trim().toLowerCase()).filter(Boolean)
+          : []
+      );
+  if (existingSet.size === 0) return Array.isArray(suggestions) ? suggestions : [];
+  return (Array.isArray(suggestions) ? suggestions : []).filter(
+    (item) => item && item.email && !existingSet.has(String(item.email).trim().toLowerCase())
+  );
+};
+
+/**
+ * Resolves committed recipient chips plus any valid trailing typed email into a normalized list,
+ * rejecting incomplete trailing addresses without altering existing selected chips.
+ */
+export const resolveEffectiveRecipientList = (chipsInput, trailingInput = '', contacts = []) => {
+  const baseChips = parseRecipientChips(chipsInput || '');
+  const seen = new Set(baseChips.map((c) => c.toLowerCase()));
+  const recipients = [...baseChips];
+  let invalidTrailing = '';
+
+  const trailing = typeof trailingInput === 'string' ? trailingInput.trim() : '';
+  if (trailing) {
+    const cleanTrailing = trailing.replace(/[,;]+$/, '').trim();
+    if (cleanTrailing) {
+      const isExistingContact = (contacts || []).some(
+        (c) => c && c.email && c.email.toLowerCase() === cleanTrailing.toLowerCase()
+      );
+      if (isExistingContact || isValidEmailAddress(cleanTrailing)) {
+        if (!seen.has(cleanTrailing.toLowerCase())) {
+          seen.add(cleanTrailing.toLowerCase());
+          recipients.push(cleanTrailing);
+        }
+      } else {
+        invalidTrailing = cleanTrailing;
+      }
+    }
+  }
+
+  return {
+    recipients,
+    recipientString: recipients.join(', '),
+    invalidTrailing,
+  };
+};
+
+
 
