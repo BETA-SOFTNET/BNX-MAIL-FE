@@ -124,3 +124,55 @@ export function extractUndoSendDelayFromResponse(responseOrData) {
 
   return null;
 }
+
+/**
+ * Resolves pending Undo Send metadata consistently across Compose, Reply, and Forward.
+ * Prevents showing an Undo Send toast when the backend explicitly sent immediately.
+ */
+export function resolveUndoSendMetadata(res, clientSendId, effectiveUndoDelay = 0) {
+  const topData = res?.data || {};
+  const respData = topData?.data || topData || {};
+  const rawStatus = String(respData.status || topData.status || '').toUpperCase();
+  const explicitImmediate = rawStatus === 'SENT' || rawStatus === 'DELIVERED' || respData.queued === false;
+
+  const backendSendId =
+    respData.sendId ||
+    respData.pendingId ||
+    respData.pendingSendId ||
+    topData.sendId ||
+    topData.pendingId ||
+    topData.pendingSendId ||
+    (rawStatus === 'PENDING_UNDO' ? respData.id : null) ||
+    null;
+
+  const isQueuedPending = Boolean(
+    !explicitImmediate &&
+    (rawStatus === 'PENDING_UNDO' || backendSendId || effectiveUndoDelay > 0)
+  );
+
+  const resolvedSendId = isQueuedPending ? (backendSendId || clientSendId || null) : null;
+  const resolvedDelay = isQueuedPending
+    ? (Number(respData.undoDelay ?? respData.delaySeconds ?? topData.undoDelay ?? effectiveUndoDelay) || 5)
+    : 0;
+
+  let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
+  const rawExpires = respData.expiresAt || topData.expiresAt;
+  if (rawExpires) {
+    if (typeof rawExpires === 'number') {
+      resolvedExpiresAt = rawExpires < 1e12 ? rawExpires * 1000 : rawExpires;
+    } else {
+      const parsed = Date.parse(rawExpires);
+      if (!Number.isNaN(parsed)) {
+        resolvedExpiresAt = parsed;
+      }
+    }
+  }
+
+  return {
+    respData,
+    isQueuedPending,
+    resolvedSendId,
+    resolvedDelay,
+    resolvedExpiresAt,
+  };
+}

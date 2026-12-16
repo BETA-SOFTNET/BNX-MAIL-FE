@@ -7,8 +7,6 @@ import { MdCheck, MdClose, MdVisibility, MdAttachFile } from "react-icons/md";
  * Handles its own countdown, Undo click state, and Outgoing Message Preview modal.
  */
 const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
-  if (!item || !item.sendId) return null;
-
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
   const [isUndoing, setIsUndoing] = useState(false);
   const parseExpiresAtMs = (rawExpiresAt, fallbackDelaySeconds) => {
@@ -56,7 +54,7 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
   }, [item.sendId, onDismiss]);
 
   const handleUndoClick = async () => {
-    if (isUndoing) return; // Disable repeated clicks
+    if (isUndoing || countdown <= 0) return; // Disable repeated or expired clicks
     setIsUndoing(true);
     try {
       await onUndo?.(item.sendId);
@@ -92,10 +90,10 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
             {/* Undo Send Button */}
             <button
               type="button"
-              disabled={isUndoing}
+              disabled={isUndoing || countdown <= 0}
               onClick={handleUndoClick}
               className={`px-2.5 py-1 text-sm font-semibold text-[#8ab4f8] hover:text-[#aecbfa] hover:bg-white/10 active:scale-95 rounded transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
-                isUndoing ? "opacity-50 cursor-not-allowed" : ""
+                isUndoing || countdown <= 0 ? "opacity-50 cursor-not-allowed" : ""
               }`}
               title="Undo email delivery"
             >
@@ -217,13 +215,13 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  disabled={isUndoing}
+                  disabled={isUndoing || countdown <= 0}
                   onClick={async () => {
                     await handleUndoClick();
                     setIsPreviewOpen(false);
                   }}
                   className={`px-4 py-2 bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-semibold text-sm rounded-xl transition-all shadow-sm flex items-center gap-1.5 cursor-pointer ${
-                    isUndoing ? "opacity-50 cursor-not-allowed" : ""
+                    isUndoing || countdown <= 0 ? "opacity-50 cursor-not-allowed" : ""
                   }`}
                 >
                   <span>{isUndoing ? "Undoing..." : "Undo Send"}</span>
@@ -260,11 +258,12 @@ const UndoSendItem = React.memo(({ item, onUndo, onDismiss }) => {
  * 5. Handle multiple pending emails independently.
  */
 const UndoSendToast = ({ pending, items, onUndo, onDismiss }) => {
-  const pendingList = Array.isArray(items)
+  const rawList = Array.isArray(items)
     ? items
     : (Array.isArray(pending) ? pending : (pending ? [pending] : []));
+  const pendingList = rawList.filter((item) => item && item.sendId);
 
-  if (!pendingList || pendingList.length === 0) return null;
+  if (pendingList.length === 0) return null;
 
   return (
     <div className="fixed bottom-6 sm:bottom-8 left-6 sm:left-8 z-[9999] flex flex-col-reverse gap-2.5 max-w-[95%] sm:max-w-md pointer-events-none">

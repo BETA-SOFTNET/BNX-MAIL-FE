@@ -15,6 +15,7 @@ import {
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
+  resolveUndoSendMetadata,
 } from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml } from "../utils/htmlUtils";
 import RecipientAutocomplete from "../components/RecipientAutocomplete";
@@ -550,29 +551,12 @@ const ComposePage = () => {
       const response = await mailAPI.send(payload);
 
       if (response.data?.success) {
-        const respData = response.data?.data || {};
-        const isQueuedPending = Boolean(
-          respData.status === 'PENDING_UNDO' ||
-          effectiveUndoDelay > 0 ||
-          respData.sendId ||
-          respData.pendingId
-        );
-        const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
-        const resolvedDelay = isQueuedPending
-          ? (Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || effectiveUndoDelay || 5)
-          : 0;
-
-        let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
-        if (respData.expiresAt) {
-          if (typeof respData.expiresAt === 'number') {
-            resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
-          } else {
-            const parsed = Date.parse(respData.expiresAt);
-            if (!Number.isNaN(parsed)) {
-              resolvedExpiresAt = parsed;
-            }
-          }
-        }
+        const {
+          isQueuedPending,
+          resolvedSendId,
+          resolvedDelay,
+          resolvedExpiresAt,
+        } = resolveUndoSendMetadata(response, sendId, effectiveUndoDelay);
 
         if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
           startUndoSend({

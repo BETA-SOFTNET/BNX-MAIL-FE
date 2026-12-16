@@ -166,6 +166,7 @@ import {
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
+  resolveUndoSendMetadata,
 } from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml, isHtmlContentString, inlineListStylesForEmail } from "../utils/htmlUtils";
 import {
@@ -2600,23 +2601,15 @@ const ComposeWindow = ({
         if (response.data?.success) {
           closeCompose();
 
-          const respData = response.data?.data || {};
-          const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
-          const resolvedDelay = Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || 5;
+          const {
+            respData,
+            isQueuedPending,
+            resolvedSendId,
+            resolvedDelay,
+            resolvedExpiresAt,
+          } = resolveUndoSendMetadata(response, sendId, effectiveUndoDelay);
 
-          let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
-          if (respData.expiresAt) {
-            if (typeof respData.expiresAt === 'number') {
-              resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
-            } else {
-              const parsed = Date.parse(respData.expiresAt);
-              if (!Number.isNaN(parsed)) {
-                resolvedExpiresAt = parsed;
-              }
-            }
-          }
-
-          if (resolvedSendId && (effectiveUndoDelay > 0 || respData.sendId || respData.pendingId) && typeof startUndoSend === 'function') {
+          if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
             startUndoSend({
               sendId: resolvedSendId,
               expiresAt: resolvedExpiresAt,
@@ -2647,9 +2640,11 @@ const ComposeWindow = ({
             subject: cleanSubject,
           });
           setAttachments((prev) => {
-            prev.forEach((a) => {
-              if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
-            });
+            if (!(resolvedSendId && isQueuedPending)) {
+              prev.forEach((a) => {
+                if (a?.previewUrl) URL.revokeObjectURL(a.previewUrl);
+              });
+            }
             return [];
           });
           imapDraftUidRef.current = null;

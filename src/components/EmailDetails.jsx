@@ -141,6 +141,7 @@ import {
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
+  resolveUndoSendMetadata,
 } from "../utils/undoSendSettings";
 
 const getFileIcon = (fileName) => {
@@ -2759,29 +2760,13 @@ const EmailDetails = ({
       if (res.data?.success) {
         if (toastId) toast.dismiss(toastId);
 
-        const respData = res.data?.data || {};
-        const isQueuedPending = Boolean(
-          respData.status === 'PENDING_UNDO' ||
-          effectiveUndoDelay > 0 ||
-          respData.sendId ||
-          respData.pendingId
-        );
-        const resolvedSendId = respData.sendId || respData.pendingId || (effectiveUndoDelay > 0 ? sendId : null);
-        const resolvedDelay = isQueuedPending
-          ? (Number(respData.undoDelay ?? respData.delaySeconds ?? effectiveUndoDelay) || 5)
-          : 0;
-
-        let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
-        if (respData.expiresAt) {
-          if (typeof respData.expiresAt === 'number') {
-            resolvedExpiresAt = respData.expiresAt < 1e12 ? respData.expiresAt * 1000 : respData.expiresAt;
-          } else {
-            const parsed = Date.parse(respData.expiresAt);
-            if (!Number.isNaN(parsed)) {
-              resolvedExpiresAt = parsed;
-            }
-          }
-        }
+        const {
+          respData,
+          isQueuedPending,
+          resolvedSendId,
+          resolvedDelay,
+          resolvedExpiresAt,
+        } = resolveUndoSendMetadata(res, sendId, effectiveUndoDelay);
 
         readyAttachments.forEach((att) => {
           if (att?.fileName && att?.rawFile instanceof Blob) {
@@ -2843,9 +2828,11 @@ const EmailDetails = ({
         forwardPreloadedKeyRef.current = null;
         setDraftId(null);
         updateAttachmentsState((prev) => {
-          prev.forEach((item) => {
-            if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
-          });
+          if (!(resolvedSendId && isQueuedPending)) {
+            prev.forEach((item) => {
+              if (item?.previewUrl) URL.revokeObjectURL(item.previewUrl);
+            });
+          }
           return [];
         });
 
@@ -2858,7 +2845,7 @@ const EmailDetails = ({
               sendId: resolvedSendId,
               expiresAt: resolvedExpiresAt,
               delaySeconds: resolvedDelay,
-              isPendingUndo: respData.status === 'PENDING_UNDO' || (Boolean(resolvedSendId) && resolvedDelay > 0),
+              isPendingUndo: isQueuedPending && Boolean(resolvedSendId),
             },
             wasStarred: false,
             emailData: sentEmailData,
