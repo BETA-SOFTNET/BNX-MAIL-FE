@@ -51,9 +51,11 @@ const AllMail = ({ searchQuery }) => {
   }, [filteredEmails, labelId]);
 
   const selectedEmail = selectedEmailOverride || uniqueEmails.find(
-    (e) => String(e.uid) === String(selectedEmailUid) || `${e.uid}__${e.folderName || ''}` === String(selectedEmailUid)
+    (e) => `${e.uid}__${e.folderName || ''}` === String(selectedEmailUid)
+  ) || uniqueEmails.find(
+    (e) => String(e.uid) === String(selectedEmailUid)
   ) || emails.find(
-    (e) => String(e.uid) === String(selectedEmailUid) || `${e.uid}__${e.folderName || ''}` === String(selectedEmailUid)
+    (e) => `${e.uid}__${e.folderName || ''}` === String(selectedEmailUid) || String(e.uid) === String(selectedEmailUid)
   );
 
   const [selectedIds, setSelectedIds] = useState(new Set());
@@ -281,7 +283,7 @@ const AllMail = ({ searchQuery }) => {
           recordEmailOpen(email);
         }
         setSelectedEmailOverride(null);
-        setSelectedEmailUid(email.uid);
+        setSelectedEmailUid(rowId);
         if (!email.isRead && !email.read) {
           handleMarkRead(email.uid, true, email);
         }
@@ -292,13 +294,13 @@ const AllMail = ({ searchQuery }) => {
             setSelectedEmailUid(null);
           }}
           onDelete={(uid) => {
-            handleMoveToTrash(uid, currentFolder || "inbox");
+            handleMoveToTrash(uid, selectedEmail?.folderName || currentFolder || "inbox");
             setSelectedEmailOverride(null);
             setSelectedEmailUid(null);
           }}
           onStar={(uid) => handleToggleStar(uid, selectedEmail?.folderName || currentFolder || "inbox", selectedEmail)}
           onArchive={(uid) => {
-            handleArchive(uid, currentFolder || "inbox");
+            handleArchive(uid, selectedEmail?.folderName || currentFolder || "inbox");
             setSelectedEmailOverride(null);
             setSelectedEmailUid(null);
           }}
@@ -582,7 +584,7 @@ const AllMail = ({ searchQuery }) => {
             ) : (
               <EmailList
                 emails={visibleEmails}
-                selectedEmailId={selectedEmail?.uid}
+                selectedEmailId={selectedEmail ? `${selectedEmail.uid}__${selectedEmail.folderName || ''}` : null}
                 onSelectEmail={handleSelectEmail}
                 onDelete={(uid, folder) => handleMoveToTrash(uid, folder || currentFolder || "inbox")}
                 onStar={(uid, folder) => handleToggleStar(uid, folder || currentFolder || "inbox")}

@@ -49,6 +49,7 @@ const EmailList = ({
   isScheduled = false,
   isSpam = false,
   totalEmailsOverride,
+  pageEmailCountOverride,
 }) => {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -120,15 +121,20 @@ const EmailList = ({
   const resolvedTotal = totalEmailsOverride !== undefined && totalEmailsOverride !== null
     ? totalEmailsOverride
     : totalEmails;
+  const pageCountForSummary = pageEmailCountOverride !== undefined && pageEmailCountOverride !== null
+    ? pageEmailCountOverride
+    : emails.length;
   const effectiveTotal = isClientPaginated
     ? emails.length
-    : Math.max(resolvedTotal || 0, emails.length);
+    : Math.max(resolvedTotal || 0, pageCountForSummary);
   const totalPages = Math.ceil(effectiveTotal / emailsPerPage) || 1;
   const safeCurrentPage = Math.min(Math.max(1, currentPage || 1), totalPages);
   const startIndex = (safeCurrentPage - 1) * emailsPerPage;
   const displayedEmails = isClientPaginated
     ? emails.slice(startIndex, startIndex + emailsPerPage)
-    : emails.slice(0, emailsPerPage);
+    : (pageEmailCountOverride !== undefined && pageEmailCountOverride !== null
+        ? emails
+        : emails.slice(0, emailsPerPage));
 
   useEffect(() => {
     if (!loading && effectiveTotal > 0 && currentPage > totalPages && typeof handlePageChange === 'function') {
@@ -149,9 +155,12 @@ const EmailList = ({
     }));
   };
 
-  const displayStart = effectiveTotal > 0 && displayedEmails.length > 0 ? startIndex + 1 : 0;
-  const displayEnd = displayedEmails.length > 0
-    ? Math.min(startIndex + displayedEmails.length, effectiveTotal)
+  const currentPageCount = !isClientPaginated && pageEmailCountOverride !== undefined && pageEmailCountOverride !== null
+    ? pageEmailCountOverride
+    : displayedEmails.length;
+  const displayStart = effectiveTotal > 0 && currentPageCount > 0 ? startIndex + 1 : 0;
+  const displayEnd = currentPageCount > 0
+    ? Math.min(startIndex + currentPageCount, effectiveTotal)
     : 0;
 
   const paginationControls = effectiveTotal > 0 && (

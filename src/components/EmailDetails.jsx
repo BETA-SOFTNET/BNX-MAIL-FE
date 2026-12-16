@@ -5207,7 +5207,17 @@ const EmailDetails = ({
             const pageSize = Math.max(1, Number(emailsPerPage) || 20);
             const safePage = isClientPaginatedView ? 1 : Math.max(1, Number(currentPage) || 1);
             const startOffset = isClientPaginatedView ? 0 : (safePage - 1) * pageSize;
-            const localIdx = emailList.findIndex(e => String(e.uid ?? e.id) === String(email?.uid ?? email?.id));
+            const localIdx = emailList.findIndex(e => {
+              if (email?._rowKey && e?._rowKey) {
+                return String(e._rowKey) === String(email._rowKey);
+              }
+              const sameUid = String(e.uid ?? e.id) === String(email?.uid ?? email?.id);
+              if (!sameUid) return false;
+              if (email?.folderName && e?.folderName) {
+                return String(e.folderName).toLowerCase() === String(email.folderName).toLowerCase();
+              }
+              return true;
+            });
             const globalPos = localIdx !== -1 ? startOffset + localIdx + 1 : 0;
             const globalTotal = isClientPaginatedView
               ? emailList.length

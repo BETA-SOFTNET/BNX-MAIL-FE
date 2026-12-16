@@ -25,18 +25,22 @@ const Send = ({ searchQuery }) => {
   const [selectedRowKey, setSelectedRowKey] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
-  // Expand each email into separate display rows per recipient (To, Cc, Bcc)
-  const visibleEmails = useMemo(() => {
+  // Slice unique Sent emails to current page size BEFORE recipient expansion so no emails on the page are dropped
+  const pageUniqueEmails = useMemo(() => {
     const filtered = emails.filter(
       (e) => typeof matchesDateFilter === 'function' ? matchesDateFilter(e) : true
     );
-    return filtered.flatMap((e) => expandEmailByRecipients(e));
-  }, [emails, matchesDateFilter]);
+    const perPage = Math.max(1, Number(emailsPerPage) || 20);
+    return filtered.slice(0, perPage);
+  }, [emails, matchesDateFilter, emailsPerPage]);
 
-  const displayedEmails = useMemo(
-    () => getServerPageDisplayedEmails(visibleEmails, emailsPerPage),
-    [visibleEmails, emailsPerPage]
+  // Expand each email into separate display rows per recipient (To, Cc, Bcc)
+  const visibleEmails = useMemo(
+    () => pageUniqueEmails.flatMap((e) => expandEmailByRecipients(e)),
+    [pageUniqueEmails]
   );
+
+  const displayedEmails = visibleEmails;
 
   const selectedEmail = useMemo(() => {
     if (!selectedEmailUid) return null;
@@ -135,7 +139,7 @@ const Send = ({ searchQuery }) => {
   /* ---------------- MAIN UI ---------------- */
   const detailsComponent = selectedEmail ? (
     <EmailDetails
-      emailList={visibleEmails}
+      emailList={pageUniqueEmails}
       onNavigate={(email) => handleSelectEmail(email)}
       email={selectedEmail}
       onReply={handleReply}
@@ -233,7 +237,8 @@ const Send = ({ searchQuery }) => {
           showTo={true}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
-          totalEmailsOverride={dateFilter && dateFilter !== 'ALL' ? visibleEmails.length : undefined}
+          pageEmailCountOverride={pageUniqueEmails.length}
+          totalEmailsOverride={dateFilter && dateFilter !== 'ALL' ? pageUniqueEmails.length : undefined}
         />
       )}
     </div>

@@ -122,9 +122,16 @@ export function getSelectionSummary(
   const seen = new Set();
   const uniqueSelectedEmails = [];
   for (const email of selectedRows) {
+    const uidPart =
+      email.uid !== undefined && email.uid !== null && email.uid !== ""
+        ? String(email.uid)
+        : email.id !== undefined && email.id !== null && email.id !== ""
+          ? String(email.id)
+          : "";
+    const folderPart = email.folderName ? String(email.folderName).trim().toLowerCase() : "";
     const dedupeKey = isAllInbox
       ? getAllInboxEmailSelectionKey(email)
-      : String(email.uid ?? email.id ?? getEmailSelectionKey(email, { isAllInbox }));
+      : (uidPart ? `${uidPart}__${folderPart}` : getEmailSelectionKey(email, { isAllInbox }));
     if (dedupeKey && !seen.has(dedupeKey)) {
       seen.add(dedupeKey);
       uniqueSelectedEmails.push(email);
