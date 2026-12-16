@@ -19,6 +19,12 @@ import {
   getAllInboxEmailSelectionKey,
   getAllInboxPaginatedEmails,
 } from "../utils/allInboxSelection";
+import {
+  getClientPaginatedEmails,
+  getServerPageDisplayedEmails,
+  getSelectionSummary,
+  pruneSelectedIdsToDisplayedEmails,
+} from "../utils/paginationSelection";
 
 const Inbox = ({ searchQuery }) => {
   const { t } = useTranslation();
@@ -138,6 +144,14 @@ const Inbox = ({ searchQuery }) => {
     return getAllInboxPaginatedEmails(sortedEmails, currentPage, emailsPerPage).displayedEmails;
   }, [isAllInbox, sortedEmails, currentPage, emailsPerPage]);
 
+  const currentPageDisplayedEmails = React.useMemo(() => {
+    if (isAllInbox) return allInboxDisplayedEmails;
+    if (isInboxImportantTab) {
+      return getClientPaginatedEmails(sortedEmails, currentPage, emailsPerPage).displayedEmails;
+    }
+    return getServerPageDisplayedEmails(sortedEmails, emailsPerPage);
+  }, [isAllInbox, allInboxDisplayedEmails, isInboxImportantTab, sortedEmails, currentPage, emailsPerPage]);
+
   const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     emails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
@@ -153,32 +167,10 @@ const Inbox = ({ searchQuery }) => {
   }, [location.pathname, activeTab, currentPage, emailsPerPage, dateFilter, customDateRange]);
 
   useEffect(() => {
-    const scopeEmails = isAllInbox ? allInboxDisplayedEmails : sortedEmails;
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const validKeys = new Set();
-      scopeEmails.forEach((e) => {
-        if (isAllInbox) {
-          const k = getAllInboxEmailSelectionKey(e);
-          if (k) validKeys.add(k);
-          return;
-        }
-        if (e._rowKey) {
-          validKeys.add(e._rowKey);
-          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
-        }
-        validKeys.add(`${e.uid}__${e.folderName || ''}`);
-        validKeys.add(String(e.uid));
-      });
-      const next = new Set();
-      prev.forEach((id) => {
-        if (validKeys.has(String(id))) {
-          next.add(id);
-        }
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [isAllInbox, allInboxDisplayedEmails, sortedEmails]);
+    setSelectedIds((prev) =>
+      pruneSelectedIdsToDisplayedEmails(prev, currentPageDisplayedEmails, { isAllInbox })
+    );
+  }, [isAllInbox, currentPageDisplayedEmails]);
 
   useEffect(() => {
     const stateUid = location.state?.openEmailUid;
@@ -235,26 +227,25 @@ const Inbox = ({ searchQuery }) => {
       } else if (action === "delete") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          if (isAllInbox) {
-            const targets = allInboxDisplayedEmails
-              .filter((m) => selectedIds.has(getAllInboxEmailSelectionKey(m)))
-              .map((m) => ({ uid: m.uid, folder: m.folderName || currentFolder }));
-            if (targets.length > 0) {
-              handleMoveToTrash(targets, currentFolder, true);
-            }
-          } else {
-            handleMoveToTrash(Array.from(selectedIds), currentFolder);
+          const { uniqueSelectedEmails } = getSelectionSummary(currentPageDisplayedEmails, selectedIds, { isAllInbox });
+          const targets = uniqueSelectedEmails.map((m) => ({
+            uid: m.uid ?? m.id,
+            folder: m.folderName || currentFolder
+          }));
+          if (targets.length > 0) {
+            handleMoveToTrash(targets, currentFolder, true);
           }
           setSelectedIds(new Set());
         }
       } else if (action === "archive") {
         if (!selectedEmailUid && selectedIds.size > 0) {
           e.detail.handled = true;
-          const items = isAllInbox
-            ? allInboxDisplayedEmails
-                .filter((m) => selectedIds.has(getAllInboxEmailSelectionKey(m)))
-                .map((m) => ({ uid: m.uid ?? m.id, folder: m.folderName || currentFolder, email: m }))
-            : Array.from(selectedIds).map((id) => ({ uid: id, folder: currentFolder }));
+          const { uniqueSelectedEmails } = getSelectionSummary(currentPageDisplayedEmails, selectedIds, { isAllInbox });
+          const items = uniqueSelectedEmails.map((m) => ({
+            uid: m.uid ?? m.id,
+            folder: m.folderName || currentFolder,
+            email: m
+          }));
           setSelectedIds(new Set());
           if (items.length > 0) {
             handleArchive(items, currentFolder).catch(() => {});
@@ -265,7 +256,7 @@ const Inbox = ({ searchQuery }) => {
 
     window.addEventListener("bnx-shortcut-action", handleShortcutAction);
     return () => window.removeEventListener("bnx-shortcut-action", handleShortcutAction);
-  }, [selectedEmailUid, selectedIds, currentFolder, handleMoveToTrash, handleArchive, isAllInbox, allInboxDisplayedEmails]);
+  }, [selectedEmailUid, selectedIds, currentFolder, handleMoveToTrash, handleArchive, isAllInbox, currentPageDisplayedEmails]);
 
   const handleSelectEmail = (email) => {
     const targetUid = email?.uid ?? email?.id;
@@ -363,7 +354,7 @@ const Inbox = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
-        totalEmailsOverride={isInboxImportantTab || isAllInbox ? sortedEmails.length : undefined}
+        totalEmailsOverride={isInboxImportantTab || isAllInbox || (dateFilter && dateFilter !== 'ALL') || (isCategoryTab && activeTab !== 'ALL') ? sortedEmails.length : undefined}
       />
     </div>
   );
@@ -391,7 +382,7 @@ const Inbox = ({ searchQuery }) => {
     <BulkActionsToolbar
       selectedIds={selectedIds}
       setSelectedIds={setSelectedIds}
-      visibleEmails={isAllInbox ? allInboxDisplayedEmails : sortedEmails}
+      visibleEmails={currentPageDisplayedEmails}
       folder={currentFolder}
       visibilityFolder={activeTab === 'IMPORTANT' ? 'important' : currentFolder}
     />

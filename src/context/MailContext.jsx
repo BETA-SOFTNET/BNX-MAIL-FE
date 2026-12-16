@@ -5,6 +5,7 @@ import { useAuth } from './AuthContext';
 import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
 import { useTheme } from './ThemeContext';
 import { filterDuplicateSpamEmails } from '../utils/spamFilter';
+import { isClientPaginatedFolder, normalizeCanonicalFolderKey } from '../utils/paginationSelection';
 import { isMailCancelError, formatMailFetchErrorMessage } from '../utils/mailErrorUtils';
 import { matchesDateRange } from '../utils/dateFilter';
 import toast from 'react-hot-toast';
@@ -573,6 +574,8 @@ export const MailProvider = ({ children }) => {
     userRef.current = user;
     const activeUserKey = normalizeEmailKey(user?.email) || (user?.userId ? String(user.userId) : '');
     const { emailsPerPage: limit } = useTheme();
+    const limitRef = useRef(limit);
+    limitRef.current = limit;
     const notifPrefs = useNotificationPreferences();
     const notifPrefsRef = useRef(notifPrefs);
     useEffect(() => {
@@ -877,11 +880,6 @@ export const MailProvider = ({ children }) => {
         };
     }, [activeUserKey, invalidateCache]);
 
-    // Invalidate cached pages whenever items-per-page limit changes so page sizes remain consistent
-    useEffect(() => {
-        pagesCache.current = {};
-        folderFetchedAtRef.current.clear();
-    }, [limit]);
     const [labels, setLabels] = useState([]);
     const labelsRef = useRef(labels);
     labelsRef.current = labels;
@@ -891,11 +889,31 @@ export const MailProvider = ({ children }) => {
     const undoCountdownTimerRef = useRef(null);
     const [currentPage, setCurrentPage] = useState(1);
     const currentPageRef = useRef(1);
+    const prevLimitRef = useRef(limit);
 
     const updateCurrentPage = useCallback((page) => {
         currentPageRef.current = page;
         setCurrentPage(page);
     }, []);
+
+    // Invalidate cached pages and reset to Page 1 whenever items-per-page limit changes
+    useEffect(() => {
+        if (prevLimitRef.current === limit) return;
+        prevLimitRef.current = limit;
+        if (activeFolderAbortControllerRef.current) {
+            try { activeFolderAbortControllerRef.current.abort(); } catch { }
+            activeFolderAbortControllerRef.current = null;
+        }
+        silentFetchAbortControllersRef.current.forEach((ctrl) => {
+            try { ctrl.abort(); } catch { }
+        });
+        silentFetchAbortControllersRef.current.clear();
+        activeFetchInFlight.current.clear();
+        silentFetchInFlight.current.clear();
+        pagesCache.current = {};
+        folderFetchedAtRef.current.clear();
+        updateCurrentPage(1);
+    }, [limit, updateCurrentPage]);
 
     const upsertIntoAllMailState = useCallback((incomingItems) => {
         const items = (Array.isArray(incomingItems) ? incomingItems : [incomingItems]).filter(Boolean);
@@ -2379,24 +2397,24 @@ export const MailProvider = ({ children }) => {
             return { data: { success: false, data: { emails: [], totalCount: 0, unreadCount: 0 } } };
         }
 
-        // Also include eligible received emails from Inbox cache or page 1 (for threshold-qualified emails not yet returned by backend)
+        // Also include eligible received emails from Inbox cache or full inbox fetch (for threshold-qualified emails not yet returned by backend)
         let inboxEmails = [];
         const cachedInbox = pagesCache.current?.['inbox'];
+        const cachedInboxTotal = Number(pagesCache.current?.['inbox_total'] || 0);
         if (cachedInbox && typeof cachedInbox === 'object') {
             Object.values(cachedInbox).forEach((pageArr) => {
                 if (Array.isArray(pageArr)) inboxEmails.push(...pageArr);
             });
         }
-        if (inboxEmails.length === 0) {
+        if (inboxEmails.length === 0 || (cachedInboxTotal > 0 && inboxEmails.length < cachedInboxTotal)) {
             try {
-                const inboxRes = await mailAPI.getInbox(1, 200, reqConfig);
-                if (inboxRes?.data?.success && inboxRes.data.data) {
-                    if (typeof inboxRes.data.data.email === 'string') {
-                        recordResolvedMailboxEmail(inboxRes.data.data.email);
-                        activeUser = getEffectiveUserIdentity();
-                    }
-                    const list = Array.isArray(inboxRes.data.data) ? inboxRes.data.data : (inboxRes.data.data.emails || []);
-                    inboxEmails = list.map((m) => ({ ...m, folderName: m.folderName || 'INBOX' }));
+                const inboxPaged = await fetchAllPages((p, l, cfg) => mailAPI.getInbox(p, l, cfg), 200, signal);
+                if (inboxPaged?.mailboxEmail) {
+                    recordResolvedMailboxEmail(inboxPaged.mailboxEmail);
+                    activeUser = getEffectiveUserIdentity();
+                }
+                if (inboxPaged?.success && Array.isArray(inboxPaged.emails)) {
+                    inboxEmails = inboxPaged.emails.map((m) => ({ ...m, folderName: m.folderName || 'INBOX' }));
                 }
             } catch (err) {
                 if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED' || err?.message === 'canceled') {
@@ -2902,8 +2920,9 @@ export const MailProvider = ({ children }) => {
             calculatedTotal = Math.max(normalizedEmails.length, Number(data.totalCount) || 0);
         }
 
+        const cacheTargetPage = isClientPaginatedFolder(folderKey) ? 1 : targetPage;
         if (!pagesCache.current[folderKey]) pagesCache.current[folderKey] = {};
-        pagesCache.current[folderKey][targetPage] = normalizedEmails;
+        pagesCache.current[folderKey][cacheTargetPage] = normalizedEmails;
         pagesCache.current[`${folderKey}_total`] = calculatedTotal;
 
         return { normalizedEmails, calculatedTotal };
@@ -2922,10 +2941,13 @@ export const MailProvider = ({ children }) => {
         }
         const folderKey = folder.toLowerCase();
         const dedupKeyFolder = normalizeFolderKeyForDedup(folderKey);
-        const targetPage = (page !== null && page !== undefined) ? page : (currentFolderRef.current.toLowerCase() === folderKey ? currentPageRef.current : 1);
+        const targetPage = (page !== null && page !== undefined)
+            ? page
+            : (normalizeCanonicalFolderKey(currentFolderRef.current) === normalizeCanonicalFolderKey(folderKey) ? currentPageRef.current : 1);
         const startMutVer = getFolderMutationVersion(folderKey);
+        const startedLimit = limit;
         const reqKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}`;
-        const activeReqKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}_${limit}`;
+        const activeReqKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}_${startedLimit}`;
 
         // Avoid duplicate concurrent refreshes when an explicit or silent fetch is already running for this folder/page
         if (silentFetchInFlight.current.has(reqKey) || activeFetchInFlight.current.has(activeReqKey)) {
@@ -3013,7 +3035,11 @@ export const MailProvider = ({ children }) => {
                 }
             }
 
-            if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+            if (
+                getSessionGeneration() !== startedGen ||
+                normalizeEmailKey(getActiveEmail()) !== startedEmail ||
+                limitRef.current !== startedLimit
+            ) {
                 return;
             }
             if (getFolderMutationVersion(folderKey) !== startMutVer) {
@@ -3087,8 +3113,8 @@ export const MailProvider = ({ children }) => {
 
                 // Only update active screen if it matches the current folder & page
                 if (
-                    currentFolderRef.current.toLowerCase() === folderKey &&
-                    Number(currentPageRef.current || 1) === Number(targetPage || 1)
+                    normalizeCanonicalFolderKey(currentFolderRef.current) === normalizeCanonicalFolderKey(folderKey) &&
+                    (isClientPaginatedFolder(folderKey) || Number(currentPageRef.current || 1) === Number(targetPage || 1))
                 ) {
                     setFetchError(null);
                     setTotalEmails(calculatedTotal);
@@ -3134,7 +3160,8 @@ export const MailProvider = ({ children }) => {
         }
 
         const prevPage = currentPageRef.current || 1;
-        const isFolderChange = currentFolderRef.current.toLowerCase() !== folderKey;
+        const isClientFolder = isClientPaginatedFolder(folderKey);
+        const isFolderChange = normalizeCanonicalFolderKey(currentFolderRef.current) !== normalizeCanonicalFolderKey(folderKey);
         const targetPage = isFolderChange
             ? (page !== null && page !== undefined ? page : 1)
             : (page !== null && page !== undefined ? page : currentPageRef.current);
@@ -3150,9 +3177,11 @@ export const MailProvider = ({ children }) => {
         }
         const startedGen = getSessionGeneration();
         const startedEmail = normalizeEmailKey(activeUser?.email || getActiveEmail());
+        const startedLimit = limit;
         const dedupKeyFolder = normalizeFolderKeyForDedup(folderKey);
-        const reqKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}_${limit}`;
-        const silentKey = `${startedEmail}_${dedupKeyFolder}_${targetPage}`;
+        const cacheLookupPage = isClientFolder ? 1 : targetPage;
+        const reqKey = `${startedEmail}_${dedupKeyFolder}_${cacheLookupPage}_${startedLimit}`;
+        const silentKey = `${startedEmail}_${dedupKeyFolder}_${cacheLookupPage}`;
 
         if (force) {
             if (activeFetchInFlight.current.has(reqKey) && forceFetchInFlightRef.current.has(reqKey)) {
@@ -3167,10 +3196,10 @@ export const MailProvider = ({ children }) => {
             if (existingSilentCtrl) {
                 try { existingSilentCtrl.abort(); } catch { }
             }
-        } else if (pagesCache.current[folderKey] && pagesCache.current[folderKey][targetPage]) {
+        } else if (pagesCache.current[folderKey] && pagesCache.current[folderKey][cacheLookupPage]) {
             if (silent) {
                 // Silent background polls only need fetchEmailsSilently (no redundant state reset / duplicate fetch)
-                return fetchEmailsSilently(folder, targetPage);
+                return fetchEmailsSilently(folder, cacheLookupPage);
             }
 
             // Cancel any slow superseded explicit fetch from another folder/page before switching to cache
@@ -3178,10 +3207,9 @@ export const MailProvider = ({ children }) => {
                 try { activeFolderAbortControllerRef.current.abort(); } catch { }
                 activeFolderAbortControllerRef.current = null;
             }
-            updateCurrentPage(targetPage);
 
             // Instant render: if in-memory cache has data for this folder & page, display it immediately!
-            let cachedList = pagesCache.current[folderKey][targetPage];
+            let cachedList = pagesCache.current[folderKey][cacheLookupPage];
             pruneExpiredSuppressionEntries(recentlyArchivedRef.current);
             pruneExpiredSuppressionEntries(recentlyUnarchivedRef.current);
             if (folderKey === 'archive') {
@@ -3192,16 +3220,19 @@ export const MailProvider = ({ children }) => {
                 cachedList = cachedList.filter(m => !shouldSuppressEmailInFolder(m, folderKey, recentlyArchivedRef.current));
             }
             const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? cachedList.length;
+            const totalPagesForCached = Math.max(1, Math.ceil((isClientFolder ? cachedList.length : cachedTotal) / Math.max(1, Number(startedLimit) || 20)));
+            const resolvedCachePage = Math.min(Math.max(1, Number(targetPage) || 1), totalPagesForCached);
+            updateCurrentPage(resolvedCachePage);
             emailsRef.current = cachedList;
             setEmails(cachedList);
-            setTotalEmails(cachedTotal);
+            setTotalEmails(isClientFolder ? cachedList.length : cachedTotal);
             setFetchError(null);
             setCurrentFolder(folder);
             currentFolderRef.current = folder;
             setLoading(false);
             const lastFetchedAt = folderFetchedAtRef.current.get(reqKey) || 0;
             if (Date.now() - lastFetchedAt >= FOLDER_CACHE_FRESH_MS) {
-                fetchEmailsSilently(folder, targetPage);
+                fetchEmailsSilently(folder, cacheLookupPage);
             }
             return;
         }
@@ -3325,21 +3356,25 @@ export const MailProvider = ({ children }) => {
                 default: res = await mailAPI.getInbox(targetPage, limit, reqConfig);
             }
 
-                if (getSessionGeneration() !== startedGen || normalizeEmailKey(getActiveEmail()) !== startedEmail) {
+                if (
+                    getSessionGeneration() !== startedGen ||
+                    normalizeEmailKey(getActiveEmail()) !== startedEmail ||
+                    limitRef.current !== startedLimit
+                ) {
                     return;
                 }
                 if (getFolderMutationVersion(folderKey) !== startMutVer) {
-                    const latestCached = pagesCache.current[folderKey]?.[targetPage];
+                    const latestCached = pagesCache.current[folderKey]?.[cacheLookupPage];
                     if (
                         latestCached &&
-                        currentFolderRef.current.toLowerCase() === folderKey &&
-                        Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
+                        normalizeCanonicalFolderKey(currentFolderRef.current) === normalizeCanonicalFolderKey(folderKey) &&
+                        (isClientFolder || Number(currentPageRef.current || 1) === Number(targetPage || 1)) &&
                         folderFetchSeqRef.current.get(folderKey) === fetchSeq
                     ) {
                         const cachedTotal = pagesCache.current[`${folderKey}_total`] ?? latestCached.length;
                         emailsRef.current = latestCached;
                         setEmails(latestCached);
-                        setTotalEmails(cachedTotal);
+                        setTotalEmails(isClientFolder ? latestCached.length : cachedTotal);
                     }
                     return;
                 }
@@ -3408,17 +3443,17 @@ export const MailProvider = ({ children }) => {
 
                     // Only update active screen if it matches the current folder, page, and latest fetch sequence
                     if (
-                        currentFolderRef.current.toLowerCase() === folderKey &&
-                        Number(currentPageRef.current || 1) === Number(targetPage || 1) &&
+                        normalizeCanonicalFolderKey(currentFolderRef.current) === normalizeCanonicalFolderKey(folderKey) &&
+                        (isClientFolder || Number(currentPageRef.current || 1) === Number(targetPage || 1)) &&
                         folderFetchSeqRef.current.get(folderKey) === fetchSeq
                     ) {
                         setTotalEmails(calculatedTotal);
 
-                        const totalPages = Math.max(1, Math.ceil(calculatedTotal / limit));
+                        const totalPages = Math.max(1, Math.ceil(calculatedTotal / Math.max(1, Number(startedLimit) || 20)));
                         if (targetPage > totalPages) {
                             const validPage = totalPages;
                             updateCurrentPage(validPage);
-                            if (validPage !== targetPage) {
+                            if (!isClientFolder && validPage !== targetPage) {
                                 return await fetchEmails(folder, silent, validPage, force);
                             }
                         }
@@ -3437,12 +3472,13 @@ export const MailProvider = ({ children }) => {
                     requestController?.signal?.aborted ||
                     getSessionGeneration() !== startedGen ||
                     normalizeEmailKey(getActiveEmail()) !== startedEmail ||
-                    currentFolderRef.current.toLowerCase() !== folderKey
+                    normalizeCanonicalFolderKey(currentFolderRef.current) !== normalizeCanonicalFolderKey(folderKey) ||
+                    limitRef.current !== startedLimit
                 ) {
                     return;
                 }
 
-                if (!isFolderChange && !silent && !force && targetPage !== prevPage && !pagesCache.current[folderKey]?.[targetPage]) {
+                if (!isFolderChange && !silent && !force && targetPage !== prevPage && !pagesCache.current[folderKey]?.[cacheLookupPage]) {
                     updateCurrentPage(prevPage);
                 }
 
@@ -3587,13 +3623,27 @@ export const MailProvider = ({ children }) => {
     }, [activeUserKey, fetchLabels]);
 
     const handlePageChange = useCallback((newPage) => {
-        if (currentFolderRef.current.startsWith('label-')) {
-            const labelId = currentFolderRef.current.replace('label-', '');
+        const curFolder = currentFolderRef.current || '';
+        if (curFolder.startsWith('label-')) {
+            const labelId = curFolder.replace('label-', '');
             fetchLabelEmails(labelId, false, newPage);
-        } else {
-            fetchEmails(currentFolderRef.current, false, newPage);
+            return;
         }
-    }, [fetchLabelEmails, fetchEmails]);
+        const curLower = curFolder.toLowerCase();
+        if (isClientPaginatedFolder(curLower)) {
+            const loadedList = (Array.isArray(emailsRef.current) && emailsRef.current.length > 0)
+                ? emailsRef.current
+                : (pagesCache.current?.[curLower]?.[1] || []);
+            if (loadedList.length > 0) {
+                const perPage = Math.max(1, Number(limitRef.current) || 20);
+                const totalPages = Math.max(1, Math.ceil(loadedList.length / perPage));
+                const safePage = Math.min(Math.max(1, Number(newPage) || 1), totalPages);
+                updateCurrentPage(safePage);
+                return;
+            }
+        }
+        fetchEmails(curFolder, false, newPage);
+    }, [fetchLabelEmails, fetchEmails, updateCurrentPage]);
 
     // Background auto-polling for the currently active folder every 45 seconds (serialized & skipped during active user fetches)
     useEffect(() => {

@@ -10,13 +10,17 @@ import { useTheme } from "../context/ThemeContext";
 import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
 import { formatRecipientsDisplay, expandEmailByRecipients } from "../utils/recipientSuggestions";
+import {
+  getServerPageDisplayedEmails,
+  pruneSelectedIdsToDisplayedEmails,
+} from "../utils/paginationSelection";
 
 const Send = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
-  const { theme, readingPaneMode } = useTheme();
-  const { emails, totalEmails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleRemoveLabel, openCompose, matchesDateFilter } = useMail();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
+  const { emails, totalEmails, currentPage, dateFilter, customDateRange, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, handleToggleStar, handleMoveToTrash, handleArchive, handleSnooze, handleApplyLabel, handleRemoveLabel, openCompose, matchesDateFilter } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedRowKey, setSelectedRowKey] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
@@ -28,6 +32,11 @@ const Send = ({ searchQuery }) => {
     );
     return filtered.flatMap((e) => expandEmailByRecipients(e));
   }, [emails, matchesDateFilter]);
+
+  const displayedEmails = useMemo(
+    () => getServerPageDisplayedEmails(visibleEmails, emailsPerPage),
+    [visibleEmails, emailsPerPage]
+  );
 
   const selectedEmail = useMemo(() => {
     if (!selectedEmailUid) return null;
@@ -51,7 +60,11 @@ const Send = ({ searchQuery }) => {
     setSelectedRowKey(null);
     setSelectedEmailOverride(null);
     setSelectedIds(new Set());
-  }, [location.pathname]);
+  }, [location.pathname, currentPage, emailsPerPage, dateFilter, customDateRange]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => pruneSelectedIdsToDisplayedEmails(prev, displayedEmails));
+  }, [displayedEmails]);
 
   useEffect(() => {
     const handleOpenEmail = (e) => {
@@ -159,7 +172,7 @@ const Send = ({ searchQuery }) => {
     <BulkActionsToolbar
       selectedIds={selectedIds}
       setSelectedIds={setSelectedIds}
-      visibleEmails={visibleEmails}
+      visibleEmails={displayedEmails}
       folder="sent"
     />
   ) : (
@@ -220,6 +233,7 @@ const Send = ({ searchQuery }) => {
           showTo={true}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
+          totalEmailsOverride={dateFilter && dateFilter !== 'ALL' ? visibleEmails.length : undefined}
         />
       )}
     </div>

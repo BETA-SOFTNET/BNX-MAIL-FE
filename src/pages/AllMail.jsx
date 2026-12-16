@@ -13,13 +13,18 @@ import toast from "react-hot-toast";
 import { getTodayDateString } from "../utils/dateFilter";
 import { deduplicateAllMailEmails } from "../utils/allMailDeduplication";
 import { matchesLabelIdentity } from "../utils/labelPreferences";
+import {
+  getClientPaginatedEmails,
+  getServerPageDisplayedEmails,
+  pruneSelectedIdsToDisplayedEmails,
+} from "../utils/paginationSelection";
 
 const AllMail = ({ searchQuery }) => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { labelId } = useParams();
-  const { theme, readingPaneMode } = useTheme();
-  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, fetchLabelEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleSnooze, labels, currentFolder, handleArchive, handleUnarchive, openCompose, matchesDateFilter, recordEmailOpen } = useMail();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
+  const { emails, loading, isRefreshing, fetchError, fetchEmails, refreshEmails, fetchLabelEmails, handleToggleStar, handleMoveToTrash, handleMarkRead, handleApplyLabel, handleSnooze, labels, currentFolder, currentPage, dateFilter, customDateRange, handleArchive, handleUnarchive, openCompose, matchesDateFilter, recordEmailOpen } = useMail();
   const [selectedEmailUid, setSelectedEmailUid] = useState(null);
   const [selectedEmailOverride, setSelectedEmailOverride] = useState(null);
 
@@ -173,6 +178,35 @@ const AllMail = ({ searchQuery }) => {
     });
   }, [uniqueEmails, matchesDateFilter, filterFrom, filterTo, filterDate, customStartDate, customEndDate, filterStarred, filterHasAttachment, filterReadStatus]);
 
+  const displayedEmails = useMemo(() => {
+    if (labelId) {
+      return getServerPageDisplayedEmails(visibleEmails, emailsPerPage);
+    }
+    return getClientPaginatedEmails(visibleEmails, currentPage, emailsPerPage).displayedEmails;
+  }, [labelId, visibleEmails, currentPage, emailsPerPage]);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [
+    labelId,
+    currentPage,
+    emailsPerPage,
+    dateFilter,
+    customDateRange,
+    filterFrom,
+    filterTo,
+    filterDate,
+    customStartDate,
+    customEndDate,
+    filterStarred,
+    filterHasAttachment,
+    filterReadStatus,
+  ]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => pruneSelectedIdsToDisplayedEmails(prev, displayedEmails));
+  }, [displayedEmails]);
+
   useEffect(() => {
     if (labelId) {
       fetchLabelEmails(labelId);
@@ -285,7 +319,7 @@ const AllMail = ({ searchQuery }) => {
             <BulkActionsToolbar
               selectedIds={selectedIds}
               setSelectedIds={setSelectedIds}
-              visibleEmails={visibleEmails}
+              visibleEmails={displayedEmails}
               folder={labelId ? `label-${labelId}` : "all-mail"}
             />
           
@@ -556,6 +590,13 @@ const AllMail = ({ searchQuery }) => {
                 onUnarchive={(uid) => handleUnarchive(uid)}
                 selectedIds={selectedIds}
                 onToggleSelect={handleToggleSelect}
+                totalEmailsOverride={
+                  !labelId ||
+                  (dateFilter && dateFilter !== 'ALL') ||
+                  Boolean(filterFrom || filterTo || filterDate || filterStarred || filterHasAttachment !== null || filterReadStatus !== 'all')
+                    ? visibleEmails.length
+                    : undefined
+                }
               />
             )}
     </div>

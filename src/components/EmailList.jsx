@@ -26,7 +26,8 @@ import {
   findSystemLabelDefinition
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
-import { getAllInboxEmailSelectionKey, isAllInboxEmailSelected } from "../utils/allInboxSelection";
+import { getAllInboxEmailSelectionKey } from "../utils/allInboxSelection";
+import { getEmailSelectionKey, isEmailRowSelected } from "../utils/paginationSelection";
 
 const EmailList = ({
   emails,
@@ -389,15 +390,7 @@ const EmailList = ({
                 ? selectedRowKey === email._rowKey
                 : (selectedEmailId === email._rowKey || selectedEmailId === email.uid || selectedEmailId === String(email.uid) || selectedEmailId === `${email.uid}__${email.folderName || ''}`);
               const isActuallyArchived = isArchiveFolder || email.folderName?.toLowerCase() === "archive";
-              const isChecked = isAllInbox
-                ? isAllInboxEmailSelected(email, selectedIds)
-                : Boolean(
-                    (email._rowKey && selectedIds.has(email._rowKey)) ||
-                    (email._rowKey && selectedIds.has(`${email._rowKey}__${email.folderName || ''}`)) ||
-                    selectedIds.has(`${email.uid}__${email.folderName || ''}`) ||
-                    selectedIds.has(String(email.uid)) ||
-                    selectedIds.has(Number(email.uid))
-                  );
+              const isChecked = isEmailRowSelected(email, selectedIds, { isAllInbox });
               const isRowTrash = Boolean(
                 isTrashFolder ||
                 email.folderName?.toLowerCase() === 'trash' ||
@@ -442,7 +435,7 @@ const EmailList = ({
                         e.stopPropagation();
                         const toggleKey = isAllInbox
                           ? getAllInboxEmailSelectionKey(email)
-                          : (email._rowKey || `${email.uid}__${email.folderName || ''}`);
+                          : getEmailSelectionKey(email, { isAllInbox: false });
                         onToggleSelect?.(toggleKey);
                       }}
                       onClick={(e) => e.stopPropagation()}

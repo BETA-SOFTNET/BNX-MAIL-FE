@@ -233,7 +233,14 @@ export const ThemeProvider = ({ children }) => {
   const [dynamicTextColor, setDynamicTextColor] = useState(null);
   const [readingPaneMode, setReadingPaneMode] = useState("no_split");
   const [isLandscapeImage, setIsLandscapeImage] = useState(true);
-  const [emailsPerPage, setEmailsPerPage] = useState(20);
+  const [emailsPerPage, setEmailsPerPage] = useState(() => {
+    try {
+      const saved = localStorage.getItem("bnx_emails_per_page");
+      const parsed = saved ? parseInt(saved, 10) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    } catch { }
+    return 20;
+  });
   const [customAccentColor, setCustomAccentColor] = useState(null);
   const [customFontSize, setCustomFontSize] = useState(1.0);
   
@@ -353,7 +360,10 @@ export const ThemeProvider = ({ children }) => {
     }
     const savedEmailsPerPage = localStorage.getItem("bnx_emails_per_page");
     if (savedEmailsPerPage) {
-      setEmailsPerPage(parseInt(savedEmailsPerPage, 10));
+      const parsedPerPage = parseInt(savedEmailsPerPage, 10);
+      if (Number.isFinite(parsedPerPage) && parsedPerPage > 0) {
+        setEmailsPerPage(parsedPerPage);
+      }
     }
     setSidebarPreferencesState(readStoredSidebarPrefs());
     setCustomLabelPreferencesState(readStoredCustomPrefs());
@@ -454,8 +464,10 @@ export const ThemeProvider = ({ children }) => {
   };
 
   const setEmailsPerPageState = (count) => {
-    setEmailsPerPage(count);
-    localStorage.setItem("bnx_emails_per_page", count.toString());
+    const parsed = parseInt(count, 10);
+    const nextCount = Number.isFinite(parsed) && parsed > 0 ? parsed : 20;
+    setEmailsPerPage(nextCount);
+    localStorage.setItem("bnx_emails_per_page", String(nextCount));
   };
 
   const updateCustomAccentColor = (color) => {
@@ -607,7 +619,7 @@ export const useTheme = () => {
       },
       currentThemeName: 'Classic Light',
       readingPaneMode: 'no_split',
-      emailsPerPage: 50,
+      emailsPerPage: 20,
       sidebarPreferences: DEFAULT_SIDEBAR_PREFS,
       sidebarVisibilityPreferences: {},
       customLabelPreferences: {},

@@ -38,13 +38,13 @@ import {
 } from "../utils/labelPreferences";
 import { getFullLabelPath } from "../utils/labelHierarchy";
 import { isEligibleForImportantOption } from "../utils/importantStorage";
+import { getAllInboxEmailSelectionKey } from "../utils/allInboxSelection";
 import {
-  getAllInboxEmailSelectionKey,
-  isAllInboxEmailSelected,
-  areAllCurrentPageEmailsSelected,
-  toggleAllInboxCurrentPageSelection,
-  filterSelectedEmailsForCurrentPage,
-} from "../utils/allInboxSelection";
+  getEmailSelectionKey,
+  getSelectionSummary,
+  isEmailRowSelected,
+  toggleCurrentPageSelectAll,
+} from "../utils/paginationSelection";
 
 const BulkActionsToolbar = ({
   selectedIds,
@@ -232,37 +232,27 @@ const BulkActionsToolbar = ({
     (!folder && typeof window !== "undefined" && window.location.pathname === "/all-inbox")
   );
 
+  const selectAllCheckboxRef = useRef(null);
+
   // Helper to check if an email is selected
   const isEmailSelected = useCallback((e) => {
-    if (isAllInbox) {
-      return isAllInboxEmailSelected(e, selectedIds);
-    }
-    return Boolean(
-      (e._rowKey && (selectedIds.has(e._rowKey) || selectedIds.has(`${e._rowKey}__${e.folderName || ''}`))) ||
-      selectedIds.has(`${e.uid}__${e.folderName || ''}`) ||
-      selectedIds.has(String(e.uid)) ||
-      selectedIds.has(Number(e.uid))
-    );
+    return isEmailRowSelected(e, selectedIds, { isAllInbox });
   }, [isAllInbox, selectedIds]);
 
-  // Find the selected email objects
-  const selectedEmails = useMemo(() =>
-    visibleEmails ? visibleEmails.filter(isEmailSelected) : [],
-    [visibleEmails, isEmailSelected]);
+  const selectionSummary = useMemo(
+    () => getSelectionSummary(visibleEmails, selectedIds, { isAllInbox }),
+    [visibleEmails, selectedIds, isAllInbox]
+  );
 
-  // Deduplicate emails by unique key for bulk operations to prevent duplicate API requests
-  const uniqueSelectedEmails = useMemo(() => {
-    if (isAllInbox) {
-      return filterSelectedEmailsForCurrentPage(visibleEmails, selectedIds);
+  // Find the selected email objects and deduplicated unique messages for the current page
+  const selectedEmails = selectionSummary.selectedRows;
+  const uniqueSelectedEmails = selectionSummary.uniqueSelectedEmails;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = selectionSummary.isPartiallySelected;
     }
-    const seen = new Set();
-    return selectedEmails.filter((e) => {
-      const key = String(e.uid ?? e.id);
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [isAllInbox, visibleEmails, selectedIds, selectedEmails]);
+  }, [selectionSummary.isPartiallySelected]);
 
   // Check if current view is Inbox
   const isInboxFolder = Boolean(
@@ -443,16 +433,7 @@ const BulkActionsToolbar = ({
 
   // Select all toggle handler
   const handleSelectAllToggle = () => {
-    if (isAllInbox) {
-      setSelectedIds(toggleAllInboxCurrentPageSelection(visibleEmails, selectedIds));
-      return;
-    }
-    const allSelected = visibleEmails.length > 0 && visibleEmails.every(isEmailSelected);
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(visibleEmails.map((e) => e._rowKey || `${e.uid}__${e.folderName || ''}`)));
-    }
+    setSelectedIds(toggleCurrentPageSelectAll(visibleEmails, selectedIds, { isAllInbox }));
   };
 
   // Bulk Unarchive / Restore
@@ -480,7 +461,7 @@ const BulkActionsToolbar = ({
 
   // Bulk Mark Read / Unread
   const handleBulkReadStatus = async () => {
-    const targets = isAllInbox ? uniqueSelectedEmails : selectedEmails;
+    const targets = uniqueSelectedEmails;
     if (!targets.length) return;
     try {
       toast.loading("Updating read status...", { id: "bulk-read" });
@@ -499,29 +480,44 @@ const BulkActionsToolbar = ({
 
   // Bulk Spam
   const handleBulkSpam = async () => {
-    const targets = isAllInbox ? uniqueSelectedEmails : selectedEmails;
+    const targets = uniqueSelectedEmails;
     if (!targets.length) return;
     toast.loading("Reporting spam...", { id: "bulk-spam" });
     const results = await Promise.allSettled(
       targets.map((e) => handleMarkSpam(e.uid, e.folderName || folder, true, { skipBackgroundSync: true }))
     );
 
+    const succeededKeys = new Set();
     const succeededUids = new Set();
     let failedCount = 0;
     results.forEach((res, idx) => {
+      const target = targets[idx];
       if (res.status === "fulfilled") {
-        succeededUids.add(isAllInbox ? getAllInboxEmailSelectionKey(targets[idx]) : String(targets[idx].uid));
+        succeededUids.add(String(target.uid ?? target.id ?? ""));
+        const selKey = getEmailSelectionKey(target, { isAllInbox });
+        if (selKey) succeededKeys.add(selKey);
+        if (target._rowKey) succeededKeys.add(String(target._rowKey));
+        succeededKeys.add(`${target.uid}__${target.folderName || ''}`);
+        succeededKeys.add(String(target.uid));
       } else {
         failedCount += 1;
       }
     });
 
-    if (succeededUids.size > 0) {
+    if (succeededKeys.size > 0) {
       fetchEmailsSilently?.("spam");
       setSelectedIds((prev) => {
         if (failedCount === 0) return new Set();
         const next = new Set(prev);
-        succeededUids.forEach((id) => next.delete(id));
+        (visibleEmails || []).forEach((row) => {
+          const rowUid = String(row?.uid ?? row?.id ?? "");
+          if (rowUid && succeededUids.has(rowUid)) {
+            const k = getEmailSelectionKey(row, { isAllInbox });
+            if (k) next.delete(k);
+            if (row._rowKey) next.delete(String(row._rowKey));
+          }
+        });
+        succeededKeys.forEach((id) => next.delete(id));
         return next;
       });
     }
@@ -760,12 +756,9 @@ const BulkActionsToolbar = ({
     >
       {/* Select All Checkbox */}
       <input
+        ref={selectAllCheckboxRef}
         type="checkbox"
-        checked={
-          isAllInbox
-            ? areAllCurrentPageEmailsSelected(visibleEmails, selectedIds)
-            : (visibleEmails.length > 0 && visibleEmails.every((e) => selectedIds.has(`${e.uid}__${e.folderName || ''}`)))
-        }
+        checked={selectionSummary.isAllSelected}
         onChange={handleSelectAllToggle}
         className="w-4 h-4 rounded border-gray-300 dark:border-gray-700 text-primary focus:ring-primary focus:ring-offset-0 cursor-pointer shrink-0"
       />

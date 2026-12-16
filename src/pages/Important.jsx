@@ -11,6 +11,10 @@ import BulkActionsToolbar from "../components/BulkActionsToolbar";
 import ReadingPaneLayout from "../components/ReadingPaneLayout";
 import { getDraftAttachments } from "../utils/draftAttachmentStorage";
 import { isExcludedFromImportant, buildSortedImportantEmailList } from "../utils/importantStorage";
+import {
+  getClientPaginatedEmails,
+  pruneSelectedIdsToDisplayedEmails,
+} from "../utils/paginationSelection";
 
 const isDraftEmail = (email) => {
   if (!email) return false;
@@ -23,7 +27,7 @@ const Important = ({ searchQuery }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useAuth();
-  const { theme, readingPaneMode } = useTheme();
+  const { theme, readingPaneMode, emailsPerPage } = useTheme();
   const {
     emails,
     loading,
@@ -44,6 +48,7 @@ const Important = ({ searchQuery }) => {
     openCompose,
     matchesDateFilter,
     dateFilter,
+    customDateRange,
     currentPage,
     isEmailRead,
     isEmailPinned,
@@ -145,27 +150,18 @@ const Important = ({ searchQuery }) => {
     });
   }, [emails, user, isEmailImportant, isEmailImportantEligible, isEmailPinned, pinnedIds, matchesDateFilter]);
 
+  const displayedEmails = useMemo(
+    () => getClientPaginatedEmails(sortedEmails, currentPage, emailsPerPage).displayedEmails,
+    [sortedEmails, currentPage, emailsPerPage]
+  );
+
   useEffect(() => {
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const validKeys = new Set();
-      sortedEmails.forEach((e) => {
-        if (e._rowKey) {
-          validKeys.add(e._rowKey);
-          validKeys.add(`${e._rowKey}__${e.folderName || ''}`);
-        }
-        validKeys.add(`${e.uid}__${e.folderName || ''}`);
-        validKeys.add(String(e.uid));
-      });
-      const next = new Set();
-      prev.forEach((id) => {
-        if (validKeys.has(String(id))) {
-          next.add(id);
-        }
-      });
-      return next.size === prev.size ? prev : next;
-    });
-  }, [sortedEmails]);
+    setSelectedIds(new Set());
+  }, [location.pathname, currentPage, emailsPerPage, dateFilter, customDateRange]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => pruneSelectedIdsToDisplayedEmails(prev, displayedEmails));
+  }, [displayedEmails]);
 
   const baseSelectedEmail = sortedEmails.find((e) => String(e.uid ?? e.id) === String(selectedEmailUid)) ||
     (selectedEmailOverride && (String(selectedEmailOverride.uid ?? selectedEmailOverride.id) === String(selectedEmailUid)) ? selectedEmailOverride : null);
@@ -274,7 +270,7 @@ const Important = ({ searchQuery }) => {
     <BulkActionsToolbar
       selectedIds={selectedIds}
       setSelectedIds={setSelectedIds}
-      visibleEmails={sortedEmails}
+      visibleEmails={displayedEmails}
       folder="important"
       visibilityFolder="important"
     />
@@ -305,7 +301,7 @@ const Important = ({ searchQuery }) => {
         onSnooze={handleSnooze}
         selectedIds={selectedIds}
         onToggleSelect={handleToggleSelect}
-        totalEmailsOverride={dateFilter && dateFilter !== 'ALL' ? sortedEmails.length : undefined}
+        totalEmailsOverride={sortedEmails.length}
       />
     </div>
   );
