@@ -159,7 +159,7 @@ const AppLauncher = ({ onClose, onToggleBitToolSidebar, onEdit }) => {
                         style={{ cursor: isEditing ? 'default' : 'pointer' }}
                         onClick={() => !isEditing && handleAppClick(app)}
                       >
-                        <img src={app.icon} alt={app.name} className="w-[50px] h-[50px] object-contain" />
+                        <img src={app.icon} alt={app.name} className={app.name === 'Bit-Tool' ? 'w-[42px] h-[42px] object-contain' : 'w-[50px] h-[50px] object-contain'} />
                         <span className="text-[10px] font-extrabold text-slate-800 mt-0.5 tracking-wide">{app.name}</span>
 
                         {/* Red Remove X Badge in Edit Mode */}
@@ -192,7 +192,7 @@ const AppLauncher = ({ onClose, onToggleBitToolSidebar, onEdit }) => {
                     className="w-[84px] h-[54px] flex flex-col items-center justify-center cursor-pointer transition-all hover:scale-105 hover:bg-slate-50/60 hover:border-gray-100/60 border border-transparent rounded-[12px] p-0.5 outline-none"
                     onClick={() => handleAppClick(app)}
                   >
-                    <img src={app.icon} alt={app.name} className="w-[50px] h-[50px] object-contain" />
+                    <img src={app.icon} alt={app.name} className={app.name === 'Bit-Tool' ? 'w-[42px] h-[42px] object-contain' : 'w-[50px] h-[50px] object-contain'} />
                     <span className="text-[10px] font-extrabold text-slate-800 mt-0.5 tracking-wide">{app.name}</span>
                   </div>
                 ))}
@@ -264,7 +264,7 @@ const AppLauncher = ({ onClose, onToggleBitToolSidebar, onEdit }) => {
                       : "border-gray-100/90 hover:border-gray-200 hover:shadow-sm hover:bg-white"
                       }`}
                   >
-                    <img src={app.icon} alt={app.name} className="w-[38px] h-[38px] object-contain mb-0.5" />
+                    <img src={app.icon} alt={app.name} className={app.name === 'Bit-Tool' ? 'w-[32px] h-[32px] object-contain mb-0.5' : 'w-[38px] h-[38px] object-contain mb-0.5'} />
                     <span className="text-[10px] font-extrabold text-slate-800 text-center leading-tight truncate w-full px-0.5">
                       {app.name}
                     </span>
