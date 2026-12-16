@@ -101,6 +101,7 @@ import {
   resolveEffectiveRecipientList,
 } from "../utils/recipientSuggestions";
 import { computeRecipientDetailsPosition } from "../utils/recipientDetailsPosition";
+import { computeMoreOptionsPosition } from "../utils/moreOptionsPosition";
 import {
   storeInMemoryFile,
   getInMemoryFile,
@@ -835,6 +836,7 @@ const EmailDetails = ({
     emailSessionKeyRef.current = nextSessionKey;
     forwardPreloadedKeyRef.current = null;
     setShowRecipientDetails(false);
+    setShowSenderMoreMenu(false);
     setShowReply(false);
     setReplyMode("reply");
     setShowReplyModeMenu(false);
@@ -1105,10 +1107,68 @@ const EmailDetails = ({
   const [showFormatting, setShowFormatting] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
   const [showSenderMoreMenu, setShowSenderMoreMenu] = useState(false);
+  const [senderMoreMenuCoords, setSenderMoreMenuCoords] = useState({
+    placement: "bottom",
+    left: 0,
+    top: 0,
+    bottom: null,
+    width: 192,
+    maxHeight: 320,
+  });
   const [showReactionPicker, setShowReactionPicker] = useState(false);
   const [emailReactions, setEmailReactions] = useState([]);
   const senderMoreMenuRef = useRef(null);
+  const senderMoreButtonRef = useRef(null);
+  const senderMoreDropdownRef = useRef(null);
   const reactionMenuRef = useRef(null);
+
+  const updateSenderMoreMenuPosition = useCallback(() => {
+    if (!senderMoreButtonRef.current || typeof window === "undefined") return;
+    const triggerRect = senderMoreButtonRef.current.getBoundingClientRect();
+    const measuredWidth = senderMoreDropdownRef.current
+      ? senderMoreDropdownRef.current.offsetWidth
+      : null;
+    const measuredHeight = senderMoreDropdownRef.current
+      ? senderMoreDropdownRef.current.scrollHeight
+      : null;
+    const nextCoords = computeMoreOptionsPosition({
+      triggerRect,
+      viewport: {
+        width: window.innerWidth,
+        height: window.innerHeight,
+      },
+      preferredWidth: 192,
+      measuredWidth,
+      measuredHeight,
+      estimatedHeight: 240,
+      maxMenuHeight: 420,
+      margin: 8,
+      gap: 4,
+    });
+    setSenderMoreMenuCoords((prev) => {
+      if (
+        prev.placement === nextCoords.placement &&
+        prev.left === nextCoords.left &&
+        prev.top === nextCoords.top &&
+        prev.bottom === nextCoords.bottom &&
+        prev.width === nextCoords.width &&
+        prev.maxHeight === nextCoords.maxHeight
+      ) {
+        return prev;
+      }
+      return nextCoords;
+    });
+  }, []);
+
+  const handleToggleSenderMoreMenu = useCallback(() => {
+    setShowSenderMoreMenu((prev) => {
+      const next = !prev;
+      if (next) {
+        updateSenderMoreMenuPosition();
+      }
+      return next;
+    });
+  }, [updateSenderMoreMenuPosition]);
   const recipientDetailsRef = useRef(null);
   const recipientDetailsButtonRef = useRef(null);
   const recipientDetailsArrowRef = useRef(null);
@@ -1163,7 +1223,11 @@ const EmailDetails = ({
 
   useEffect(() => {
     const handleOutsideSenderMenuClick = (e) => {
-      if (senderMoreMenuRef.current && !senderMoreMenuRef.current.contains(e.target)) {
+      if (
+        senderMoreMenuRef.current &&
+        !senderMoreMenuRef.current.contains(e.target) &&
+        (!senderMoreDropdownRef.current || !senderMoreDropdownRef.current.contains(e.target))
+      ) {
         setShowSenderMoreMenu(false);
       }
       if (reactionMenuRef.current && !reactionMenuRef.current.contains(e.target)) {
@@ -1235,6 +1299,29 @@ const EmailDetails = ({
       window.removeEventListener("resize", updateRecipientDetailsPosition);
     };
   }, [showRecipientDetails, updateRecipientDetailsPosition]);
+
+  useLayoutEffect(() => {
+    if (!showSenderMoreMenu) return;
+    updateSenderMoreMenuPosition();
+    const handleScrollOrResize = (event) => {
+      if (
+        event?.type === "scroll" &&
+        event?.target &&
+        senderMoreDropdownRef.current &&
+        (event.target === senderMoreDropdownRef.current ||
+          senderMoreDropdownRef.current.contains(event.target))
+      ) {
+        return;
+      }
+      updateSenderMoreMenuPosition();
+    };
+    window.addEventListener("scroll", handleScrollOrResize, true);
+    window.addEventListener("resize", handleScrollOrResize);
+    return () => {
+      window.removeEventListener("scroll", handleScrollOrResize, true);
+      window.removeEventListener("resize", handleScrollOrResize);
+    };
+  }, [showSenderMoreMenu, updateSenderMoreMenuPosition]);
 
   // File Upload states and ref
   const fileInputRef = React.useRef(null);
@@ -4157,16 +4244,34 @@ const EmailDetails = ({
                   {/* More Options (3 Dots) Menu */}
                   <div className="relative" ref={senderMoreMenuRef}>
                     <button
+                      ref={senderMoreButtonRef}
                       type="button"
-                      onClick={() => setShowSenderMoreMenu((prev) => !prev)}
+                      onClick={handleToggleSenderMoreMenu}
+                      aria-expanded={showSenderMoreMenu}
+                      aria-haspopup="menu"
                       className="p-1.5 rounded-full hover:bg-black/5 dark:hover:bg-white/10 text-gray-500 hover:text-gray-800 dark:text-gray-400 dark:hover:text-gray-200 transition-colors cursor-pointer"
                       title="More options"
                       aria-label="More options"
                     >
                       <MdMoreVert size={18} />
                     </button>
-                    {showSenderMoreMenu && (
-                      <div className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-neutral-800 rounded-xl shadow-xl border border-gray-100 dark:border-neutral-700 py-1.5 z-50 text-xs">
+                    {showSenderMoreMenu && typeof document !== "undefined" && createPortal(
+                      <div
+                        ref={senderMoreDropdownRef}
+                        role="menu"
+                        aria-label="More options"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          position: "fixed",
+                          left: `${senderMoreMenuCoords.left}px`,
+                          width: `${senderMoreMenuCoords.width}px`,
+                          maxHeight: `${senderMoreMenuCoords.maxHeight}px`,
+                          ...(senderMoreMenuCoords.placement === "top"
+                            ? { bottom: `${senderMoreMenuCoords.bottom}px` }
+                            : { top: `${senderMoreMenuCoords.top}px` }),
+                        }}
+                        className="w-48 bg-white dark:bg-neutral-800 rounded-xl shadow-xl border border-gray-100 dark:border-neutral-700 py-1.5 z-[99999] text-xs overflow-y-auto overflow-x-hidden overscroll-contain"
+                      >
                         <button
                           type="button"
                           onClick={() => {
@@ -4243,7 +4348,8 @@ const EmailDetails = ({
                           <MdReport size={16} />
                           <span>Report spam</span>
                         </button>
-                      </div>
+                      </div>,
+                      document.body
                     )}
                   </div>
                 </div>
