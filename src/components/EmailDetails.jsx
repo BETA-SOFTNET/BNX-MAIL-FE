@@ -2840,9 +2840,8 @@ const EmailDetails = ({
         payload.uid = String(activeDraftId);
       }
 
-      const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
+      const { undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
 
-      payload.sendId = sendId;
       payload.undoDelay = effectiveUndoDelay;
       payload.replyMode = replyMode;
       if (email?.uid !== undefined && email?.uid !== null) {
@@ -2896,7 +2895,7 @@ const EmailDetails = ({
           resolvedSendId,
           resolvedDelay,
           resolvedExpiresAt,
-        } = resolveUndoSendMetadata(res, sendId, effectiveUndoDelay);
+        } = resolveUndoSendMetadata(res, effectiveUndoDelay);
 
         readyAttachments.forEach((att) => {
           if (att?.fileName && att?.rawFile instanceof Blob) {

@@ -1340,8 +1340,8 @@ export const mailAPI = {
         invalidateStorageQuotaCache();
         return api.post(API_ENDPOINTS.MAIL.SEND, data);
     },
-    undoSend: (sendId) => api.post(`/api/mail/undo-send/${sendId}`),
-    getPendingEmail: (sendId) => api.get(`/api/mail/pending/${sendId}`),
+    undoSend: (sendId) => api.post(`/api/mail/undo-send/${encodeURIComponent(sendId)}`),
+    getPendingEmail: (sendId) => api.get(`/api/mail/pending/${encodeURIComponent(sendId)}`),
     getActivePendingEmails: () => api.get('/api/mail/pending'),
     scheduleEmail: (data, sendAt) => api.post(`/api/mail/schedule?sendAt=${sendAt}`, data),
     getScheduled: (config = {}) => api.get('/api/mail/scheduled', config),

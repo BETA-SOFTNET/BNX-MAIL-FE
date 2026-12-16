@@ -525,9 +525,8 @@ const ComposePage = () => {
       if (formData.cc) payload.cc = formData.cc;
       if (formData.bcc) payload.bcc = formData.bcc;
 
-      const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
+      const { undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
 
-      payload.sendId = sendId;
       payload.undoDelay = effectiveUndoDelay;
       payload.replyMode = 'compose';
 
@@ -556,7 +555,7 @@ const ComposePage = () => {
           resolvedSendId,
           resolvedDelay,
           resolvedExpiresAt,
-        } = resolveUndoSendMetadata(response, sendId, effectiveUndoDelay);
+        } = resolveUndoSendMetadata(response, effectiveUndoDelay);
 
         if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
           startUndoSend({

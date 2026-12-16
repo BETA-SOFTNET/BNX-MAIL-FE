@@ -128,35 +128,42 @@ export function extractUndoSendDelayFromResponse(responseOrData) {
 
 /**
  * Resolves pending Undo Send metadata consistently across Compose, Reply, and Forward.
- * Prevents showing an Undo Send toast when the backend explicitly sent immediately.
+ * Uses ONLY the pending message ID returned by the backend (never a frontend-generated ID)
+ * and prevents showing an Undo Send toast when the backend sent immediately.
  */
-export function resolveUndoSendMetadata(res, clientSendId, effectiveUndoDelay = 0) {
+export function resolveUndoSendMetadata(res, effectiveUndoDelayOrUnused = DEFAULT_UNDO_SEND_DELAY_SECONDS, maybeDelay = undefined) {
+  const effectiveUndoDelay = typeof maybeDelay === 'number'
+    ? maybeDelay
+    : (typeof effectiveUndoDelayOrUnused === 'number' ? effectiveUndoDelayOrUnused : DEFAULT_UNDO_SEND_DELAY_SECONDS);
+
   const topData = res?.data || {};
   const respData = topData?.data || topData || {};
   const rawStatus = String(respData.status || topData.status || '').toUpperCase();
-  const explicitImmediate = rawStatus === 'SENT' || rawStatus === 'DELIVERED' || respData.queued === false;
+  const explicitImmediate = rawStatus === 'SENT' || rawStatus === 'DELIVERED' || respData.queued === false || topData.queued === false;
 
   const backendSendId =
-    respData.sendId ||
     respData.pendingId ||
+    respData.sendId ||
     respData.pendingSendId ||
-    topData.sendId ||
     topData.pendingId ||
+    topData.sendId ||
     topData.pendingSendId ||
     (rawStatus === 'PENDING_UNDO' ? respData.id : null) ||
     null;
 
   const isQueuedPending = Boolean(
     !explicitImmediate &&
-    (rawStatus === 'PENDING_UNDO' || backendSendId || effectiveUndoDelay > 0)
+    backendSendId &&
+    (rawStatus === 'PENDING_UNDO' || respData.queued === true || topData.queued === true || rawStatus === '')
   );
 
-  const resolvedSendId = isQueuedPending ? (backendSendId || clientSendId || null) : null;
+  const resolvedSendId = isQueuedPending ? String(backendSendId) : null;
   const resolvedDelay = isQueuedPending
-    ? (Number(respData.undoDelay ?? respData.delaySeconds ?? topData.undoDelay ?? effectiveUndoDelay) || 5)
+    ? (Number(respData.undoDelay ?? respData.delaySeconds ?? topData.undoDelay ?? topData.delaySeconds ?? effectiveUndoDelay) || DEFAULT_UNDO_SEND_DELAY_SECONDS)
     : 0;
 
   let resolvedExpiresAt = Date.now() + resolvedDelay * 1000;
+  const rawRemaining = Number(respData.remainingSeconds ?? topData.remainingSeconds);
   const rawExpires = respData.expiresAt || topData.expiresAt;
   if (rawExpires) {
     if (typeof rawExpires === 'number') {
@@ -167,6 +174,8 @@ export function resolveUndoSendMetadata(res, clientSendId, effectiveUndoDelay = 
         resolvedExpiresAt = parsed;
       }
     }
+  } else if (Number.isFinite(rawRemaining) && rawRemaining > 0) {
+    resolvedExpiresAt = Date.now() + rawRemaining * 1000;
   }
 
   return {
@@ -179,19 +188,15 @@ export function resolveUndoSendMetadata(res, clientSendId, effectiveUndoDelay = 
 }
 
 /**
- * Generates consistent client/server Undo Send tracking metadata for outgoing mail.
+ * Builds Undo Send request metadata for outgoing mail without generating a random client pending ID.
+ * The backend generates and returns the authoritative pendingId/sendId.
  */
 export function buildUndoSendRequestMeta(delaySeconds = DEFAULT_UNDO_SEND_DELAY_SECONDS) {
-  const sendId =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : `send-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
   const normalizedDelay =
     Number.isFinite(Number(delaySeconds)) && Number(delaySeconds) > 0
       ? Number(delaySeconds)
       : DEFAULT_UNDO_SEND_DELAY_SECONDS;
   return {
-    sendId,
     undoDelay: normalizedDelay,
   };
 }

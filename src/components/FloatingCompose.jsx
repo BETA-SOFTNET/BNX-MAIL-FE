@@ -2594,9 +2594,8 @@ const ComposeWindow = ({
       payload.requestReadReceipt = true;
     }
 
-    const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
+    const { undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
     const floatingReplyMode = composeData?.replyTo ? 'reply' : (composeData?.forward ? 'forward' : 'compose');
-    payload.sendId = sendId;
     payload.undoDelay = effectiveUndoDelay;
     payload.replyMode = floatingReplyMode;
     if (composeData?.originalEmail?.uid !== undefined && composeData?.originalEmail?.uid !== null) {
@@ -2656,7 +2655,7 @@ const ComposeWindow = ({
             resolvedSendId,
             resolvedDelay,
             resolvedExpiresAt,
-          } = resolveUndoSendMetadata(response, sendId, effectiveUndoDelay);
+          } = resolveUndoSendMetadata(response, effectiveUndoDelay);
 
           if (resolvedSendId && isQueuedPending) {
             latestAttachments.forEach((att) => {

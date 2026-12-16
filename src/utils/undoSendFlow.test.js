@@ -25,7 +25,7 @@ import {
   normalizeUndoSendDelay,
 } from "./undoSendSettings.js";
 
-// Test 1: buildUndoSendRequestMeta enforces 5-second default and unique sendIds
+// Test 1: buildUndoSendRequestMeta enforces 5-second default without generating a random client pendingId
 {
   assert.equal(DEFAULT_UNDO_SEND_DELAY_SECONDS, 5);
   const m1 = buildUndoSendRequestMeta();
@@ -34,28 +34,49 @@ import {
   assert.equal(m1.undoDelay, 5);
   assert.equal(m2.undoDelay, 5);
   assert.equal(m3.undoDelay, 5);
-  assert.ok(m1.sendId && m2.sendId && m1.sendId !== m2.sendId);
+  assert.equal("sendId" in m1, false);
+  assert.equal("pendingId" in m1, false);
 }
 
-// Test 2: resolveUndoSendMetadata handles queued PENDING_UNDO vs explicit immediate SENT
+// Test 2: resolveUndoSendMetadata uses ONLY backend pendingId/sendId and rejects client fallback on immediate send
 {
   const futureIso = new Date(Date.now() + 5000).toISOString();
   const pendingRes = {
     data: {
       success: true,
       data: {
-        sendId: "srv-send-1",
+        pendingId: "srv-pending-1",
+        sendId: "srv-pending-1",
         status: "PENDING_UNDO",
+        queued: true,
         undoDelay: 5,
         expiresAt: futureIso,
       },
     },
   };
-  const meta = resolveUndoSendMetadata(pendingRes, "client-fallback", 5);
+  const meta = resolveUndoSendMetadata(pendingRes, 5);
   assert.equal(meta.isQueuedPending, true);
-  assert.equal(meta.resolvedSendId, "srv-send-1");
+  assert.equal(meta.resolvedSendId, "srv-pending-1");
   assert.equal(meta.resolvedDelay, 5);
   assert.ok(Math.abs(meta.resolvedExpiresAt - Date.parse(futureIso)) < 50);
+
+  // Even when a backend sends immediately without explicit status/queued flags or without a pendingId,
+  // frontend must NEVER fabricate or reuse a client-generated ID.
+  const immediateWithoutFlagsRes = {
+    data: {
+      success: true,
+      data: {
+        uid: "uid-100",
+        from: "sender@bnxmail.com",
+        to: "receiver@bnxmail.com",
+        folderName: "Sent",
+      },
+    },
+  };
+  const immediateMeta = resolveUndoSendMetadata(immediateWithoutFlagsRes, 5);
+  assert.equal(immediateMeta.isQueuedPending, false);
+  assert.equal(immediateMeta.resolvedSendId, null);
+  assert.equal(immediateMeta.resolvedDelay, 0);
 
   const sentRes = {
     data: {

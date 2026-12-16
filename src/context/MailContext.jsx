@@ -7952,7 +7952,7 @@ const openViewSentMessage = useCallback(async (item) => {
     const previewEmail = formatPendingEmailForDetails(item, user);
     setViewedSentEmail(previewEmail);
 
-    const targetSendId = item?.sendId;
+    const targetSendId = item?.sendId || item?.sentUid || null;
     if (!targetSendId) return;
     try {
         const res = await mailAPI.getPendingEmail(targetSendId);
@@ -7960,22 +7960,47 @@ const openViewSentMessage = useCallback(async (item) => {
         if (!latest || typeof latest !== 'object') return;
         const nextStatus = String(latest.status || '').toUpperCase();
         if (nextStatus === 'CANCELLED') return;
+
+        let deliveredEmailDetails = null;
+        if (nextStatus === 'SENT' && latest.sentUid) {
+            try {
+                const sentRes = await mailAPI.getEmail(latest.sentUid);
+                if (sentRes?.data?.success && sentRes?.data?.data) {
+                    deliveredEmailDetails = sentRes.data.data;
+                }
+            } catch {
+                // Keep pending record payload cleanly if IMAP fetch is unavailable
+            }
+        }
+
         setViewedSentEmail((prev) => {
-            if (!prev || prev.sendId !== targetSendId) return prev;
-            return formatPendingEmailForDetails(
+            if (!prev || (prev.sendId !== targetSendId && prev.uid !== targetSendId)) return prev;
+            const formatted = formatPendingEmailForDetails(
                 {
                     ...item,
                     ...latest,
                     emailData: {
                         ...(item.emailData || {}),
                         ...latest,
+                        ...(deliveredEmailDetails || {}),
                     },
                 },
                 user
             );
+            if (nextStatus === 'SENT' && latest.sentUid && deliveredEmailDetails) {
+                return {
+                    ...formatted,
+                    uid: latest.sentUid,
+                    id: latest.sentUid,
+                    folderName: 'Sent',
+                    isPendingPreview: false,
+                    pendingStatus: 'SENT',
+                };
+            }
+            return formatted;
         });
     } catch {
-        // Keep optimistic preview if query fails or record already archived
+        // Keep optimistic preview if query fails
     }
 }, [user]);
 
@@ -8027,12 +8052,6 @@ const handleUndoSend = useCallback(async (sendId) => {
     if (!targetSendId) return;
 
     if (undoInFlightRef.current.has(targetSendId)) {
-        return;
-    }
-
-    if (targetItem?.expiresAt && Date.now() > Number(targetItem.expiresAt) + 1000) {
-        toast.error('Undo window expired. The email has already been sent.', { duration: 4000 });
-        handleDismissUndoSend(targetSendId);
         return;
     }
 
