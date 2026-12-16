@@ -155,7 +155,7 @@ const AppLauncher = ({ onClose, onToggleBitToolSidebar, onEdit }) => {
                     return (
                       <div
                         key={idx}
-                        className="w-[84px] h-[54px] flex flex-col items-center justify-center border border-transparent rounded-[12px] p-0.5 outline-none relative group"
+                        className={`w-[84px] h-[54px] flex flex-col items-center justify-center border border-transparent rounded-[12px] p-0.5 outline-none relative group ${app.name === 'Bit-Tool' ? 'bg-white' : ''}`}
                         style={{ cursor: isEditing ? 'default' : 'pointer' }}
                         onClick={() => !isEditing && handleAppClick(app)}
                       >
