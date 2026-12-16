@@ -2,7 +2,7 @@ import { useTranslation } from "../context/LanguageContext";
 import React, { useState } from "react";
 import { MdClose, MdEdit, MdAutoAwesome, MdRocketLaunch } from "react-icons/md";
 import bnxLogo from "../assets/bnx-remove.png";
-import b2authLogo from "../assets/auth2.png";
+import b2authLogo from "../assets/B2Auth (1).png";
 import bitToolLogo from "../assets/BIT-TOOL (4).png";
 import cliksLogo from "../assets/cliks.png";
 import cliksBusinessLogo from "../assets/cliks-business.png";
