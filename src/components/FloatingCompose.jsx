@@ -161,12 +161,14 @@ import FontSizeDropdown from "./FontSizeDropdown";
 import { attachQuillAutoCorrect, handleStandardInputAutoCorrect } from "../utils/autoCorrect";
 import {
   UNDO_SEND_SETTINGS_EVENT,
+  DEFAULT_UNDO_SEND_DELAY_SECONDS,
   resolveAccountScopeEmail,
   getUndoSendStorageKey,
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
   resolveUndoSendMetadata,
+  buildUndoSendRequestMeta,
 } from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml, isHtmlContentString, inlineListStylesForEmail } from "../utils/htmlUtils";
 import {
@@ -1675,7 +1677,44 @@ const ComposeWindow = ({
 
       if (composeData) {
         if (!signatureInjectedRef.current) {
-          if (composeData.replyTo) {
+          if (composeData.restorePending) {
+            isEditingExistingDraftRef.current = Boolean(composeData.draftId || composeData.draftUid);
+            wasDraftStarredRef.current = Boolean(composeData.isStarred || composeData.starred);
+            if (composeData.draftId) {
+              setDraftId(composeData.draftId);
+              draftIdRef.current = composeData.draftId;
+            }
+            if (composeData.draftUid) {
+              imapDraftUidRef.current = composeData.draftUid;
+            }
+            setQuotedMessage(composeData.quotedMessage || "");
+            const restoredForm = {
+              to: composeData.to || "",
+              cc: composeData.cc || "",
+              bcc: composeData.bcc || "",
+              subject: composeData.subject || "",
+              body: composeData.body || "",
+            };
+            formDataRef.current = restoredForm;
+            setFormData(restoredForm);
+            initialFormDataRef.current = { ...restoredForm };
+            if (restoredForm.cc && restoredForm.cc.trim()) setShowCc(true);
+            if (restoredForm.bcc && restoredForm.bcc.trim()) setShowBcc(true);
+            if (Array.isArray(composeData.attachments) && composeData.attachments.length > 0) {
+              const normalizedRestoredAtts = composeData.attachments.map((att) =>
+                typeof att === "string" ? { fileName: att, name: att, size: 0 } : att
+              );
+              setAttachments(normalizedRestoredAtts);
+              saveDraftAttachments({
+                draftId: composeData.draftId || null,
+                uid: composeData.draftUid || null,
+                to: restoredForm.to,
+                subject: restoredForm.subject,
+                attachments: normalizedRestoredAtts,
+              });
+            }
+            originalDraftSnapshotRef.current = null;
+          } else if (composeData.replyTo) {
             let extractedQuote = "";
             if (composeData.originalBody) {
               extractedQuote = extractFormattedPlainText(composeData.originalBody);
@@ -2555,20 +2594,30 @@ const ComposeWindow = ({
       payload.requestReadReceipt = true;
     }
 
-    const sendId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-      ? crypto.randomUUID()
-      : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
-
-    const effectiveUndoDelay = Number.isFinite(delaySeconds) && delaySeconds > 0 ? delaySeconds : 0;
+    const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
+    const floatingReplyMode = composeData?.replyTo ? 'reply' : (composeData?.forward ? 'forward' : 'compose');
     payload.sendId = sendId;
     payload.undoDelay = effectiveUndoDelay;
+    payload.replyMode = floatingReplyMode;
+    if (composeData?.originalEmail?.uid !== undefined && composeData?.originalEmail?.uid !== null) {
+      payload.sourceEmailUid = String(composeData.originalEmail.uid);
+      payload.sourceFolder = composeData.originalEmail.folderName || currentFolder || 'INBOX';
+    }
 
     const rawComposeSnapshot = {
+      editorType: 'floating',
+      replyMode: floatingReplyMode,
       to: cleanTo,
       cc: cleanCc,
       bcc: cleanBcc,
       subject: cleanSubject,
       body: formData.body || finalBody,
+      quotedMessage: quotedMessage || composeData?.quotedMessage || '',
+      replyTo: composeData?.replyTo || undefined,
+      forward: composeData?.forward || undefined,
+      originalEmail: composeData?.originalEmail || undefined,
+      inReplyTo: replyHeaders.inReplyTo || composeData?.inReplyTo || undefined,
+      references: replyHeaders.references || composeData?.references || undefined,
       attachments: [...latestAttachments],
       draftId: currentDraftId,
       draftUid: currentDraftUid,
@@ -2609,19 +2658,39 @@ const ComposeWindow = ({
             resolvedExpiresAt,
           } = resolveUndoSendMetadata(response, sendId, effectiveUndoDelay);
 
+          if (resolvedSendId && isQueuedPending) {
+            latestAttachments.forEach((att) => {
+              const fname = att?.fileName || att?.name;
+              if (fname && att?.rawFile instanceof Blob) {
+                storeInMemoryFile(fname, att.rawFile);
+              }
+            });
+          }
+
           if (resolvedSendId && isQueuedPending && typeof startUndoSend === 'function') {
             startUndoSend({
               sendId: resolvedSendId,
               expiresAt: resolvedExpiresAt,
               delaySeconds: resolvedDelay,
               emailData: {
+                from: user?.email,
+                senderEmail: user?.email,
+                senderName: user?.name,
                 to: cleanTo,
+                recipientEmail: cleanTo,
                 cc: cleanCc,
                 bcc: cleanBcc,
                 subject: cleanSubject,
                 body: finalBody,
+                htmlBody: finalBody,
+                inReplyTo: replyHeaders.inReplyTo,
+                references: replyHeaders.references,
                 attachments: cleanAttachments,
-                isHtml: true
+                isHtml: true,
+                isStarred: isStarredDraft,
+                starred: isStarredDraft,
+                readReceiptRequested: Boolean(isBusiness && requestReadReceipt && response.data?.data?.readReceiptRequested === true),
+                readReceiptId: response.data?.data?.readReceiptId || null,
               },
               rawComposeSnapshot
             });
@@ -2633,12 +2702,14 @@ const ComposeWindow = ({
           if (cleanCc) recordSentRecipient(user?.email, cleanCc);
           if (cleanBcc) recordSentRecipient(user?.email, cleanBcc);
 
-          clearDraftAttachments({
-            draftId: currentDraftId,
-            uid: currentImapDraftUid || currentDraftUid,
-            to: cleanTo,
-            subject: cleanSubject,
-          });
+          if (!(resolvedSendId && isQueuedPending)) {
+            clearDraftAttachments({
+              draftId: currentDraftId,
+              uid: currentImapDraftUid || currentDraftUid,
+              to: cleanTo,
+              subject: cleanSubject,
+            });
+          }
           setAttachments((prev) => {
             if (!(resolvedSendId && isQueuedPending)) {
               prev.forEach((a) => {
@@ -2662,7 +2733,13 @@ const ComposeWindow = ({
               draftId: currentDraftId,
               draftUid: currentDraftUid,
               imapDraftUid: currentImapDraftUid,
-              sentEmail: response.data?.data,
+              sentEmail: {
+                ...(response.data?.data || {}),
+                sendId: resolvedSendId || response.data?.data?.sendId,
+                expiresAt: resolvedExpiresAt,
+                delaySeconds: resolvedDelay,
+                isPendingUndo: Boolean(resolvedSendId && isQueuedPending),
+              },
               wasStarred: isStarredDraft,
               emailData: {
                 from: user?.email,

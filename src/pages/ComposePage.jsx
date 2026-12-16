@@ -10,12 +10,14 @@ import { DEFAULT_TEMPLATES, getDefaultTemplates } from "./Templates";
 import { handleStandardInputAutoCorrect } from "../utils/autoCorrect";
 import {
   UNDO_SEND_SETTINGS_EVENT,
+  DEFAULT_UNDO_SEND_DELAY_SECONDS,
   resolveAccountScopeEmail,
   getUndoSendStorageKey,
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
   resolveUndoSendMetadata,
+  buildUndoSendRequestMeta,
 } from "../utils/undoSendSettings";
 import { extractPlainTextFromHtml } from "../utils/htmlUtils";
 import RecipientAutocomplete from "../components/RecipientAutocomplete";
@@ -523,17 +525,15 @@ const ComposePage = () => {
       if (formData.cc) payload.cc = formData.cc;
       if (formData.bcc) payload.bcc = formData.bcc;
 
-      const sendId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
-
-      const delayNum = Number(undoSendDelay);
-      const effectiveUndoDelay = Number.isFinite(delayNum) && delayNum > 0 ? delayNum : 0;
+      const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
 
       payload.sendId = sendId;
       payload.undoDelay = effectiveUndoDelay;
+      payload.replyMode = 'compose';
 
       const rawComposeSnapshot = {
+        editorType: 'floating',
+        replyMode: 'compose',
         to: formData.to,
         cc: formData.cc,
         bcc: formData.bcc,
@@ -578,7 +578,13 @@ const ComposePage = () => {
             draftId: targetDraftId,
             draftUid: targetDraftUid,
             imapDraftUid: location.state?.imapDraftUid || targetDraftUid,
-            sentEmail: response.data?.data,
+            sentEmail: {
+              ...(response.data?.data || {}),
+              sendId: resolvedSendId || response.data?.data?.sendId,
+              expiresAt: resolvedExpiresAt,
+              delaySeconds: resolvedDelay,
+              isPendingUndo: Boolean(resolvedSendId && isQueuedPending),
+            },
             wasStarred: isStarredDraft,
             emailData: {
               ...formData,

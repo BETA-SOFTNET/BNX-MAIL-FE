@@ -13,6 +13,8 @@ import { useNotificationPreferences } from './NotificationPreferenceContext';
 import { showNewEmailDesktopNotification } from '../utils/desktopNotification';
 import UndoDeleteToast from '../components/UndoDeleteToast';
 import UndoSendToast from '../components/UndoSendToast';
+import { formatPendingEmailForDetails, DEFAULT_UNDO_SEND_DELAY_SECONDS } from '../utils/undoSendSettings';
+import { clearDraftAttachments } from '../utils/draftAttachmentStorage';
 import {
     getStoredStarredIds,
     saveStoredStarredIds,
@@ -7242,7 +7244,15 @@ export const MailProvider = ({ children }) => {
         }
     }, [closeComposeWindow]);
 
-    const handleEmailSent = useCallback(async ({ draftId, draftUid, imapDraftUid, sentEmail, wasStarred, emailData } = {}) => {
+    const commitDeliveredEmailEffects = useCallback(async ({
+        draftId,
+        draftUid,
+        imapDraftUid,
+        sentEmail,
+        wasStarred,
+        emailData,
+        runCleanup = false,
+    } = {}) => {
         const targetDraftUids = [draftId, draftUid, imapDraftUid].filter(Boolean).map(String);
 
         // Record all target draft UIDs into sentDraftUidsRef and persist to sessionStorage
@@ -7256,7 +7266,11 @@ export const MailProvider = ({ children }) => {
 
         const sentUid = sentEmail?.uid !== undefined && sentEmail?.uid !== null
             ? String(sentEmail.uid)
-            : (sentEmail?.id !== undefined && sentEmail?.id !== null ? String(sentEmail.id) : null);
+            : (sentEmail?.sentUid !== undefined && sentEmail?.sentUid !== null
+                ? String(sentEmail.sentUid)
+                : (sentEmail?.id !== undefined && sentEmail?.id !== null && String(sentEmail?.status || '').toUpperCase() !== 'PENDING_UNDO'
+                    ? String(sentEmail.id)
+                    : null));
 
         let sentEmailObj = null;
         let inboxEmailObj = null;
@@ -7276,14 +7290,6 @@ export const MailProvider = ({ children }) => {
             const senderName = user?.name || emailData?.senderName || fromEmail?.split('@')[0] || '';
             const toEmail = emailData?.to || sentEmail?.to || '';
             const commonUid = sentUid || (sentEmail?.id ? String(sentEmail.id) : null) || String(Date.now());
-
-            const isSentStarred = Boolean(
-                wasStarred ||
-                sentEmail?.isStarred ||
-                sentEmail?.starred ||
-                emailData?.isStarred ||
-                emailData?.starred
-            );
 
             const rawSentAtts = emailData?.attachments || sentEmail?.attachments || [];
             const normalizedSentAtts = (Array.isArray(rawSentAtts) ? rawSentAtts : [])
@@ -7349,7 +7355,6 @@ export const MailProvider = ({ children }) => {
             updateSentEmailLabels(sentUid, explicitLabels);
         }
 
-        // 1. Immediately update active emails state
         setEmails(prev => {
             let next = prev.filter(m => {
                 const mUid = String(m.uid || m.id || '');
@@ -7366,7 +7371,6 @@ export const MailProvider = ({ children }) => {
             return next;
         });
 
-        // 2. Clean up any draft keys, and persist sent star status if starred
         const currentSet = getStoredStarredIds(user?.email);
         const nextSet = new Set(currentSet);
         if (targetDraftUids.length > 0) {
@@ -7377,12 +7381,6 @@ export const MailProvider = ({ children }) => {
                 nextSet.delete(uStr);
                 removeStoredStarredEmail(uStr, user?.email, 'draft');
             });
-        }
-        if (isSentStarred && sentEmailObj) {
-            const sentStarKey = getEmailStarKey(sentUid || commonUid, 'sent', sentEmailObj);
-            nextSet.add(sentStarKey);
-            nextSet.add(`sent:${sentUid || commonUid}`);
-            saveStoredStarredEmail(sentEmailObj, user?.email, 'sent');
         }
         if (isSentStarred && sentEmailObj) {
             const sentStarKey = getEmailStarKey(sentEmailObj.uid, 'sent', sentEmailObj);
@@ -7400,7 +7398,6 @@ export const MailProvider = ({ children }) => {
         setStarredIds(nextSet);
         starredIdsRef.current = nextSet;
 
-        // Also purge any matching draft from star overrides
         if (targetDraftUids.length > 0) {
             try {
                 const key = getUserKey('bnx_draft_star_overrides', user?.email);
@@ -7413,17 +7410,17 @@ export const MailProvider = ({ children }) => {
             } catch (e) { }
         }
 
-        // 3. Invalidate caches for all affected folders (keep All Mail & Important intact before silent sync)
         targetDraftUids.forEach((dUid) => removeStoredImportantEmail(dUid, getEffectiveUserIdentity(), { folderName: 'draft' }));
         invalidateCache('draft');
         invalidateCache('drafts');
         invalidateCache('starred');
         invalidateCache('sent');
-        invalidateCache('inbox');
-        invalidateCache('all-inbox');
-        invalidateCache('allinbox');
+        if (inboxEmailObj) {
+            invalidateCache('inbox');
+            invalidateCache('all-inbox');
+            invalidateCache('allinbox');
+        }
 
-        // Also purge any matching draft from all cached pages, and update starred/sent/All Mail caches
         if (targetDraftUids.length > 0 || sentEmailObj) {
             Object.keys(pagesCache.current).forEach(folderKey => {
                 const folderCache = pagesCache.current[folderKey];
@@ -7493,15 +7490,14 @@ export const MailProvider = ({ children }) => {
             }
         }
 
-        // 4. Clean up backend draft using existing APIs (defer DB draft delete if queued for Undo Send so attachments remain on disk until delivery)
-        const isPendingUndo = Boolean(
-            sentEmail?.isPendingUndo ||
-            sentEmail?.status === 'PENDING_UNDO' ||
-            (Number(sentEmail?.delaySeconds) > 0 && sentEmail?.sendId) ||
-            (sentEmail?.sendId && !sentUid)
-        );
+        clearDraftAttachments({
+            draftId,
+            uid: imapDraftUid || draftUid,
+            to: emailData?.to || sentEmail?.to || '',
+            subject: emailData?.subject || sentEmail?.subject || '',
+        });
 
-        const runDraftCleanup = async () => {
+        if (runCleanup) {
             const cleanupPromises = [];
             if (imapDraftUid) {
                 cleanupPromises.push(mailAPI.trash(imapDraftUid, "Drafts").catch(() => { }));
@@ -7515,101 +7511,151 @@ export const MailProvider = ({ children }) => {
             if (cleanupPromises.length > 0) {
                 await Promise.allSettled(cleanupPromises);
             }
-        };
+        }
 
-        const runFolderRefresh = () => {
-            const curFolder = (currentFolderRef.current || '').toLowerCase();
-            if (curFolder.startsWith('label-')) {
-                const labelId = currentFolderRef.current.replace(/^label-/i, '');
-                fetchLabelEmails(labelId, true, currentPageRef.current);
-            } else if (curFolder === 'draft' || curFolder === 'drafts') {
-                fetchEmails(currentFolderRef.current, true, currentPageRef.current);
-            } else if (curFolder === 'sent') {
-                fetchEmailsSilently('sent');
-                if (inboxEmailObj) fetchEmailsSilently('inbox');
-            } else if (curFolder === 'all-mail' || curFolder === 'allmail') {
-                fetchEmailsSilently('all-mail');
-            } else {
-                fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+        const curFolder = (currentFolderRef.current || '').toLowerCase();
+        if (curFolder.startsWith('label-')) {
+            const labelId = currentFolderRef.current.replace(/^label-/i, '');
+            fetchLabelEmails(labelId, true, currentPageRef.current);
+        } else if (curFolder === 'draft' || curFolder === 'drafts') {
+            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+        } else if (curFolder === 'sent') {
+            fetchEmailsSilently('sent');
+            if (inboxEmailObj) fetchEmailsSilently('inbox');
+        } else if (curFolder === 'all-mail' || curFolder === 'allmail') {
+            fetchEmailsSilently('all-mail');
+        } else if (curFolder !== '') {
+            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
+        }
+
+        fetchEmailsSilently('drafts');
+        fetchEmailsSilently('sent');
+        if (inboxEmailObj) fetchEmailsSilently('inbox');
+        if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
+            fetchEmailsSilently('all-mail');
+        }
+    }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
+
+    const handleEmailSent = useCallback(async ({ draftId, draftUid, imapDraftUid, sentEmail, wasStarred, emailData } = {}) => {
+        const rawStatus = String(sentEmail?.status || '').toUpperCase();
+        const sentUid = sentEmail?.uid !== undefined && sentEmail?.uid !== null
+            ? String(sentEmail.uid)
+            : (sentEmail?.sentUid !== undefined && sentEmail?.sentUid !== null
+                ? String(sentEmail.sentUid)
+                : (sentEmail?.id !== undefined && sentEmail?.id !== null && rawStatus !== 'PENDING_UNDO' ? String(sentEmail.id) : null));
+
+        const isPendingUndo = Boolean(
+            sentEmail?.isPendingUndo ||
+            rawStatus === 'PENDING_UNDO' ||
+            (Number(sentEmail?.delaySeconds) > 0 && sentEmail?.sendId) ||
+            (sentEmail?.sendId && !sentUid)
+        );
+
+        if (!isPendingUndo) {
+            await commitDeliveredEmailEffects({
+                draftId,
+                draftUid,
+                imapDraftUid,
+                sentEmail,
+                wasStarred,
+                emailData,
+                runCleanup: true,
+            });
+            return;
+        }
+
+        const sendIdKey = String(sentEmail?.sendId || `pending_${Date.now()}`);
+        const rawDelayMs = sentEmail?.expiresAt
+            ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
+            : ((Number(sentEmail?.delaySeconds) || DEFAULT_UNDO_SEND_DELAY_SECONDS) * 1000);
+
+        const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
+        if (prevEntry) {
+            if (prevEntry.cleanupTimer) clearTimeout(prevEntry.cleanupTimer);
+            if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
+        }
+
+        let finalized = false;
+        const pollUntilDelivered = async (attempt = 0) => {
+            if (isSessionInvalidated() || finalized) {
+                deferredSendTimersRef.current.delete(sendIdKey);
+                return;
             }
-
-            // 6. Silently update drafts, sent, and cached All Mail in the background
-            fetchEmailsSilently('drafts');
-            if (!isPendingUndo) {
-                fetchEmailsSilently('sent');
-                if (inboxEmailObj) fetchEmailsSilently('inbox');
-                if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
-                    fetchEmailsSilently('all-mail');
-                }
+            if (!deferredSendTimersRef.current.has(sendIdKey)) {
+                return;
             }
-        };
-
-        if (isPendingUndo) {
-            const sendIdKey = String(sentEmail?.sendId || `pending_${Date.now()}`);
-            const rawDelayMs = sentEmail?.expiresAt
-                ? Math.max(0, Number(sentEmail.expiresAt) - Date.now())
-                : ((Number(sentEmail?.delaySeconds) || 5) * 1000);
-            const cleanupDelayMs = rawDelayMs + 12000;
-            const refreshDelayMs = rawDelayMs + 2500;
-
-            const prevEntry = deferredSendTimersRef.current.get(sendIdKey);
-            if (prevEntry) {
-                if (prevEntry.cleanupTimer) clearTimeout(prevEntry.cleanupTimer);
-                if (prevEntry.refreshTimer) clearTimeout(prevEntry.refreshTimer);
-            }
-
-            const attemptDeferredDraftCleanup = async (attempt = 0) => {
-                if (isSessionInvalidated()) {
+            try {
+                const pendingRes = await mailAPI.getPendingEmail(sendIdKey);
+                const pendingPayload = pendingRes?.data?.data || pendingRes?.data || {};
+                const st = String(pendingPayload.status || '').toUpperCase();
+                if (st === 'CANCELLED') {
                     deferredSendTimersRef.current.delete(sendIdKey);
                     return;
                 }
-                try {
-                    const pendingRes = await mailAPI.getPendingEmail(sendIdKey);
-                    const st = String(pendingRes?.data?.data?.status || '').toUpperCase();
-                    if ((st === 'PENDING_UNDO' || st === 'SENDING') && attempt < 4) {
-                        const retryTimer = setTimeout(() => attemptDeferredDraftCleanup(attempt + 1), 5000);
-                        const existing = deferredSendTimersRef.current.get(sendIdKey) || {};
-                        deferredSendTimersRef.current.set(sendIdKey, { ...existing, cleanupTimer: retryTimer });
-                        return;
-                    }
-                } catch {
-                    // 404 or already processed -> safe to clean up draft
+                if ((st === 'PENDING_UNDO' || st === 'SENDING') && attempt < 12) {
+                    const retryDelay = st === 'PENDING_UNDO' ? 1200 : 1500;
+                    const retryTimer = setTimeout(() => pollUntilDelivered(attempt + 1), retryDelay);
+                    const existing = deferredSendTimersRef.current.get(sendIdKey) || {};
+                    deferredSendTimersRef.current.set(sendIdKey, { ...existing, cleanupTimer: retryTimer });
+                    return;
                 }
+                if (st === 'FAILED') {
+                    deferredSendTimersRef.current.delete(sendIdKey);
+                    toast.error(pendingPayload.errorMessage || 'Failed to deliver email');
+                    return;
+                }
+                finalized = true;
                 deferredSendTimersRef.current.delete(sendIdKey);
-                runDraftCleanup();
-            };
+                const mergedSentEmail = {
+                    ...(sentEmail || {}),
+                    ...pendingPayload,
+                    uid: pendingPayload.sentUid || sentEmail?.uid || null,
+                    sentUid: pendingPayload.sentUid || sentEmail?.sentUid || null,
+                    status: st || 'SENT',
+                };
+                setViewedSentEmail((prev) => {
+                    if (!prev || prev.sendId !== sendIdKey) return prev;
+                    return formatPendingEmailForDetails(
+                        {
+                            sendId: sendIdKey,
+                            status: 'SENT',
+                            sentUid: mergedSentEmail.sentUid,
+                            sentAt: mergedSentEmail.sentAt,
+                            emailData: { ...(emailData || {}), ...mergedSentEmail },
+                        },
+                        user
+                    );
+                });
+                await commitDeliveredEmailEffects({
+                    draftId,
+                    draftUid,
+                    imapDraftUid,
+                    sentEmail: mergedSentEmail,
+                    wasStarred,
+                    emailData,
+                    runCleanup: true,
+                });
+            } catch {
+                finalized = true;
+                deferredSendTimersRef.current.delete(sendIdKey);
+                await commitDeliveredEmailEffects({
+                    draftId,
+                    draftUid,
+                    imapDraftUid,
+                    sentEmail,
+                    wasStarred,
+                    emailData,
+                    runCleanup: true,
+                });
+            }
+        };
 
-            const cleanupTimer = setTimeout(() => {
-                attemptDeferredDraftCleanup(0);
-            }, cleanupDelayMs);
+        const cleanupTimer = setTimeout(() => {
+            pollUntilDelivered(0);
+        }, rawDelayMs + 700);
 
-            const refreshTimer = setTimeout(() => {
-                if (isSessionInvalidated()) return;
-                invalidateCache('sent');
-                invalidateCache('draft');
-                invalidateCache('drafts');
-                if (inboxEmailObj) {
-                    invalidateCache('inbox');
-                    invalidateCache('all-inbox');
-                    invalidateCache('allinbox');
-                }
-                fetchEmailsSilently('sent');
-                if (inboxEmailObj) fetchEmailsSilently('inbox');
-                const curFolder = (currentFolderRef.current || '').toLowerCase();
-                if (curFolder !== 'all-mail' && curFolder !== 'allmail' && (pagesCache.current['all-mail'] || pagesCache.current['allmail'])) {
-                    fetchEmailsSilently('all-mail');
-                }
-                runFolderRefresh();
-            }, refreshDelayMs);
-
-            deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer });
-        } else {
-            await runDraftCleanup();
-        }
-
-        // 5. Refresh the CURRENT active folder & silently sync related folders
-        runFolderRefresh();
-    }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
+        deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer: null });
+    }, [commitDeliveredEmailEffects, user]);
 
 const updateDraftInState = useCallback((targetId, updatedFields) => {
     if (!targetId) return;
@@ -7888,6 +7934,7 @@ const getFolderEmails = useCallback((folder) => {
 
 /* ---------------- UNDO SEND SYSTEM ---------------- */
 const [pendingUndoSends, setPendingUndoSends] = useState([]);
+const [viewedSentEmail, setViewedSentEmail] = useState(null);
 const pendingUndoSendsRef = useRef([]);
 const undoInFlightRef = useRef(new Set());
 const deferredSendTimersRef = useRef(new Map());
@@ -7900,16 +7947,57 @@ useEffect(() => {
     openComposeRef.current = openCompose;
 }, [openCompose]);
 
+const openViewSentMessage = useCallback(async (item) => {
+    if (!item) return;
+    const previewEmail = formatPendingEmailForDetails(item, user);
+    setViewedSentEmail(previewEmail);
+
+    const targetSendId = item?.sendId;
+    if (!targetSendId) return;
+    try {
+        const res = await mailAPI.getPendingEmail(targetSendId);
+        const latest = res?.data?.data || res?.data || null;
+        if (!latest || typeof latest !== 'object') return;
+        const nextStatus = String(latest.status || '').toUpperCase();
+        if (nextStatus === 'CANCELLED') return;
+        setViewedSentEmail((prev) => {
+            if (!prev || prev.sendId !== targetSendId) return prev;
+            return formatPendingEmailForDetails(
+                {
+                    ...item,
+                    ...latest,
+                    emailData: {
+                        ...(item.emailData || {}),
+                        ...latest,
+                    },
+                },
+                user
+            );
+        });
+    } catch {
+        // Keep optimistic preview if query fails or record already archived
+    }
+}, [user]);
+
+const closeViewSentMessage = useCallback(() => {
+    setViewedSentEmail(null);
+}, []);
+
 const startUndoSend = useCallback((details) => {
     if (!details || !details.sendId) return;
     const now = Date.now();
-    const delaySeconds = details.delaySeconds || 5;
-    const expiresAt = details.expiresAt || (now + delaySeconds * 1000);
+    const delaySeconds = Number(details.delaySeconds) > 0 ? Number(details.delaySeconds) : DEFAULT_UNDO_SEND_DELAY_SECONDS;
+    const parsedExpires = details.expiresAt ? Number(details.expiresAt) : NaN;
+    const rawDurationMs = Number.isFinite(parsedExpires) ? (parsedExpires - now) : (delaySeconds * 1000);
+    const boundedDurationMs = Math.max(1000, Math.min(delaySeconds * 1000 + 250, rawDurationMs));
+    const clientDeadlineMs = now + boundedDurationMs;
+    const expiresAt = Number.isFinite(parsedExpires) ? parsedExpires : clientDeadlineMs;
 
     const newPending = {
         sendId: details.sendId,
         delaySeconds,
         expiresAt,
+        clientDeadlineMs,
         emailData: details.emailData || {},
         rawComposeSnapshot: details.rawComposeSnapshot || null
     };
@@ -7928,17 +8016,7 @@ const handleDismissUndoSend = useCallback((sendId) => {
         : [];
     pendingUndoSendsRef.current = nextList;
     setPendingUndoSends(nextList);
-
-    // Refresh Sent/Drafts so real IMAP UID (with attachments) replaces optimistic client entry
-    invalidateCache('sent');
-    fetchEmailsSilently('drafts');
-    const curLower = currentFolderRef.current ? currentFolderRef.current.toLowerCase() : '';
-    if (curLower === 'sent' || curLower === 'outbox') {
-        fetchEmails(currentFolderRef.current, true);
-    } else {
-        fetchEmailsSilently('sent');
-    }
-}, [fetchEmails, fetchEmailsSilently, invalidateCache]);
+}, []);
 
 const handleUndoSend = useCallback(async (sendId) => {
     const list = pendingUndoSendsRef.current || [];
@@ -7959,20 +8037,20 @@ const handleUndoSend = useCallback(async (sendId) => {
     }
 
     undoInFlightRef.current.add(targetSendId);
-    const deferredEntry = deferredSendTimersRef.current.get(String(targetSendId));
-    if (deferredEntry) {
-        if (deferredEntry.cleanupTimer) clearTimeout(deferredEntry.cleanupTimer);
-        if (deferredEntry.refreshTimer) clearTimeout(deferredEntry.refreshTimer);
-        deferredSendTimersRef.current.delete(String(targetSendId));
-    }
 
     try {
         const res = await mailAPI.undoSend(targetSendId);
         if (res.data?.success) {
+            const deferredEntry = deferredSendTimersRef.current.get(String(targetSendId));
+            if (deferredEntry) {
+                if (deferredEntry.cleanupTimer) clearTimeout(deferredEntry.cleanupTimer);
+                if (deferredEntry.refreshTimer) clearTimeout(deferredEntry.refreshTimer);
+                deferredSendTimersRef.current.delete(String(targetSendId));
+            }
             handleDismissUndoSend(targetSendId);
+            setViewedSentEmail((prev) => (prev?.sendId === targetSendId ? null : prev));
             toast.success('Sending cancelled', { duration: 3000 });
 
-            // Restore original message exactly into Compose window
             const backendData = res.data.data || {};
             const snapshot = targetItem?.rawComposeSnapshot || {};
 
@@ -7981,29 +8059,62 @@ const handleUndoSend = useCallback(async (sendId) => {
             const restoredBcc = backendData.bcc || snapshot.bcc || '';
             const restoredSubject = backendData.subject || snapshot.subject || '';
             const restoredBody = backendData.body || snapshot.body || '';
+            const restoredReplyMode = backendData.replyMode || snapshot.replyMode || 'compose';
             const restoredAttachments = (backendData.attachments && backendData.attachments.length > 0)
                 ? backendData.attachments
                 : (snapshot.attachments || []);
+            const restoredDraftId = backendData.draftId || snapshot.draftId || null;
+            const restoredDraftUid = backendData.draftUid || snapshot.draftUid || null;
+            const restoredInReplyTo = backendData.inReplyTo || snapshot.inReplyTo || undefined;
+            const restoredReferences = backendData.references || snapshot.references || undefined;
 
-            const doOpenCompose = openComposeRef.current || openCompose;
-            if (typeof doOpenCompose === 'function') {
-                doOpenCompose({
-                    draft: true,
-                    restorePending: true,
-                    mode: snapshot.mode || 'mail',
-                    to: restoredTo,
-                    cc: restoredCc,
-                    bcc: restoredBcc,
-                    subject: restoredSubject,
-                    body: restoredBody,
-                    attachments: restoredAttachments,
-                    draftId: backendData.draftId || snapshot.draftId || null,
-                    draftUid: backendData.draftUid || snapshot.draftUid || null,
-                    inReplyTo: backendData.inReplyTo || snapshot.inReplyTo || undefined,
-                    references: backendData.references || snapshot.references || undefined,
-                    originalEmail: snapshot.originalEmail || undefined,
-                    isStarred: Boolean(backendData.isStarred || snapshot.isStarred)
+            let handledInlineRestore = false;
+            if (snapshot.editorType === 'inline' && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+                const restoreEvent = new CustomEvent('bnx-restore-inline-reply', {
+                    detail: {
+                        handled: false,
+                        sourceEmailUid: backendData.sourceEmailUid || snapshot.sourceEmailUid || snapshot.originalEmail?.uid || null,
+                        replyMode: restoredReplyMode === 'compose' ? 'reply' : restoredReplyMode,
+                        to: restoredTo,
+                        cc: restoredCc,
+                        forwardTo: snapshot.forwardTo || restoredTo,
+                        subject: restoredSubject,
+                        body: restoredBody,
+                        attachments: restoredAttachments,
+                        draftId: restoredDraftId,
+                        draftUid: restoredDraftUid,
+                        inReplyTo: restoredInReplyTo || '',
+                    },
                 });
+                window.dispatchEvent(restoreEvent);
+                handledInlineRestore = Boolean(restoreEvent.detail?.handled);
+            }
+
+            if (!handledInlineRestore) {
+                const doOpenCompose = openComposeRef.current || openCompose;
+                if (typeof doOpenCompose === 'function') {
+                    doOpenCompose({
+                        restorePending: true,
+                        mode: snapshot.mode || 'mail',
+                        replyTo: (restoredReplyMode === 'reply' || restoredReplyMode === 'replyAll')
+                            ? (snapshot.replyTo || restoredTo)
+                            : undefined,
+                        forward: restoredReplyMode === 'forward' ? (snapshot.forward || true) : undefined,
+                        to: restoredTo,
+                        cc: restoredCc,
+                        bcc: restoredBcc,
+                        subject: restoredSubject,
+                        body: restoredBody,
+                        quotedMessage: snapshot.quotedMessage || '',
+                        attachments: restoredAttachments,
+                        draftId: restoredDraftId,
+                        draftUid: restoredDraftUid,
+                        inReplyTo: restoredInReplyTo,
+                        references: restoredReferences,
+                        originalEmail: snapshot.originalEmail || undefined,
+                        isStarred: Boolean(backendData.isStarred || snapshot.isStarred),
+                    });
+                }
             }
         } else {
             const rawMsg = res.data?.message || '';
@@ -8027,7 +8138,7 @@ const handleUndoSend = useCallback(async (sendId) => {
     }
 }, [openCompose, handleDismissUndoSend]);
 
-// Ensure no persisted notification state survives on load or page refresh
+// Rehydrate active server-side pending deliveries after page reload without duplicating delivery
 useEffect(() => {
     try {
         sessionStorage.removeItem('bnx_pending_undo_sends');
@@ -8035,14 +8146,89 @@ useEffect(() => {
         localStorage.removeItem('bnx_pending_undo_sends');
         localStorage.removeItem('bnx_pending_undo_send');
     } catch (e) { }
+
+    let cancelled = false;
+    if (user?.email && !isSessionInvalidated()) {
+        mailAPI.getActivePendingEmails()
+            .then((res) => {
+                if (cancelled) return;
+                const items = res?.data?.data;
+                if (!Array.isArray(items) || items.length === 0) return;
+                items.forEach((p) => {
+                    if (!p || !p.sendId || String(p.status || '').toUpperCase() !== 'PENDING_UNDO') return;
+                    const parsedExp = p.expiresAt ? Date.parse(p.expiresAt) : NaN;
+                    const remainingSec = Number(p.remainingSeconds) > 0
+                        ? Number(p.remainingSeconds)
+                        : (Number.isFinite(parsedExp) ? Math.max(0, Math.ceil((parsedExp - Date.now()) / 1000)) : 0);
+                    if (remainingSec <= 0) return;
+
+                    const expiresAtMs = Number.isFinite(parsedExp) ? parsedExp : (Date.now() + remainingSec * 1000);
+                    const emailDataPayload = {
+                        from: p.fromEmail || user.email,
+                        senderEmail: p.fromEmail || user.email,
+                        senderName: user?.name || (user.email ? user.email.split('@')[0] : ''),
+                        to: p.to || '',
+                        recipientEmail: p.to || '',
+                        cc: p.cc || '',
+                        bcc: p.bcc || '',
+                        subject: p.subject || '',
+                        body: p.body || '',
+                        htmlBody: p.body || '',
+                        isHtml: p.isHtml !== false,
+                        attachments: Array.isArray(p.attachments) ? p.attachments : [],
+                        inReplyTo: p.inReplyTo,
+                        references: p.references,
+                    };
+                    startUndoSend({
+                        sendId: p.sendId,
+                        expiresAt: expiresAtMs,
+                        delaySeconds: remainingSec,
+                        emailData: emailDataPayload,
+                        rawComposeSnapshot: {
+                            editorType: 'floating',
+                            replyMode: p.replyMode || 'compose',
+                            to: p.to || '',
+                            cc: p.cc || '',
+                            bcc: p.bcc || '',
+                            subject: p.subject || '',
+                            body: p.body || '',
+                            attachments: Array.isArray(p.attachments) ? p.attachments : [],
+                            draftId: p.draftId || null,
+                            draftUid: p.draftUid || null,
+                            inReplyTo: p.inReplyTo,
+                            references: p.references,
+                            sourceEmailUid: p.sourceEmailUid || null,
+                            sourceFolder: p.sourceFolder || null,
+                            mode: 'mail',
+                        },
+                    });
+                    handleEmailSent({
+                        draftId: p.draftId || null,
+                        draftUid: p.draftUid || null,
+                        sentEmail: {
+                            sendId: p.sendId,
+                            status: 'PENDING_UNDO',
+                            expiresAt: expiresAtMs,
+                            delaySeconds: remainingSec,
+                            isPendingUndo: true,
+                        },
+                        wasStarred: Boolean(p.isStarred),
+                        emailData: emailDataPayload,
+                    });
+                });
+            })
+            .catch(() => { });
+    }
+
     return () => {
+        cancelled = true;
         deferredSendTimersRef.current.forEach((entry) => {
             if (entry?.cleanupTimer) clearTimeout(entry.cleanupTimer);
             if (entry?.refreshTimer) clearTimeout(entry.refreshTimer);
         });
         deferredSendTimersRef.current.clear();
     };
-}, []);
+}, [user?.email, startUndoSend, handleEmailSent]);
 
 return (
     <MailContext.Provider value={{
@@ -8123,6 +8309,9 @@ return (
         commitPendingDelete,
         pendingUndoSend,
         pendingUndoSends,
+        viewedSentEmail,
+        openViewSentMessage,
+        closeViewSentMessage,
         startUndoSend,
         handleUndoSend,
         handleDismissUndoSend
@@ -8136,6 +8325,7 @@ return (
         <UndoSendToast
             pending={pendingUndoSends}
             onUndo={handleUndoSend}
+            onViewMessage={openViewSentMessage}
             onDismiss={handleDismissUndoSend}
         />
     </MailContext.Provider>
@@ -8213,6 +8403,9 @@ export const useMail = () => {
             handleDismissUndoSend: () => { },
             pendingUndoSend: null,
             pendingUndoSends: [],
+            viewedSentEmail: null,
+            openViewSentMessage: () => { },
+            closeViewSentMessage: () => { },
         };
     }
     return context;

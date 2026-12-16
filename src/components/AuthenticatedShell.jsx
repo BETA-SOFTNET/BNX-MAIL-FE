@@ -2,7 +2,8 @@ import React, { useState, useEffect } from "react";
 import { Routes, Route } from "react-router-dom";
 
 import { useTheme } from "../context/ThemeContext";
-import { MailProvider } from "../context/MailContext";
+import EmailDetails from "./EmailDetails";
+import { useMail, MailProvider } from "../context/MailContext";
 import { SocketProvider } from "../context/SocketContext";
 import { NotificationPreferenceProvider } from "../context/NotificationPreferenceContext";
 import { CasboxSearchProvider } from "../context/CasboxSearchContext";
@@ -53,6 +54,7 @@ const PageLoader = () => (
 
 const AppContent = () => {
   useKeyboardShortcuts();
+  const { viewedSentEmail, closeViewSentMessage, openCompose } = useMail();
   const [searchQuery, setSearchQuery] = useState("");
   const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -197,7 +199,7 @@ const AppContent = () => {
           />
 
           <main
-            className="main-content flex-1 min-h-0 overflow-hidden ml-1.5 md:ml-2.5 mr-1.5 md:mr-2.5 mb-1.5 md:mb-2 mt-1 flex flex-col rounded-2xl shadow-md border-0"
+            className="main-content relative flex-1 min-h-0 overflow-hidden ml-1.5 md:ml-2.5 mr-1.5 md:mr-2.5 mb-1.5 md:mb-2 mt-1 flex flex-col rounded-2xl shadow-md border-0"
             style={{
               backgroundColor: backgroundImage
                 ? (theme.mode === "dark" ? "rgba(31, 41, 55, 0.45)" : "rgba(255, 255, 255, 0.45)")
@@ -247,6 +249,41 @@ const AppContent = () => {
                 </Routes>
               </React.Suspense>
             </ErrorBoundary>
+
+            {viewedSentEmail && (
+              <div
+                className="absolute inset-0 z-40 flex flex-col overflow-hidden bg-white dark:bg-[#0c1017] rounded-2xl"
+                data-testid="undo-send-view-message"
+              >
+                <EmailDetails
+                  email={viewedSentEmail}
+                  onClose={closeViewSentMessage}
+                  onBack={closeViewSentMessage}
+                  onReply={(em) => {
+                    closeViewSentMessage();
+                    if (typeof openCompose === "function") {
+                      openCompose({
+                        replyTo: em?.to || "",
+                        subject: em?.subject?.toLowerCase().startsWith("re:") ? em.subject : `Re: ${em?.subject || ""}`,
+                        originalEmail: em,
+                        mode: "mail",
+                      });
+                    }
+                  }}
+                  onForward={(em) => {
+                    closeViewSentMessage();
+                    if (typeof openCompose === "function") {
+                      openCompose({
+                        forward: true,
+                        subject: em?.subject?.toLowerCase().startsWith("fwd:") ? em.subject : `Fwd: ${em?.subject || ""}`,
+                        originalEmail: em,
+                        mode: "mail",
+                      });
+                    }
+                  }}
+                />
+              </div>
+            )}
           </main>
 
           <BitToolSidebar

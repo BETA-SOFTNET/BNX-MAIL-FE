@@ -143,12 +143,14 @@ import { validateAndNormalizeUrl } from "../utils/urlValidator";
 import { attachQuillAutoCorrect } from "../utils/autoCorrect";
 import {
   UNDO_SEND_SETTINGS_EVENT,
+  DEFAULT_UNDO_SEND_DELAY_SECONDS,
   resolveAccountScopeEmail,
   getUndoSendStorageKey,
   getStoredUndoSendDelay,
   saveStoredUndoSendDelay,
   extractUndoSendDelayFromResponse,
   resolveUndoSendMetadata,
+  buildUndoSendRequestMeta,
 } from "../utils/undoSendSettings";
 
 const getFileIcon = (fileName) => {
@@ -333,7 +335,7 @@ const EmailDetails = ({
   const lastAutoMarkAttemptKeyRef = useRef(null);
 
   useEffect(() => {
-    if (email) {
+    if (email && !email.isPendingPreview) {
       const emailUid = email.uid ?? email.id;
       const autoMarkKey = emailUid !== undefined && emailUid !== null
         ? `${email.folderName || currentFolder || ''}:${String(emailUid)}`
@@ -345,7 +347,7 @@ const EmailDetails = ({
         }
       }
     }
-  }, [email?.uid, email?.id, email?.folderName, email?.isRead, email?.read, currentFolder, handleMarkRead]);
+  }, [email?.uid, email?.id, email?.folderName, email?.isRead, email?.read, email?.isPendingPreview, currentFolder, handleMarkRead]);
 
   const applyLabelAction = onApplyLabel || handleApplyLabel;
   const removeLabelAction = onRemoveLabel || propHandleRemoveLabel || handleRemoveLabel;
@@ -706,7 +708,7 @@ const EmailDetails = ({
 
   // Fetch latest live Read Receipt record from backend when sender opens a Sent email with explicit receipt request
   useEffect(() => {
-    if (!isBusinessUser || !isSentMail || isNonReceiptFolder || email?.readReceiptRequested !== true) {
+    if (!isBusinessUser || !isSentMail || isNonReceiptFolder || email?.readReceiptRequested !== true || email?.isPendingPreview) {
       return;
     }
     const baseCheck = validateReceiptAgainstEmail(email, null, true);
@@ -1620,6 +1622,65 @@ const EmailDetails = ({
     setForwardHighlightedIndex(0);
     setIsLoadingForwardSuggestions(false);
   }, []);
+
+  // Restore inline Reply / Reply All / Forward editor when user clicks Undo Send
+  useEffect(() => {
+    const handleRestoreInlineReply = (event) => {
+      const detail = event?.detail;
+      if (!detail || detail.handled || !email) return;
+
+      const targetUid = detail.sourceEmailUid !== undefined && detail.sourceEmailUid !== null
+        ? String(detail.sourceEmailUid)
+        : null;
+      const currentUid = (email.uid ?? email.id) !== undefined && (email.uid ?? email.id) !== null
+        ? String(email.uid ?? email.id)
+        : null;
+      const targetMsgId = (detail.inReplyTo || "").trim();
+      const currentMsgId = (email.messageId || "").trim();
+
+      const uidMatches = targetUid && currentUid && targetUid === currentUid;
+      const msgMatches = !targetUid && targetMsgId && currentMsgId && targetMsgId === currentMsgId;
+      if (!uidMatches && !msgMatches) return;
+
+      detail.handled = true;
+      const restoredMode = detail.replyMode || "reply";
+      setReplyMode(restoredMode);
+      setShowReplyModeMenu(false);
+      setReplyBody(detail.body || "");
+      setReplyCc(detail.cc || "");
+
+      if (restoredMode === "forward") {
+        setForwardTo(detail.forwardTo || detail.to || "");
+        setForwardToInputValue("");
+      } else {
+        resetForwardRecipientState();
+      }
+
+      if (detail.draftId) {
+        draftIdRef.current = detail.draftId;
+        setDraftId(detail.draftId);
+      }
+
+      if (Array.isArray(detail.attachments) && detail.attachments.length > 0) {
+        const normalizedRestoredAtts = detail.attachments.map((att) =>
+          typeof att === "string" ? { fileName: att, name: att, size: 0 } : att
+        );
+        updateAttachmentsState(normalizedRestoredAtts);
+        saveDraftAttachments({
+          draftId: detail.draftId || null,
+          uid: detail.draftUid || (detail.draftId ? String(detail.draftId) : null),
+          to: detail.to || "",
+          subject: detail.subject || "",
+          attachments: normalizedRestoredAtts,
+        });
+      }
+
+      setShowReply(true);
+    };
+
+    window.addEventListener("bnx-restore-inline-reply", handleRestoreInlineReply);
+    return () => window.removeEventListener("bnx-restore-inline-reply", handleRestoreInlineReply);
+  }, [email, resetForwardRecipientState, updateAttachmentsState]);
 
   const triggerForwardSuggestionsSearch = useCallback((val) => {
     if (forwardDebounceTimerRef.current) {
@@ -2778,19 +2839,22 @@ const EmailDetails = ({
         payload.uid = String(activeDraftId);
       }
 
-      const sendId = (typeof crypto !== 'undefined' && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : 'send-' + Date.now() + '-' + Math.random().toString(36).substring(2, 9);
-
-      const delayNum = Number(undoSendDelay);
-      const effectiveUndoDelay = Number.isFinite(delayNum) && delayNum > 0 ? delayNum : 0;
+      const { sendId, undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
 
       payload.sendId = sendId;
       payload.undoDelay = effectiveUndoDelay;
+      payload.replyMode = replyMode;
+      if (email?.uid !== undefined && email?.uid !== null) {
+        payload.sourceEmailUid = String(email.uid);
+        payload.sourceFolder = email?.folderName || currentFolder || 'INBOX';
+      }
 
       const rawComposeSnapshot = {
+        editorType: 'inline',
+        replyMode,
         to: recipient,
         cc: ccHeader,
+        forwardTo: replyMode === 'forward' ? recipient : '',
         subject: payload.subject,
         body: finalBody,
         attachments: [...readyAttachments],
@@ -2798,6 +2862,8 @@ const EmailDetails = ({
         draftUid: activeDraftId ? String(activeDraftId) : null,
         inReplyTo,
         references,
+        sourceEmailUid: email?.uid !== undefined && email?.uid !== null ? String(email.uid) : null,
+        sourceFolder: email?.folderName || currentFolder || 'INBOX',
         originalEmail: email,
         mode: 'mail',
       };
@@ -2875,11 +2941,13 @@ const EmailDetails = ({
           recordSentRecipient(user?.email, recipient);
         }
 
-        clearDraftAttachments({
-          draftId: activeDraftId,
-          to: recipient,
-          subject: payload.subject,
-        });
+        if (!(resolvedSendId && isQueuedPending)) {
+          clearDraftAttachments({
+            draftId: activeDraftId,
+            to: recipient,
+            subject: payload.subject,
+          });
+        }
 
         setShowReply(false);
         setShowReplyModeMenu(false);
@@ -3117,7 +3185,7 @@ const EmailDetails = ({
       const isImage = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"].includes(ext);
       if (!isImage) return;
 
-      const isOptimisticPending = Boolean(email?.isPendingUndo || email?.status === "PENDING_UNDO");
+      const isOptimisticPending = Boolean(email?.isPendingPreview || email?.isPendingUndo || email?.status === "PENDING_UNDO");
       if (isOptimisticPending) {
         const cachedBlob = getInMemoryFile(fileName);
         if (cachedBlob instanceof Blob && !isCancelled) {
@@ -3126,6 +3194,22 @@ const EmailDetails = ({
             ...prev,
             [fileName]: blobUrl,
           }));
+          return;
+        }
+        if (typeof fileItem === "object" && fileItem?.filePath) {
+          try {
+            const fetchPath = fileItem.filePath.startsWith("/") ? fileItem.filePath : `/${fileItem.filePath}`;
+            const res = await api.get(fetchPath, { responseType: "blob" });
+            if (isCancelled) return;
+            const blobUrl = URL.createObjectURL(new Blob([res.data]));
+            setImagePreviews((prev) => ({
+              ...prev,
+              [fileName]: blobUrl,
+            }));
+            return;
+          } catch {}
+        }
+        if (!email?.uid || String(email.uid).startsWith("pending:")) {
           return;
         }
       }
@@ -3820,8 +3904,20 @@ const EmailDetails = ({
                   {email.subject || "(No Subject)"}
                 </h1>
 
+                {email?.isPendingPreview && (
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium shrink-0 select-none ${
+                      email?.pendingStatus === 'SENT'
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300'
+                        : 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                    }`}
+                  >
+                    {email?.pendingStatus === 'SENT' ? 'Sent' : 'Sending...'}
+                  </span>
+                )}
+
                 {/* Mailbox Badge (conditionally hidden for Inbox, Sent, Trash, and Spam) */}
-                {mailboxFolderLabel && !isSpamMode && !['inbox', 'sent', 'send', 'spam', 'junk'].some(f => mailboxFolderLabel.toLowerCase().includes(f)) && (
+                {!email?.isPendingPreview && mailboxFolderLabel && !isSpamMode && !['inbox', 'sent', 'send', 'spam', 'junk'].some(f => mailboxFolderLabel.toLowerCase().includes(f)) && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-200/90 dark:bg-neutral-700 text-gray-700 dark:text-gray-300 shrink-0 select-none">
                     <span>{mailboxFolderLabel}</span>
                     <button

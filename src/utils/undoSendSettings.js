@@ -1,6 +1,7 @@
 import { getActiveEmail, normalizeEmailKey } from './tokenStorage.js';
 
 export const ALLOWED_UNDO_SEND_DELAYS = [0, 5, 10, 15, 20, 30];
+export const DEFAULT_UNDO_SEND_DELAY_SECONDS = 5;
 export const UNDO_SEND_SETTINGS_EVENT = 'bnx_undo_send_settings_changed';
 const UNDO_SEND_STORAGE_PREFIX = 'bnx_setting_undoSendDelay_';
 const LEGACY_UNDO_SEND_STORAGE_KEY = 'bnx_setting_undoSendDelay';
@@ -174,5 +175,89 @@ export function resolveUndoSendMetadata(res, clientSendId, effectiveUndoDelay = 
     resolvedSendId,
     resolvedDelay,
     resolvedExpiresAt,
+  };
+}
+
+/**
+ * Generates consistent client/server Undo Send tracking metadata for outgoing mail.
+ */
+export function buildUndoSendRequestMeta(delaySeconds = DEFAULT_UNDO_SEND_DELAY_SECONDS) {
+  const sendId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `send-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
+  const normalizedDelay =
+    Number.isFinite(Number(delaySeconds)) && Number(delaySeconds) > 0
+      ? Number(delaySeconds)
+      : DEFAULT_UNDO_SEND_DELAY_SECONDS;
+  return {
+    sendId,
+    undoDelay: normalizedDelay,
+  };
+}
+
+/**
+ * Normalizes a pending/sent mail item into an EmailDetails-compatible email object
+ * so "View message" renders inside the standard mail details component without
+ * triggering premature delivery.
+ */
+export function formatPendingEmailForDetails(item, currentUser = null) {
+  const emailData = item?.emailData || item || {};
+  const snapshot = item?.rawComposeSnapshot || {};
+  const sendId = item?.sendId || emailData?.sendId || null;
+  const status = String(item?.status || emailData?.status || 'PENDING_UNDO').toUpperCase();
+  const isDelivered = status === 'SENT';
+
+  const fromEmail = emailData.from || emailData.senderEmail || currentUser?.email || '';
+  const senderName =
+    emailData.senderName ||
+    emailData.fromName ||
+    currentUser?.name ||
+    currentUser?.username ||
+    (fromEmail ? fromEmail.split('@')[0] : '');
+
+  const rawAttachments =
+    (Array.isArray(emailData.attachments) && emailData.attachments.length > 0
+      ? emailData.attachments
+      : snapshot.attachments) || [];
+
+  const body = emailData.htmlBody || emailData.body || snapshot.body || '';
+  const sentTs =
+    emailData.sentDate ||
+    emailData.sentAt ||
+    item?.sentAt ||
+    emailData.date ||
+    new Date().toISOString();
+
+  return {
+    uid: item?.sentUid || emailData.sentUid || emailData.uid || (sendId ? `pending:${sendId}` : `preview-${Date.now()}`),
+    id: item?.sentUid || emailData.sentUid || emailData.id || sendId,
+    sendId,
+    isPendingPreview: true,
+    pendingStatus: status,
+    expiresAt: item?.expiresAt || emailData.expiresAt || null,
+    from: senderName && fromEmail && !String(fromEmail).includes('<') ? `${senderName} <${fromEmail}>` : fromEmail,
+    senderEmail: fromEmail,
+    senderName,
+    to: emailData.to || emailData.recipientEmail || snapshot.to || '',
+    recipientEmail: emailData.to || emailData.recipientEmail || snapshot.to || '',
+    cc: emailData.cc || snapshot.cc || '',
+    bcc: emailData.bcc || snapshot.bcc || '',
+    subject: emailData.subject || snapshot.subject || '(No Subject)',
+    body,
+    htmlBody: body,
+    isHtml: emailData.isHtml !== false,
+    attachments: rawAttachments,
+    hasAttachments: rawAttachments.length > 0,
+    sentDate: sentTs,
+    receivedDate: sentTs,
+    date: sentTs,
+    folderName: isDelivered ? 'Sent' : 'Outbox',
+    isRead: true,
+    read: true,
+    isStarred: Boolean(emailData.isStarred || emailData.starred || snapshot.isStarred),
+    starred: Boolean(emailData.isStarred || emailData.starred || snapshot.isStarred),
+    inReplyTo: emailData.inReplyTo || snapshot.inReplyTo || undefined,
+    references: emailData.references || snapshot.references || undefined,
   };
 }
