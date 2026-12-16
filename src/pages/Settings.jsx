@@ -427,13 +427,20 @@ const Settings = () => {
       setLanguage(currentLanguage);
     }
   }, [currentLanguage]);
-  const [spellingCheck, setSpellingCheck] = useState(() => localStorage.getItem("bnx_setting_spellingCheck") !== "false");
-  const [grammarCheck, setGrammarCheck] = useState(() => localStorage.getItem("bnx_setting_grammarCheck") !== "false");
-  const [autoCorrect, setAutoCorrect] = useState(() => localStorage.getItem("bnx_setting_autoCorrect") !== "false");
-  const [writingSuggestions, setWritingSuggestions] = useState(() => localStorage.getItem("bnx_setting_writingSuggestions") !== "false");
+  const [spellingCheck, setSpellingCheck] = useState(true);
+  const [grammarCheck, setGrammarCheck] = useState(true);
+  const [autoCorrect, setAutoCorrect] = useState(true);
+  const [writingSuggestions, setWritingSuggestions] = useState(true);
+  const [savedComposingState, setSavedComposingState] = useState(null);
   const [desktopNotifications, setDesktopNotifications] = useState(() => Boolean(notifPreferencesContext?.desktopNotifications));
   const [desktopPermissionState, setDesktopPermissionState] = useState(() => getNotificationPermission());
   const [updatingDesktopNotif, setUpdatingDesktopNotif] = useState(false);
+
+  useEffect(() => {
+    if (!notifPreferencesContext?.loading && notifPreferencesContext?.desktopNotifications !== undefined) {
+      setDesktopNotifications(Boolean(notifPreferencesContext.desktopNotifications));
+    }
+  }, [notifPreferencesContext?.desktopNotifications, notifPreferencesContext?.loading]);
   const [defaultFontFamily, setDefaultFontFamily] = useState(() => localStorage.getItem("bnx_setting_fontFamily") || "Arial");
   const [defaultFontSize, setDefaultFontSize] = useState(() => localStorage.getItem("bnx_setting_fontSizeText") || "Normal");
   const [defaultTextColor, setDefaultTextColor] = useState(() => localStorage.getItem("bnx_setting_textColor") || "#000000");
@@ -881,77 +888,114 @@ const Settings = () => {
         return;
       }
 
+      let nextSpelling = spellingCheck;
+      let nextGrammar = grammarCheck;
+      let nextAutoCorrect = autoCorrect;
+      let nextWritingSuggestions = writingSuggestions;
+      let nextLang = language;
+      let nextDelay = undoSendDelay;
+      let nextFontFamily = defaultFontFamily;
+      let nextFontSizeText = defaultFontSize;
+      let nextTextColor = defaultTextColor;
+      let nextBulkMail = bulkMailEnabled;
+      let nextNotifFilter = notificationEnabled;
+
       // 1. Process Composing Preferences
       if (composingSettled.status === 'fulfilled' && composingSettled.value?.data) {
-        const cd = composingSettled.value.data;
+        const cd = composingSettled.value.data?.data || composingSettled.value.data;
+        if (cd.spellingCheckEnabled !== undefined) {
+          nextSpelling = Boolean(cd.spellingCheckEnabled);
+          setSpellingCheck(nextSpelling);
+        }
+        if (cd.grammarCheckEnabled !== undefined) {
+          nextGrammar = Boolean(cd.grammarCheckEnabled);
+          setGrammarCheck(nextGrammar);
+        }
+        if (cd.autoCorrectEnabled !== undefined) {
+          nextAutoCorrect = Boolean(cd.autoCorrectEnabled);
+          setAutoCorrect(nextAutoCorrect);
+        }
         if (cd.smartComposeEnabled !== undefined) {
-          setWritingSuggestions(Boolean(cd.smartComposeEnabled));
-          localStorage.setItem("bnx_setting_writingSuggestions", String(Boolean(cd.smartComposeEnabled)));
+          nextWritingSuggestions = Boolean(cd.smartComposeEnabled);
+          setWritingSuggestions(nextWritingSuggestions);
         }
       } else if (composingSettled.status === 'rejected') {
         console.warn("Composing preferences load notice:", composingSettled.reason?.message);
-        // Preserve existing writingSuggestions from state / localStorage
       }
 
       // 2. Process Text Style Preferences
       if (textStyleSettled.status === 'fulfilled' && textStyleSettled.value?.data) {
         const ts = textStyleSettled.value.data;
         if (ts.fontFamily) {
+          nextFontFamily = ts.fontFamily;
           setDefaultFontFamily(ts.fontFamily);
           localStorage.setItem("bnx_setting_fontFamily", ts.fontFamily);
         }
         if (ts.fontSize) {
+          nextFontSizeText = ts.fontSize;
           setDefaultFontSize(ts.fontSize);
           localStorage.setItem("bnx_setting_fontSizeText", ts.fontSize);
         }
         if (ts.textColor) {
+          nextTextColor = ts.textColor;
           setDefaultTextColor(ts.textColor);
           localStorage.setItem("bnx_setting_textColor", ts.textColor);
         }
       } else if (textStyleSettled.status === 'rejected') {
         console.warn("Text style preferences load notice:", textStyleSettled.reason?.message);
-        // Preserve existing font family / size / color from state / localStorage
       }
 
       // 3. Process Main User Settings
       if (userSettingsSettled.status === 'fulfilled') {
         const res = userSettingsSettled.value;
-        const settingsData = res.data?.data || res.data || {};
+        const settingsData = res.data?.data?.settings || res.data?.data || res.data?.settings || res.data || {};
 
         if (settingsData.spellingCheckEnabled !== undefined) {
-          setSpellingCheck(Boolean(settingsData.spellingCheckEnabled));
-          localStorage.setItem("bnx_setting_spellingCheck", String(Boolean(settingsData.spellingCheckEnabled)));
+          nextSpelling = Boolean(settingsData.spellingCheckEnabled);
+          setSpellingCheck(nextSpelling);
         } else if (settingsData.spellingCheck !== undefined) {
-          setSpellingCheck(Boolean(settingsData.spellingCheck));
-          localStorage.setItem("bnx_setting_spellingCheck", String(Boolean(settingsData.spellingCheck)));
+          nextSpelling = Boolean(settingsData.spellingCheck);
+          setSpellingCheck(nextSpelling);
         }
 
         if (settingsData.grammarCheckEnabled !== undefined) {
-          setGrammarCheck(Boolean(settingsData.grammarCheckEnabled));
-          localStorage.setItem("bnx_setting_grammarCheck", String(Boolean(settingsData.grammarCheckEnabled)));
+          nextGrammar = Boolean(settingsData.grammarCheckEnabled);
+          setGrammarCheck(nextGrammar);
         } else if (settingsData.grammarCheck !== undefined) {
-          setGrammarCheck(Boolean(settingsData.grammarCheck));
-          localStorage.setItem("bnx_setting_grammarCheck", String(Boolean(settingsData.grammarCheck)));
+          nextGrammar = Boolean(settingsData.grammarCheck);
+          setGrammarCheck(nextGrammar);
         }
 
         if (settingsData.autoCorrectEnabled !== undefined) {
-          setAutoCorrect(Boolean(settingsData.autoCorrectEnabled));
-          localStorage.setItem("bnx_setting_autoCorrect", String(Boolean(settingsData.autoCorrectEnabled)));
+          nextAutoCorrect = Boolean(settingsData.autoCorrectEnabled);
+          setAutoCorrect(nextAutoCorrect);
         } else if (settingsData.autoCorrect !== undefined) {
-          setAutoCorrect(Boolean(settingsData.autoCorrect));
-          localStorage.setItem("bnx_setting_autoCorrect", String(Boolean(settingsData.autoCorrect)));
+          nextAutoCorrect = Boolean(settingsData.autoCorrect);
+          setAutoCorrect(nextAutoCorrect);
+        }
+
+        if (settingsData.smartComposeEnabled !== undefined) {
+          nextWritingSuggestions = Boolean(settingsData.smartComposeEnabled);
+          setWritingSuggestions(nextWritingSuggestions);
+        } else if (settingsData.writingSuggestions !== undefined) {
+          nextWritingSuggestions = Boolean(settingsData.writingSuggestions);
+          setWritingSuggestions(nextWritingSuggestions);
         }
 
         if (res.data?.success || res.status === 200) {
-          const d = res.data?.data || res.data || {};
+          const d = settingsData;
           setPhoneNumber(d.phoneNumber || "");
           setLocation(d.location || "");
           setJobTitle(d.jobTitle || "");
-          const nextInboxNotif = d.inboxNotifications ?? true;
-          const nextSentNotif = d.sentNotifications ?? false;
-          const nextStarredNotif = d.starredNotifications ?? true;
-          const nextSnoozedNotif = d.snoozedNotifications ?? true;
-          const nextDesktopNotif = d.desktopNotifications ?? false;
+          const extractedNotifs = extractNotificationPreferencesFromResponse(res);
+          const nextInboxNotif = extractedNotifs?.inboxNotifications ?? d.inboxNotifications ?? true;
+          const nextSentNotif = extractedNotifs?.sentNotifications ?? d.sentNotifications ?? false;
+          const nextStarredNotif = extractedNotifs?.starredNotifications ?? d.starredNotifications ?? true;
+          const nextSnoozedNotif = extractedNotifs?.snoozedNotifications ?? d.snoozedNotifications ?? true;
+          const hasServerDesktopNotif = extractedNotifs?.desktopNotifications !== undefined;
+          const nextDesktopNotif = hasServerDesktopNotif
+            ? Boolean(extractedNotifs.desktopNotifications)
+            : Boolean(notifPreferencesContext?.desktopNotifications);
           setInboxNotifications(Boolean(nextInboxNotif));
           setSentNotifications(Boolean(nextSentNotif));
           setStarredNotifications(Boolean(nextStarredNotif));
@@ -961,13 +1005,16 @@ const Settings = () => {
             sentNotifications: Boolean(nextSentNotif),
             starredNotifications: Boolean(nextStarredNotif),
             snoozedNotifications: Boolean(nextSnoozedNotif),
-            desktopNotifications: Boolean(nextDesktopNotif),
+            ...(hasServerDesktopNotif ? { desktopNotifications: Boolean(nextDesktopNotif) } : {}),
           });
           if (notifPreferencesContext?.updatePreference) {
             notifPreferencesContext.updatePreference("inboxNotifications", Boolean(nextInboxNotif), reqEmail);
             notifPreferencesContext.updatePreference("sentNotifications", Boolean(nextSentNotif), reqEmail);
             notifPreferencesContext.updatePreference("starredNotifications", Boolean(nextStarredNotif), reqEmail);
             notifPreferencesContext.updatePreference("snoozedNotifications", Boolean(nextSnoozedNotif), reqEmail);
+            if (hasServerDesktopNotif) {
+              notifPreferencesContext.updatePreference("desktopNotifications", Boolean(nextDesktopNotif), reqEmail);
+            }
           }
           setSoundEnabled(d.soundEnabled ?? true);
           setVibrationEnabled(d.vibrationEnabled ?? true);
@@ -1015,40 +1062,40 @@ const Settings = () => {
           }
           setTwoFactorEnabled(d.twoFactorEnabled ?? false);
           setBiometricsEnabled(d.biometricsEnabled ?? true);
-          const lang = normalizeLang(d.language || currentLanguage || "en");
-          setLanguage(lang);
-          if (d.writingSuggestions !== undefined || localStorage.getItem("bnx_setting_writingSuggestions") !== null) {
-            setWritingSuggestions(d.writingSuggestions ?? (localStorage.getItem("bnx_setting_writingSuggestions") !== "false"));
-          }
-          if (d.desktopNotifications !== undefined) {
-            setDesktopNotifications(Boolean(d.desktopNotifications));
-            if (notifPreferencesContext?.updatePreference) {
-              notifPreferencesContext.updatePreference("desktopNotifications", Boolean(d.desktopNotifications));
-            }
+          nextLang = normalizeLang(d.language || currentLanguage || "en");
+          setLanguage(nextLang);
+          if (hasServerDesktopNotif) {
+            setDesktopNotifications(Boolean(nextDesktopNotif));
           }
           setDesktopPermissionState(getNotificationPermission());
           localStorage.setItem("bnx_setting_conversationView", "false");
           if (d.defaultFontFamily || localStorage.getItem("bnx_setting_fontFamily")) {
-            setDefaultFontFamily(d.defaultFontFamily || localStorage.getItem("bnx_setting_fontFamily"));
+            nextFontFamily = d.defaultFontFamily || localStorage.getItem("bnx_setting_fontFamily");
+            setDefaultFontFamily(nextFontFamily);
           }
           if (d.defaultFontSize || localStorage.getItem("bnx_setting_fontSizeText")) {
-            setDefaultFontSize(d.defaultFontSize || localStorage.getItem("bnx_setting_fontSizeText"));
+            nextFontSizeText = d.defaultFontSize || localStorage.getItem("bnx_setting_fontSizeText");
+            setDefaultFontSize(nextFontSizeText);
           }
           if (d.defaultTextColor || localStorage.getItem("bnx_setting_textColor")) {
-            setDefaultTextColor(d.defaultTextColor || localStorage.getItem("bnx_setting_textColor"));
+            nextTextColor = d.defaultTextColor || localStorage.getItem("bnx_setting_textColor");
+            setDefaultTextColor(nextTextColor);
           }
 
           const serverDelay = extractUndoSendDelayFromResponse(res);
           const authoritativeDelay = serverDelay !== null ? serverDelay : 0;
+          nextDelay = authoritativeDelay;
           setUndoSendDelay(authoritativeDelay);
           saveStoredUndoSendDelay(reqEmail, authoritativeDelay, { broadcast: false });
           if (d.bulkMailEnabled !== undefined && d.bulkMailEnabled !== null) {
-            setBulkMailEnabled(d.bulkMailEnabled);
-            localStorage.setItem("bnx_bulk_mail_filter", d.bulkMailEnabled ? "true" : "false");
+            nextBulkMail = Boolean(d.bulkMailEnabled);
+            setBulkMailEnabled(nextBulkMail);
+            localStorage.setItem("bnx_bulk_mail_filter", nextBulkMail ? "true" : "false");
           }
           if (d.notificationEnabled !== undefined && d.notificationEnabled !== null) {
-            setNotificationEnabled(d.notificationEnabled);
-            localStorage.setItem("bnx_notification_filter", d.notificationEnabled ? "true" : "false");
+            nextNotifFilter = Boolean(d.notificationEnabled);
+            setNotificationEnabled(nextNotifFilter);
+            localStorage.setItem("bnx_notification_filter", nextNotifFilter ? "true" : "false");
           }
           const activeReadingPane = (d.readingPaneMode !== undefined && d.readingPaneMode !== null && d.readingPaneMode !== "")
             ? d.readingPaneMode
@@ -1064,6 +1111,20 @@ const Settings = () => {
             d.logLoginIpLocationHistory ??
             d.loginLocationHistory ??
             d.logLoginIp;
+
+          setSavedComposingState({
+            spellingCheck: Boolean(nextSpelling),
+            grammarCheck: Boolean(nextGrammar),
+            autoCorrect: Boolean(nextAutoCorrect),
+            writingSuggestions: Boolean(nextWritingSuggestions),
+            language: nextLang,
+            undoSendDelay: nextDelay,
+            defaultFontFamily: nextFontFamily,
+            defaultFontSize: nextFontSizeText,
+            defaultTextColor: nextTextColor,
+            bulkMailEnabled: Boolean(nextBulkMail),
+            notificationEnabled: Boolean(nextNotifFilter),
+          });
 
           setSecurityToggles(prev => ({
             ...prev,
@@ -1640,80 +1701,20 @@ const Settings = () => {
     }
   };
 
-  const handleToggleSpellingCheck = async (newValue) => {
-    const prev = spellingCheck;
-    setSpellingCheck(newValue);
-    localStorage.setItem("bnx_setting_spellingCheck", String(newValue));
-    window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { spellingCheck: newValue } }));
-    try {
-      const res = await userAPI.updateSettings({ spellingCheckEnabled: newValue });
-      if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === 'success') {
-        // Updated successfully
-      }
-    } catch (err) {
-      console.error("Failed to update spelling check setting:", err);
-      setSpellingCheck(prev);
-      localStorage.setItem("bnx_setting_spellingCheck", String(prev));
-      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { spellingCheck: prev } }));
-      toast.error(t("settings.update_spelling_failed", "Failed to update spelling check setting"), { id: "settings-save-toast" });
-    }
+  const handleToggleSpellingCheck = (newValue) => {
+    setSpellingCheck(Boolean(newValue));
   };
 
-  const handleToggleGrammarCheck = async (newValue) => {
-    const prev = grammarCheck;
-    setGrammarCheck(newValue);
-    localStorage.setItem("bnx_setting_grammarCheck", String(newValue));
-    window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { grammarCheck: newValue } }));
-    try {
-      const res = await userAPI.updateSettings({ grammarCheckEnabled: newValue });
-      if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === 'success') {
-        // Updated successfully
-      }
-    } catch (err) {
-      console.error("Failed to update grammar check setting:", err);
-      setGrammarCheck(prev);
-      localStorage.setItem("bnx_setting_grammarCheck", String(prev));
-      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { grammarCheck: prev } }));
-      toast.error(t("settings.update_grammar_failed", "Failed to update grammar check setting"), { id: "settings-save-toast" });
-    }
+  const handleToggleGrammarCheck = (newValue) => {
+    setGrammarCheck(Boolean(newValue));
   };
 
-  const handleToggleAutoCorrect = async (newValue) => {
-    const prev = autoCorrect;
-    setAutoCorrect(newValue);
-    localStorage.setItem("bnx_setting_autoCorrect", String(newValue));
-    window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { autoCorrect: newValue } }));
-    try {
-      const res = await userAPI.updateSettings({ autoCorrectEnabled: newValue });
-      if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === 'success') {
-        // Updated successfully
-      }
-    } catch (err) {
-      console.error("Failed to update auto-correct setting:", err);
-      setAutoCorrect(prev);
-      localStorage.setItem("bnx_setting_autoCorrect", String(prev));
-      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { autoCorrect: prev } }));
-      toast.error(t("settings.update_autocorrect_failed", "Failed to update auto-correct setting"), { id: "settings-save-toast" });
-    }
+  const handleToggleAutoCorrect = (newValue) => {
+    setAutoCorrect(Boolean(newValue));
   };
 
-  const handleToggleWritingSuggestions = async (newValue) => {
-    const prev = writingSuggestions;
-    setWritingSuggestions(newValue);
-    localStorage.setItem("bnx_setting_writingSuggestions", String(newValue));
-    window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: newValue } }));
-    try {
-      const res = await userAPI.updateSettings({ smartComposeEnabled: newValue });
-      if (res.status !== 200 && res.status !== 204 && !res.data?.success) {
-        throw new Error("Failed to update writing suggestions setting");
-      }
-    } catch (err) {
-      console.error("Failed to update smart compose setting:", err);
-      setWritingSuggestions(prev);
-      localStorage.setItem("bnx_setting_writingSuggestions", String(prev));
-      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", { detail: { writingSuggestions: prev } }));
-      toast.error(t("settings.update_smart_compose_failed", "Failed to update writing suggestions setting"), { id: "settings-save-toast" });
-    }
+  const handleToggleWritingSuggestions = (newValue) => {
+    setWritingSuggestions(Boolean(newValue));
   };
 
   const handleToggleLocationHistory = async (newValue) => {
@@ -1775,7 +1776,6 @@ const Settings = () => {
       }
 
       if (permission === "denied") {
-        setDesktopNotifications(false);
         toast.error(
           t(
             "settings.desktop_notifications_denied",
@@ -1787,7 +1787,6 @@ const Settings = () => {
       }
 
       if (permission !== "granted") {
-        setDesktopNotifications(false);
         toast(
           t("settings.desktop_notifications_prompt_dismissed", "Please allow notification permission to receive desktop alerts."),
           { id: "desktop-notif-toast" }
@@ -1797,19 +1796,26 @@ const Settings = () => {
     }
 
     const prev = desktopNotifications;
+    const accountEmail = resolveAccountScopeEmail(user?.email);
     setDesktopNotifications(newValue);
     setUpdatingDesktopNotif(true);
     try {
       const res = await userAPI.updateSettings({ desktopNotifications: newValue });
       if (res.status === 200 || res.status === 204 || res.data?.success || res.data?.status === "success") {
+        const extracted = extractNotificationPreferencesFromResponse(res);
+        const confirmedDesktopNotif =
+          extracted?.desktopNotifications !== undefined
+            ? Boolean(extracted.desktopNotifications)
+            : Boolean(newValue);
+        setDesktopNotifications(confirmedDesktopNotif);
         window.dispatchEvent(new CustomEvent("bnx_notification_settings_changed", {
-          detail: { key: "desktopNotifications", value: newValue }
+          detail: { key: "desktopNotifications", value: confirmedDesktopNotif, email: accountEmail }
         }));
         if (notifPreferencesContext?.updatePreference) {
-          notifPreferencesContext.updatePreference("desktopNotifications", newValue);
+          notifPreferencesContext.updatePreference("desktopNotifications", confirmedDesktopNotif, accountEmail);
         }
         toast.success(
-          newValue
+          confirmedDesktopNotif
             ? t("settings.desktop_notifications_enabled", "Desktop notifications enabled")
             : t("settings.desktop_notifications_disabled", "Desktop notifications disabled"),
           { id: "desktop-notif-toast" }
@@ -1921,10 +1927,45 @@ const Settings = () => {
       setUndoSendDelay(finalDelay);
       saveStoredUndoSendDelay(accountEmail, finalDelay, { broadcast: true });
 
+      const verifiedNotifs = extractNotificationPreferencesFromResponse(verifyRes);
+      const confirmedDesktopNotif =
+        verifiedNotifs?.desktopNotifications !== undefined
+          ? Boolean(verifiedNotifs.desktopNotifications)
+          : Boolean(effectiveDesktopNotif);
+      setDesktopNotifications(confirmedDesktopNotif);
+      window.dispatchEvent(new CustomEvent("bnx_notification_settings_changed", {
+        detail: { key: "desktopNotifications", value: confirmedDesktopNotif, email: accountEmail }
+      }));
+      if (notifPreferencesContext?.updatePreference) {
+        notifPreferencesContext.updatePreference("desktopNotifications", confirmedDesktopNotif, accountEmail);
+      }
+
+      setSavedComposingState({
+        spellingCheck: Boolean(spellingCheck),
+        grammarCheck: Boolean(grammarCheck),
+        autoCorrect: Boolean(autoCorrect),
+        writingSuggestions: Boolean(writingSuggestions),
+        language: targetLang,
+        undoSendDelay: finalDelay,
+        defaultFontFamily,
+        defaultFontSize,
+        defaultTextColor,
+        bulkMailEnabled: Boolean(bulkMailEnabled),
+        notificationEnabled: Boolean(notificationEnabled),
+      });
+
+      window.dispatchEvent(new CustomEvent("bnx_writing_settings_changed", {
+        detail: {
+          spellingCheck: Boolean(spellingCheck),
+          grammarCheck: Boolean(grammarCheck),
+          autoCorrect: Boolean(autoCorrect),
+          writingSuggestions: Boolean(writingSuggestions),
+        }
+      }));
+
       // 3. Apply language & cache secondary client settings ONLY after server save is verified
       applyLanguage(targetLang);
 
-      localStorage.setItem("bnx_setting_writingSuggestions", writingSuggestions ? "true" : "false");
       localStorage.setItem("bnx_setting_conversationView", "false");
       localStorage.setItem("bnx_setting_fontFamily", defaultFontFamily);
       localStorage.setItem("bnx_setting_fontSizeText", defaultFontSize);
@@ -2948,7 +2989,7 @@ const Settings = () => {
                   <div className="flex flex-col space-y-1">
                     <ToggleRow
                       label={t("settings.desktop_notifications", "Desktop Notifications for New Emails")}
-                      checked={desktopNotifications && desktopPermissionState !== "denied"}
+                      checked={Boolean(desktopNotifications)}
                       disabled={updatingDesktopNotif}
                       onChange={handleToggleDesktopNotifications}
                       theme={theme}
@@ -3123,7 +3164,22 @@ const Settings = () => {
 
                 <button
                   type="submit"
-                  className="w-fit mt-4 px-6 py-2.5 rounded-xl text-sm font-semibold text-white cursor-pointer hover:opacity-90 active:scale-95 transition-all shadow-sm"
+                  disabled={
+                    loading ||
+                    (savedComposingState !== null &&
+                      savedComposingState.spellingCheck === Boolean(spellingCheck) &&
+                      savedComposingState.grammarCheck === Boolean(grammarCheck) &&
+                      savedComposingState.autoCorrect === Boolean(autoCorrect) &&
+                      savedComposingState.writingSuggestions === Boolean(writingSuggestions) &&
+                      savedComposingState.language === normalizeLang(language) &&
+                      savedComposingState.undoSendDelay === normalizeUndoSendDelay(undoSendDelay, 0) &&
+                      savedComposingState.defaultFontFamily === defaultFontFamily &&
+                      savedComposingState.defaultFontSize === defaultFontSize &&
+                      savedComposingState.defaultTextColor === defaultTextColor &&
+                      savedComposingState.bulkMailEnabled === Boolean(bulkMailEnabled) &&
+                      savedComposingState.notificationEnabled === Boolean(notificationEnabled))
+                  }
+                  className="w-fit mt-4 px-6 py-2.5 rounded-xl text-sm font-semibold text-white cursor-pointer hover:opacity-90 active:scale-95 transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100"
                   style={{ background: theme.accent }}
                 >
                   {t("common.save_changes", "Save Changes")}
