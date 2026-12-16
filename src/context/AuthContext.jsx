@@ -132,6 +132,14 @@ export const AuthProvider = ({ children }) => {
             setAuthError(null);
             setAuthStatus('authenticated');
             setLoading(false);
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('bnx-account-changed', {
+                    detail: {
+                        email: resolvedProfile?.email || '',
+                        userId: resolvedProfile?.userId ?? resolvedProfile?.id ?? null
+                    }
+                }));
+            }
         };
 
         const finishError = (message) => {
@@ -413,6 +421,9 @@ export const AuthProvider = ({ children }) => {
         };
 
         const handleSessionEnded = () => {
+            if (typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('bnx-session-ended'));
+            }
             setIsAuthenticated(false);
             setUser(null);
             setAuthError(null);

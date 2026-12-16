@@ -110,6 +110,12 @@ import {
   saveStoredNotificationPreferences,
   extractNotificationPreferencesFromResponse,
 } from "../utils/notificationSettings";
+import {
+  DEFAULT_APPEARANCE_PREFS,
+  getAppearanceAccountKey,
+  normalizeWallpaperPreference,
+  isProtectedServerWallpaperUrl,
+} from "../utils/appearanceSettings";
 import LabelManagement from "./LabelManagement";
 import ReactQuill, { Quill } from "react-quill";
 import "react-quill/dist/quill.snow.css";
@@ -217,7 +223,8 @@ const Settings = () => {
   const { labels: customSidebarLabels = [] } = useMail();
   const {
     theme, changeTheme, currentThemeName,
-    backgroundImage, setBackgroundImage, clearBackgroundImage,
+    backgroundImage, wallpaperPreference, setBackgroundImage, clearBackgroundImage,
+    applyAppearanceState,
     readingPaneMode: globalReadingPaneMode,
     setReadingPaneModeState,
     emailsPerPage, setEmailsPerPageState,
@@ -274,12 +281,52 @@ const Settings = () => {
   }, []);
   const [shortcutFilter, setShortcutFilter] = useState("");
   const [customBgUrl, setCustomBgUrl] = useState("");
-  const [selectedWallpaper, setSelectedWallpaper] = useState(backgroundImage);
-  const [selectedTheme, setSelectedTheme] = useState(() => currentThemeName || localStorage.getItem("theme") || "Classic");
+  const [selectedWallpaper, setSelectedWallpaper] = useState(
+    () => (wallpaperPreference !== undefined ? wallpaperPreference : normalizeWallpaperPreference(backgroundImage))
+  );
+  const [uploadedWallpaperPreview, setUploadedWallpaperPreview] = useState(null);
+  const uploadedPreviewUrlRef = useRef(null);
+  const [uploadingWallpaper, setUploadingWallpaper] = useState(false);
+  const [selectedTheme, setSelectedTheme] = useState(() => currentThemeName || "Classic");
+
+  const revokeUploadedWallpaperPreview = useCallback(() => {
+    if (uploadedPreviewUrlRef.current) {
+      try { URL.revokeObjectURL(uploadedPreviewUrlRef.current); } catch { }
+      uploadedPreviewUrlRef.current = null;
+    }
+    setUploadedWallpaperPreview(null);
+  }, []);
 
   useEffect(() => {
-    setSelectedWallpaper(backgroundImage);
-  }, [backgroundImage, activeTab]);
+    return () => {
+      if (uploadedPreviewUrlRef.current) {
+        try { URL.revokeObjectURL(uploadedPreviewUrlRef.current); } catch { }
+        uploadedPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    setSelectedWallpaper(
+      wallpaperPreference !== undefined
+        ? wallpaperPreference
+        : normalizeWallpaperPreference(backgroundImage)
+    );
+  }, [wallpaperPreference, activeTab]);
+
+  const resolvedWallpaperPreviewSrc = React.useMemo(() => {
+    if (!selectedWallpaper) return null;
+    if (uploadedWallpaperPreview && uploadedWallpaperPreview.source === selectedWallpaper) {
+      return uploadedWallpaperPreview.objectUrl;
+    }
+    if (selectedWallpaper === wallpaperPreference && backgroundImage) {
+      return backgroundImage;
+    }
+    if (isProtectedServerWallpaperUrl(selectedWallpaper)) {
+      return backgroundImage || null;
+    }
+    return selectedWallpaper;
+  }, [selectedWallpaper, uploadedWallpaperPreview, wallpaperPreference, backgroundImage]);
 
   useEffect(() => {
     setSelectedTheme(currentThemeName || "Classic");
@@ -762,6 +809,8 @@ const Settings = () => {
       emailsLoadedRef.current = false;
       recoveryLoadedRef.current = false;
       setSecuritySettingsLoaded(false);
+      revokeUploadedWallpaperPreview();
+      setSelectedWallpaper(wallpaperPreference ?? null);
       setUndoSendDelay(getStoredUndoSendDelay(activeAccountEmail));
       const scopedNotifs = getStoredNotificationPreferences(activeAccountEmail);
       setInboxNotifications(scopedNotifs.inboxNotifications);
@@ -828,7 +877,7 @@ const Settings = () => {
         settingsAPI.getTextStyle()
       ]);
 
-      if (reqGen !== settingsFetchGenRef.current) {
+      if (reqGen !== settingsFetchGenRef.current || resolveAccountScopeEmail(user?.email) !== reqEmail) {
         return;
       }
 
@@ -925,18 +974,45 @@ const Settings = () => {
           setQuietHoursEnabled(d.quietHoursEnabled ?? false);
           setQuietHoursStart(d.quietHoursStart || "22:00");
           setQuietHoursEnd(d.quietHoursEnd || "07:00");
-          if (d.themeMode && themes[d.themeMode]) {
-            setThemeMode(d.themeMode);
-            if (!localStorage.getItem("theme")) {
-              changeTheme(d.themeMode);
-            }
-          } else {
-            setThemeMode(d.themeMode || "System Default");
-          }
-          setAccentColor(d.accentColor || customAccentColor || "#135bec");
-          setFontSize(d.fontSize || customFontSize || 1.0);
-          setDensity(d.density || "Default");
+          const nextTheme = d.themeMode && themes[d.themeMode] ? d.themeMode : "Classic";
+          setThemeMode(nextTheme);
+          setSelectedTheme(nextTheme);
+          const nextAccent = d.accentColor || "#135bec";
+          setAccentColor(nextAccent);
+          const nextFontSize = d.fontSize || 1.0;
+          setFontSize(nextFontSize);
+          const nextDensity = d.density || "Default";
+          setDensity(nextDensity);
           setLocalEmailsPerPage(emailsPerPage);
+
+          let nextWallpaper = normalizeWallpaperPreference(d.wallpaper);
+          if (d.wallpaper === undefined) {
+            try {
+              const wpRes = await settingsAPI.getWallpaper();
+              if (reqGen === settingsFetchGenRef.current && resolveAccountScopeEmail(user?.email) === reqEmail) {
+                nextWallpaper = normalizeWallpaperPreference(wpRes?.data?.wallpaper);
+              }
+            } catch { }
+          }
+          setSelectedWallpaper(nextWallpaper);
+
+          const accountKeyForSync = getAppearanceAccountKey({
+            userProfile: user,
+            activeEmail: reqEmail,
+          });
+          if (applyAppearanceState) {
+            applyAppearanceState(
+              {
+                themeMode: nextTheme,
+                accentColor: d.accentColor || null,
+                fontSize: nextFontSize,
+                density: nextDensity,
+                readingPaneMode: d.readingPaneMode || globalReadingPaneMode || "no_split",
+                wallpaper: nextWallpaper,
+              },
+              { accountKey: accountKeyForSync, persistCache: true }
+            );
+          }
           setTwoFactorEnabled(d.twoFactorEnabled ?? false);
           setBiometricsEnabled(d.biometricsEnabled ?? true);
           const lang = normalizeLang(d.language || currentLanguage || "en");
@@ -2012,59 +2088,115 @@ const Settings = () => {
     e.preventDefault();
     if (savingRef.current) return;
 
-    if (selectedTheme && themes[selectedTheme]) {
-      changeTheme(selectedTheme);
-    }
+    const canonicalWallpaper = normalizeWallpaperPreference(selectedWallpaper);
+    const nextThemeMode = selectedTheme && themes[selectedTheme] ? selectedTheme : (themeMode && themes[themeMode] ? themeMode : "Classic");
 
-    updateCustomAccentColor(accentColor);
-    updateCustomFontSize(fontSize);
-    setEmailsPerPageState(localEmailsPerPage);
-
-    if (setReadingPaneModeState) {
-      setReadingPaneModeState(readingPaneMode);
-    }
-
-    if (selectedWallpaper === null) {
-      clearBackgroundImage();
-    } else {
-      setBackgroundImage(selectedWallpaper);
-    }
-
-    await saveBackendSettings({
-      themeMode: selectedTheme || themeMode,
+    const savedOk = await saveBackendSettings({
+      themeMode: nextThemeMode,
       accentColor,
       fontSize,
       density,
-      readingPaneMode
+      readingPaneMode,
+      wallpaper: canonicalWallpaper || "default"
     });
+
+    if (!savedOk) {
+      return;
+    }
+
+    setEmailsPerPageState(localEmailsPerPage);
+
+    const accountKeyForSync = getAppearanceAccountKey({
+      userProfile: user,
+      activeEmail: activeAccountEmail,
+    });
+    if (applyAppearanceState) {
+      applyAppearanceState(
+        {
+          themeMode: nextThemeMode,
+          accentColor,
+          fontSize,
+          density,
+          readingPaneMode,
+          wallpaper: canonicalWallpaper,
+        },
+        { accountKey: accountKeyForSync, persistCache: true }
+      );
+    } else {
+      changeTheme(nextThemeMode);
+      updateCustomAccentColor(accentColor);
+      updateCustomFontSize(fontSize);
+      if (setReadingPaneModeState) {
+        setReadingPaneModeState(readingPaneMode);
+      }
+      if (canonicalWallpaper === null) {
+        clearBackgroundImage();
+      } else {
+        setBackgroundImage(canonicalWallpaper);
+      }
+    }
+    revokeUploadedWallpaperPreview();
   };
 
   const handleResetToDefault = async () => {
-    setSelectedWallpaper(null);
-    setCustomBgUrl("");
-    if (bgFileRef.current) bgFileRef.current.value = "";
-    clearBackgroundImage();
-    setSelectedTheme("Classic");
-    changeTheme("Classic");
-    setThemeMode("Classic");
-    setAccentColor("#135bec");
-    updateCustomAccentColor("#135bec");
-    setFontSize(1.0);
-    updateCustomFontSize(1.0);
-    setDensity("Default");
-    setLocalEmailsPerPage(20);
-    setEmailsPerPageState(20);
-    setReadingPaneMode("no_split");
-    if (setReadingPaneModeState) {
-      setReadingPaneModeState("no_split");
+    if (savingRef.current) return;
+
+    try {
+      await settingsAPI.resetWallpaper();
+    } catch (err) {
+      console.error("Reset wallpaper error:", err);
+      toast.error(err?.response?.data?.error || "Failed to reset wallpaper on server", { id: "wallpaper-toast", duration: 3000 });
+      return;
     }
-    await saveBackendSettings({
+
+    const savedOk = await saveBackendSettings({
       themeMode: "Classic",
       accentColor: "#135bec",
       fontSize: 1.0,
       density: "Default",
-      readingPaneMode: "no_split"
+      readingPaneMode: "no_split",
+      wallpaper: "default"
     });
+
+    if (!savedOk) {
+      return;
+    }
+
+    revokeUploadedWallpaperPreview();
+    setSelectedWallpaper(null);
+    setCustomBgUrl("");
+    if (bgFileRef.current) bgFileRef.current.value = "";
+    setSelectedTheme("Classic");
+    setThemeMode("Classic");
+    setAccentColor("#135bec");
+    setFontSize(1.0);
+    setDensity("Default");
+    setLocalEmailsPerPage(20);
+    setEmailsPerPageState(20);
+    setReadingPaneMode("no_split");
+
+    const accountKeyForSync = getAppearanceAccountKey({
+      userProfile: user,
+      activeEmail: activeAccountEmail,
+    });
+    if (applyAppearanceState) {
+      applyAppearanceState(
+        {
+          ...DEFAULT_APPEARANCE_PREFS,
+          accentColor: "#135bec",
+          wallpaper: null,
+        },
+        { accountKey: accountKeyForSync, persistCache: true }
+      );
+    } else {
+      clearBackgroundImage();
+      changeTheme("Classic");
+      updateCustomAccentColor("#135bec");
+      updateCustomFontSize(1.0);
+      if (setReadingPaneModeState) {
+        setReadingPaneModeState("no_split");
+      }
+    }
     toast.success("Appearance and background reset to default", { id: "wallpaper-toast", duration: 3000 });
   };
 
@@ -3218,17 +3350,20 @@ const Settings = () => {
                   <label className="text-sm font-semibold text-gray-700 dark:text-gray-300">{t("settings.background_wallpaper", "Background Wallpaper")}</label>
 
                   {/* Current background preview */}
-                  {selectedWallpaper && (
+                  {selectedWallpaper && resolvedWallpaperPreviewSrc && (
                     <div className="relative rounded-2xl overflow-hidden border h-40 shadow-sm" style={{ borderColor: theme.border }}>
                       <img
-                        src={selectedWallpaper}
+                        src={resolvedWallpaperPreviewSrc}
                         alt="Current background"
                         className="w-full h-full object-cover"
                       />
                       <div className="absolute inset-0 bg-black/20 flex items-center justify-center opacity-0 hover:opacity-100 transition-opacity">
                         <button
                           type="button"
-                          onClick={() => setSelectedWallpaper(null)}
+                          onClick={() => {
+                            revokeUploadedWallpaperPreview();
+                            setSelectedWallpaper(null);
+                          }}
                           className="px-4 py-2 text-sm font-bold rounded-xl bg-white/90 text-gray-800 hover:bg-white cursor-pointer shadow-lg transition-transform active:scale-95"
                         >
                           {t("settings.remove_background", "Remove Background")}
@@ -3297,30 +3432,54 @@ const Settings = () => {
                     ref={bgFileRef}
                     accept="image/*"
                     className="hidden"
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      if (bgFileRef.current) bgFileRef.current.value = "";
                       if (file.size > 5 * 1024 * 1024) {
                         toast.error("Image must be under 5MB", { id: "wallpaper-toast", duration: 3000 });
                         return;
                       }
-                      const reader = new FileReader();
-                      reader.onload = (ev) => {
-                        setSelectedWallpaper(ev.target.result);
+                      if (!file.type || !file.type.startsWith("image/")) {
+                        toast.error("Please select a valid image file", { id: "wallpaper-toast", duration: 3000 });
+                        return;
+                      }
+                      const reqEmail = activeAccountEmail;
+                      try {
+                        setUploadingWallpaper(true);
+                        const fd = new FormData();
+                        fd.append("file", file);
+                        const uploadRes = await settingsAPI.uploadWallpaper(fd);
+                        if (resolveAccountScopeEmail(user?.email) !== reqEmail) {
+                          return;
+                        }
+                        const serverWallpaperUrl = uploadRes?.data?.wallpaperUrl || uploadRes?.data?.wallpaper;
+                        if (!serverWallpaperUrl) {
+                          throw new Error("Server did not return wallpaper URL");
+                        }
+                        revokeUploadedWallpaperPreview();
+                        const localObjUrl = URL.createObjectURL(file);
+                        uploadedPreviewUrlRef.current = localObjUrl;
+                        setUploadedWallpaperPreview({ source: serverWallpaperUrl, objectUrl: localObjUrl });
+                        setSelectedWallpaper(serverWallpaperUrl);
                         toast.success("Background image uploaded and selected (click Save Layout Settings to apply)", { id: "wallpaper-toast", duration: 3000 });
-                      };
-                      reader.readAsDataURL(file);
-                      if (bgFileRef.current) bgFileRef.current.value = "";
+                      } catch (err) {
+                        console.error("Wallpaper upload error:", err);
+                        toast.error(err?.response?.data?.error || "Failed to upload wallpaper image", { id: "wallpaper-toast", duration: 3000 });
+                      } finally {
+                        setUploadingWallpaper(false);
+                      }
                     }}
                   />
                   <div className="flex items-center gap-3 flex-wrap">
                     <button
                       type="button"
+                      disabled={uploadingWallpaper}
                       onClick={() => bgFileRef.current?.click()}
-                      className="w-fit px-5 py-2.5 rounded-xl text-sm font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-all shadow-sm flex items-center gap-2"
+                      className="w-fit px-5 py-2.5 rounded-xl text-sm font-medium border cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-all shadow-sm flex items-center gap-2 disabled:opacity-50"
                       style={{ borderColor: theme.border, color: theme.text }}
                     >
-                      <MdFileUpload size={18} /> {t("settings.upload_from_device", "Upload from device")}
+                      <MdFileUpload size={18} /> {uploadingWallpaper ? "Uploading..." : t("settings.upload_from_device", "Upload from device")}
                     </button>
                     <button
                       type="button"

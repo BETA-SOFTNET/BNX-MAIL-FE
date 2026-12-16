@@ -1,10 +1,22 @@
-import { settingsAPI, mailAPI, isSessionInvalidated } from "../services/api";
+import { settingsAPI, mailAPI, userAPI, isSessionInvalidated } from "../services/api";
 import { getAccessToken, getActiveEmail, getUserProfile, isAuthRoute, isJwtExpired } from "../utils/tokenStorage";
 import {
   normalizeSystemLabelPrefsMap,
   mergeBackendSystemLabelSettings,
   writeUserScopedJson
 } from "../utils/labelPreferences";
+import {
+  DEFAULT_APPEARANCE_PREFS,
+  getAppearanceAccountKey,
+  normalizeWallpaperPreference,
+  isProtectedServerWallpaperUrl,
+  extractAppearanceFromSettingsDto,
+  readCachedAppearanceForAccount,
+  writeCachedAppearanceForAccount,
+  clearLegacyGlobalAppearanceStorage,
+  shouldAcceptAppearanceResponse,
+  shouldReactToAppearanceStorageEvent,
+} from "../utils/appearanceSettings";
 import React, {
   createContext,
   useContext,
@@ -228,10 +240,46 @@ const writeStoredSidebarVisibilityPrefs = (prefs) => {
 };
 
 export const ThemeProvider = ({ children }) => {
-  const [currentThemeName, setCurrentThemeName] = useState("Classic");
-  const [backgroundImage, setBackgroundImageState] = useState(null);
+  const readActiveAccountKey = useCallback(() => {
+    if (typeof window === "undefined") return "";
+    return getAppearanceAccountKey({
+      userProfile: getUserProfile(),
+      activeEmail: getActiveEmail(),
+      token: getAccessToken(),
+    });
+  }, []);
+
+  const initialAccountKey =
+    typeof window !== "undefined"
+      ? getAppearanceAccountKey({
+          userProfile: getUserProfile(),
+          activeEmail: getActiveEmail(),
+          token: getAccessToken(),
+        })
+      : "";
+  const initialCachedAppearance = initialAccountKey
+    ? readCachedAppearanceForAccount(initialAccountKey)
+    : null;
+
+  const [currentThemeName, setCurrentThemeName] = useState(
+    () => (initialCachedAppearance?.themeMode && themes[initialCachedAppearance.themeMode]
+      ? initialCachedAppearance.themeMode
+      : DEFAULT_APPEARANCE_PREFS.themeMode)
+  );
+  const [wallpaperPreference, setWallpaperPreferenceState] = useState(
+    () => normalizeWallpaperPreference(initialCachedAppearance?.wallpaper)
+  );
+  const [backgroundImage, setBackgroundImageState] = useState(() => {
+    const wp = normalizeWallpaperPreference(initialCachedAppearance?.wallpaper);
+    return wp && !isProtectedServerWallpaperUrl(wp) ? wp : null;
+  });
   const [dynamicTextColor, setDynamicTextColor] = useState(null);
-  const [readingPaneMode, setReadingPaneMode] = useState("no_split");
+  const [readingPaneMode, setReadingPaneMode] = useState(
+    () => initialCachedAppearance?.readingPaneMode || DEFAULT_APPEARANCE_PREFS.readingPaneMode
+  );
+  const [density, setDensityState] = useState(
+    () => initialCachedAppearance?.density || DEFAULT_APPEARANCE_PREFS.density
+  );
   const [isLandscapeImage, setIsLandscapeImage] = useState(true);
   const [emailsPerPage, setEmailsPerPage] = useState(() => {
     try {
@@ -241,8 +289,177 @@ export const ThemeProvider = ({ children }) => {
     } catch { }
     return 20;
   });
-  const [customAccentColor, setCustomAccentColor] = useState(null);
-  const [customFontSize, setCustomFontSize] = useState(1.0);
+  const [customAccentColor, setCustomAccentColor] = useState(
+    () => initialCachedAppearance?.accentColor || DEFAULT_APPEARANCE_PREFS.accentColor
+  );
+  const [customFontSize, setCustomFontSize] = useState(
+    () => initialCachedAppearance?.fontSize || DEFAULT_APPEARANCE_PREFS.fontSize
+  );
+
+  const activeAccountKeyRef = useRef(initialAccountKey);
+  const appearanceSeqRef = useRef(0);
+  const activeWallpaperBlobUrlRef = useRef(null);
+  const appearanceRef = useRef({
+    themeMode: currentThemeName,
+    accentColor: customAccentColor,
+    fontSize: customFontSize,
+    density,
+    readingPaneMode,
+    wallpaper: wallpaperPreference,
+  });
+  appearanceRef.current = {
+    themeMode: currentThemeName,
+    accentColor: customAccentColor,
+    fontSize: customFontSize,
+    density,
+    readingPaneMode,
+    wallpaper: wallpaperPreference,
+  };
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    if (activeWallpaperBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(activeWallpaperBlobUrlRef.current);
+      } catch { }
+      activeWallpaperBlobUrlRef.current = null;
+    }
+  }, []);
+
+  const resolveAndSetRenderableWallpaper = useCallback(async (canonicalWallpaper, reqSeq, expectedAccountKey, expectedToken) => {
+    const normalized = normalizeWallpaperPreference(canonicalWallpaper);
+    if (!normalized) {
+      revokeActiveBlobUrl();
+      setBackgroundImageState(null);
+      return;
+    }
+
+    if (!isProtectedServerWallpaperUrl(normalized)) {
+      revokeActiveBlobUrl();
+      setBackgroundImageState(normalized);
+      return;
+    }
+
+    if (typeof window === "undefined" || isAuthRoute() || isSessionInvalidated()) {
+      return;
+    }
+
+    try {
+      const res = await settingsAPI.getWallpaperFile(normalized);
+      if (
+        !shouldAcceptAppearanceResponse({
+          startedAccountKey: expectedAccountKey,
+          currentAccountKey: readActiveAccountKey(),
+          startedToken: expectedToken,
+          currentToken: getAccessToken(),
+          reqSeq,
+          latestSeq: appearanceSeqRef.current,
+        })
+      ) {
+        return;
+      }
+      if (res?.data instanceof Blob && res.data.size > 0) {
+        const objectUrl = URL.createObjectURL(res.data);
+        revokeActiveBlobUrl();
+        activeWallpaperBlobUrlRef.current = objectUrl;
+        setBackgroundImageState(objectUrl);
+      }
+    } catch (err) {
+      // Do not replace with another user's wallpaper on transient fetch error
+      if (err?.response?.status === 403 || err?.response?.status === 404) {
+        revokeActiveBlobUrl();
+        setBackgroundImageState(null);
+      }
+    }
+  }, [readActiveAccountKey, revokeActiveBlobUrl]);
+
+  const applyAppearanceState = useCallback((prefs, { accountKey = null, persistCache = true } = {}) => {
+    const clean = {
+      themeMode: prefs?.themeMode && themes[prefs.themeMode]
+        ? prefs.themeMode
+        : DEFAULT_APPEARANCE_PREFS.themeMode,
+      accentColor: prefs?.accentColor || null,
+      fontSize: Number(prefs?.fontSize) > 0 ? Number(prefs.fontSize) : DEFAULT_APPEARANCE_PREFS.fontSize,
+      density: prefs?.density || DEFAULT_APPEARANCE_PREFS.density,
+      readingPaneMode: prefs?.readingPaneMode || DEFAULT_APPEARANCE_PREFS.readingPaneMode,
+      wallpaper: normalizeWallpaperPreference(prefs?.wallpaper),
+    };
+
+    const targetAccountKey = accountKey !== null ? accountKey : readActiveAccountKey();
+    activeAccountKeyRef.current = targetAccountKey;
+
+    setCurrentThemeName(clean.themeMode);
+    setCustomAccentColor(clean.accentColor);
+    setCustomFontSize(clean.fontSize);
+    if (typeof document !== "undefined") {
+      document.documentElement.style.fontSize = clean.fontSize && clean.fontSize !== 1.0
+        ? `${clean.fontSize * 17.6}px`
+        : "";
+    }
+    setDensityState(clean.density);
+    setReadingPaneMode(clean.readingPaneMode);
+    setWallpaperPreferenceState(clean.wallpaper);
+
+    if (persistCache && targetAccountKey) {
+      writeCachedAppearanceForAccount(targetAccountKey, clean);
+    }
+
+    const reqSeq = ++appearanceSeqRef.current;
+    resolveAndSetRenderableWallpaper(clean.wallpaper, reqSeq, targetAccountKey, getAccessToken());
+  }, [readActiveAccountKey, resolveAndSetRenderableWallpaper]);
+
+  const syncAppearanceFromServer = useCallback(async () => {
+    if (typeof window === "undefined" || isAuthRoute() || isSessionInvalidated()) return null;
+    const tokenAtStart = getAccessToken();
+    const accountKeyAtStart = readActiveAccountKey();
+    if (!tokenAtStart || isJwtExpired(tokenAtStart) || !accountKeyAtStart) return null;
+
+    const reqSeq = ++appearanceSeqRef.current;
+    try {
+      const res = await userAPI.getSettings();
+      if (
+        !shouldAcceptAppearanceResponse({
+          startedAccountKey: accountKeyAtStart,
+          currentAccountKey: readActiveAccountKey(),
+          startedToken: tokenAtStart,
+          currentToken: getAccessToken(),
+          reqSeq,
+          latestSeq: appearanceSeqRef.current,
+        })
+      ) {
+        return null;
+      }
+
+      const rawDto = res?.data?.data || res?.data || {};
+      let resolvedWallpaper = rawDto.wallpaper;
+      if (resolvedWallpaper === undefined || resolvedWallpaper === null) {
+        try {
+          const wpRes = await settingsAPI.getWallpaper();
+          if (
+            !shouldAcceptAppearanceResponse({
+              startedAccountKey: accountKeyAtStart,
+              currentAccountKey: readActiveAccountKey(),
+              startedToken: tokenAtStart,
+              currentToken: getAccessToken(),
+              reqSeq,
+              latestSeq: appearanceSeqRef.current,
+            })
+          ) {
+            return null;
+          }
+          resolvedWallpaper = wpRes?.data?.wallpaper;
+        } catch { }
+      }
+
+      const parsed = extractAppearanceFromSettingsDto(
+        { ...rawDto, wallpaper: resolvedWallpaper },
+        Object.keys(themes)
+      );
+      applyAppearanceState(parsed, { accountKey: accountKeyAtStart, persistCache: true });
+      return parsed;
+    } catch {
+      return null;
+    }
+  }, [readActiveAccountKey, applyAppearanceState]);
   
   const [sidebarPreferences, setSidebarPreferencesState] = useState(() => readStoredSidebarPrefs());
 
@@ -292,20 +509,51 @@ export const ThemeProvider = ({ children }) => {
     }
   }, []);
 
-  // Global listener for cross-component preference synchronization
+  // Global listener for cross-component & account-isolated preference synchronization
   useEffect(() => {
     const handleGlobalPrefsSync = (e) => {
       try {
+        if (e?.type === "storage") {
+          const currentAccountKey = readActiveAccountKey();
+          if (
+            shouldReactToAppearanceStorageEvent({
+              eventKey: e.key,
+              currentAccountKey,
+            })
+          ) {
+            const cached = readCachedAppearanceForAccount(currentAccountKey);
+            if (cached) {
+              applyAppearanceState(cached, { accountKey: currentAccountKey, persistCache: false });
+            }
+          }
+          // Only update sidebar prefs from storage events belonging to THIS tab's active email
+          const activeEmail = (getActiveEmail() || "").trim().toLowerCase();
+          if (e.key && activeEmail && e.key.toLowerCase().includes(activeEmail)) {
+            setSidebarPreferencesState(readStoredSidebarPrefs());
+            setCustomLabelPreferencesState(readStoredCustomPrefs());
+            applySidebarVisibilityState(readStoredSidebarVisibilityPrefs());
+            setLabelPrefsVersion((v) => v + 1);
+          }
+          return;
+        }
+
         if (e?.detail?.accountChanged) {
           syncSeqRef.current += 1;
           setSidebarPreferencesState(readStoredSidebarPrefs());
           setCustomLabelPreferencesState(readStoredCustomPrefs());
           applySidebarVisibilityState(readStoredSidebarVisibilityPrefs());
           setLabelPrefsVersion((v) => v + 1);
+
+          const nextAccountKey = readActiveAccountKey();
+          activeAccountKeyRef.current = nextAccountKey;
+          const cachedAppearance = readCachedAppearanceForAccount(nextAccountKey) || DEFAULT_APPEARANCE_PREFS;
+          applyAppearanceState(cachedAppearance, { accountKey: nextAccountKey, persistCache: false });
+
           if (!isAuthRoute() && !isSessionInvalidated()) {
             const tok = getAccessToken();
             if (tok && !isJwtExpired(tok)) {
               syncSystemLabelSettingsFromServer();
+              syncAppearanceFromServer();
             }
           }
           return;
@@ -336,27 +584,61 @@ export const ThemeProvider = ({ children }) => {
       } catch (err) {}
     };
 
+    const handleAccountChanged = () => {
+      const nextAccountKey = readActiveAccountKey();
+      const prevAccountKey = activeAccountKeyRef.current;
+      activeAccountKeyRef.current = nextAccountKey;
+      if (nextAccountKey !== prevAccountKey) {
+        const cached = readCachedAppearanceForAccount(nextAccountKey) || DEFAULT_APPEARANCE_PREFS;
+        applyAppearanceState(cached, { accountKey: nextAccountKey, persistCache: false });
+      }
+      if (!isAuthRoute() && !isSessionInvalidated()) {
+        const tok = getAccessToken();
+        if (tok && !isJwtExpired(tok)) {
+          syncAppearanceFromServer();
+        }
+      }
+    };
+
+    const handleSessionCleared = () => {
+      appearanceSeqRef.current += 1;
+      activeAccountKeyRef.current = "";
+      revokeActiveBlobUrl();
+      setBackgroundImageState(null);
+      setWallpaperPreferenceState(null);
+      setCurrentThemeName(DEFAULT_APPEARANCE_PREFS.themeMode);
+      setCustomAccentColor(DEFAULT_APPEARANCE_PREFS.accentColor);
+      setCustomFontSize(DEFAULT_APPEARANCE_PREFS.fontSize);
+      setDensityState(DEFAULT_APPEARANCE_PREFS.density);
+      setReadingPaneMode(DEFAULT_APPEARANCE_PREFS.readingPaneMode);
+      if (typeof document !== "undefined") {
+        document.documentElement.style.fontSize = "";
+      }
+    };
+
     window.addEventListener("bnx-label-prefs-changed", handleGlobalPrefsSync);
     window.addEventListener("storage", handleGlobalPrefsSync);
+    window.addEventListener("bnx-account-changed", handleAccountChanged);
+    window.addEventListener("bnx-session-ended", handleSessionCleared);
+    window.addEventListener("bnx-external-logout", handleSessionCleared);
+    window.addEventListener("bnx-session-expired", handleSessionCleared);
     return () => {
       window.removeEventListener("bnx-label-prefs-changed", handleGlobalPrefsSync);
       window.removeEventListener("storage", handleGlobalPrefsSync);
+      window.removeEventListener("bnx-account-changed", handleAccountChanged);
+      window.removeEventListener("bnx-session-ended", handleSessionCleared);
+      window.removeEventListener("bnx-external-logout", handleSessionCleared);
+      window.removeEventListener("bnx-session-expired", handleSessionCleared);
     };
-  }, [applySidebarVisibilityState]);
+  }, [applySidebarVisibilityState, readActiveAccountKey, applyAppearanceState, syncAppearanceFromServer, syncSystemLabelSettingsFromServer, revokeActiveBlobUrl]);
 
-  // Load theme + background on first mount
+  // Clear legacy shared appearance keys and hydrate account-specific settings from backend
   useEffect(() => {
-    const savedTheme = localStorage.getItem("theme");
-    if (savedTheme && themes[savedTheme]) {
-      setCurrentThemeName(savedTheme);
-    }
-    const savedBg = localStorage.getItem("bnx_bg_image");
-    if (savedBg) {
-      setBackgroundImageState(savedBg);
-    }
-    const savedReadingPane = localStorage.getItem("bnx_reading_pane");
-    if (savedReadingPane) {
-      setReadingPaneMode(savedReadingPane);
+    clearLegacyGlobalAppearanceStorage();
+    const accountKey = readActiveAccountKey();
+    const cached = accountKey ? readCachedAppearanceForAccount(accountKey) : null;
+    if (cached) {
+      applyAppearanceState(cached, { accountKey, persistCache: false });
     }
     const savedEmailsPerPage = localStorage.getItem("bnx_emails_per_page");
     if (savedEmailsPerPage) {
@@ -372,16 +654,12 @@ export const ThemeProvider = ({ children }) => {
       const tok = getAccessToken();
       if (tok && !isJwtExpired(tok)) {
         syncSystemLabelSettingsFromServer();
+        syncAppearanceFromServer();
       }
     }
-    const savedAccent = localStorage.getItem("bnx_accent_color");
-    if (savedAccent) setCustomAccentColor(savedAccent);
-    const savedFontSize = localStorage.getItem("bnx_font_size");
-    if (savedFontSize) {
-      const parsed = parseFloat(savedFontSize);
-      setCustomFontSize(parsed);
-      document.documentElement.style.fontSize = `${parsed * 17.6}px`;
-    }
+    return () => {
+      revokeActiveBlobUrl();
+    };
   }, []);
 
   // Calculate brightness of background image to determine font color
@@ -426,41 +704,52 @@ export const ThemeProvider = ({ children }) => {
     };
   }, [backgroundImage]);
 
-  // Sync theme changes
+  // Sync Tailwind dark mode class without writing shared global localStorage
   useEffect(() => {
-    const theme = themes[currentThemeName];
-    localStorage.setItem("theme", currentThemeName);
-
-    // Tailwind dark mode sync
+    const theme = themes[currentThemeName] || themes.Classic;
     document.documentElement.classList.toggle(
       "dark",
       theme.mode === "dark"
     );
   }, [currentThemeName]);
 
+  const updateScopedAppearance = useCallback((patch) => {
+    const accountKey = readActiveAccountKey();
+    const next = {
+      ...appearanceRef.current,
+      ...patch,
+    };
+    appearanceRef.current = next;
+    if (accountKey) {
+      writeCachedAppearanceForAccount(accountKey, next);
+    }
+  }, [readActiveAccountKey]);
+
   const changeTheme = (themeName) => {
     if (themes[themeName]) {
       setCurrentThemeName(themeName);
+      updateScopedAppearance({ themeMode: themeName });
     }
   };
 
   const setBackgroundImage = (url) => {
-    setBackgroundImageState(url);
-    if (url) {
-      localStorage.setItem("bnx_bg_image", url);
-    } else {
-      localStorage.removeItem("bnx_bg_image");
-    }
+    const normalized = normalizeWallpaperPreference(url);
+    setWallpaperPreferenceState(normalized);
+    updateScopedAppearance({ wallpaper: normalized });
+    const reqSeq = ++appearanceSeqRef.current;
+    resolveAndSetRenderableWallpaper(normalized, reqSeq, readActiveAccountKey(), getAccessToken());
   };
 
   const clearBackgroundImage = () => {
+    setWallpaperPreferenceState(null);
+    revokeActiveBlobUrl();
     setBackgroundImageState(null);
-    localStorage.removeItem("bnx_bg_image");
+    updateScopedAppearance({ wallpaper: null });
   };
 
   const setReadingPaneModeState = (mode) => {
     setReadingPaneMode(mode);
-    localStorage.setItem("bnx_reading_pane", mode);
+    updateScopedAppearance({ readingPaneMode: mode });
   };
 
   const setEmailsPerPageState = (count) => {
@@ -472,17 +761,16 @@ export const ThemeProvider = ({ children }) => {
 
   const updateCustomAccentColor = (color) => {
     setCustomAccentColor(color);
-    if (color) localStorage.setItem("bnx_accent_color", color);
-    else localStorage.removeItem("bnx_accent_color");
+    updateScopedAppearance({ accentColor: color || null });
   };
 
   const updateCustomFontSize = (size) => {
-    setCustomFontSize(size);
-    if (size) {
-      localStorage.setItem("bnx_font_size", size.toString());
-      document.documentElement.style.fontSize = `${size * 17.6}px`;
+    const parsed = Number(size) || 1.0;
+    setCustomFontSize(parsed);
+    updateScopedAppearance({ fontSize: parsed });
+    if (parsed && parsed !== 1.0) {
+      document.documentElement.style.fontSize = `${parsed * 17.6}px`;
     } else {
-      localStorage.removeItem("bnx_font_size");
       document.documentElement.style.fontSize = '';
     }
   };
@@ -575,8 +863,13 @@ export const ThemeProvider = ({ children }) => {
         changeTheme,
         themeNames: Object.keys(themes),
         backgroundImage,
+        wallpaperPreference,
         setBackgroundImage,
         clearBackgroundImage,
+        applyAppearanceState,
+        syncAppearanceFromServer,
+        density,
+        setDensityState,
         dynamicTextColor,
         isLandscapeImage,
         readingPaneMode,
@@ -631,9 +924,14 @@ export const useTheme = () => {
       saveLabelVisibilityPreferences: () => {},
       refreshSystemLabelSettings: async () => null,
       backgroundImage: '',
+      wallpaperPreference: null,
       changeTheme: () => {},
       setBackgroundImage: () => {},
       clearBackgroundImage: () => {},
+      applyAppearanceState: () => {},
+      syncAppearanceFromServer: async () => null,
+      density: 'Default',
+      setDensityState: () => {},
       setReadingPaneModeState: () => {},
       setEmailsPerPageState: () => {},
       updateCustomAccentColor: () => {},

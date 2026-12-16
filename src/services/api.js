@@ -1662,7 +1662,12 @@ export const settingsAPI = {
     updateTextStyle: (data) => api.put(API_ENDPOINTS.SETTINGS?.TEXT_STYLE || '/api/settings/text-style', data),
     getWallpaper: () => api.get('/api/settings/wallpaper'),
     updateWallpaper: (wallpaper) => api.put('/api/settings/wallpaper', { wallpaper }),
+    uploadWallpaper: (formData) => api.post('/api/settings/wallpaper/upload', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' }
+    }),
+    getWallpaperFile: (url) => api.get(url, { responseType: 'blob' }),
     resetWallpaper: () => api.post('/api/settings/wallpaper/reset'),
+    deleteWallpaper: () => api.delete('/api/settings/wallpaper'),
 };
 
 // Blocked Contacts API Service
