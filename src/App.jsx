@@ -18,6 +18,7 @@ const ForgotPassword = lazyRetry(() => import("./pages/ForgotPassword"), "Forgot
 const CreateMailbox = lazyRetry(() => import("./pages/CreateMailbox"), "CreateMailbox");
 const Terms = lazyRetry(() => import("./pages/Terms"), "Terms");
 const Privacy = lazyRetry(() => import("./pages/Privacy"), "Privacy");
+const DeleteAccount = lazyRetry(() => import("./pages/DeleteAccount"), "DeleteAccount");
 const VerifyDomain = lazyRetry(() => import("./pages/VerifyDomain"), "VerifyDomain");
 const Maintenance = lazyRetry(() => import("./pages/Maintenance"), "Maintenance");
 const StorageManagement = lazyRetry(() => import("./pages/StorageManagement"), "StorageManagement");
@@ -178,6 +179,7 @@ const App = () => (
                   <Route path="/create-mailbox" element={<CreateMailbox />} />
                   <Route path="/terms" element={<Terms />} />
                   <Route path="/privacy" element={<Privacy />} />
+                  <Route path="/delete-account" element={<DeleteAccount />} />
                   <Route path="/verify-domain" element={<VerifyDomain />} />
                   <Route path="/maintenance" element={<Maintenance />} />
 
