@@ -201,7 +201,7 @@ const SignupBusiness = () => {
 
     const handleSecondarySubmit = (e) => {
         e.preventDefault();
-        if (!formData.ownerFirstName || !formData.ownerLastName || !formData.businessName || !formData.registrationNumber) {
+        if (!formData.ownerFirstName || !formData.ownerLastName || !formData.businessName) {
             setError('All fields are required.');
             return;
         }
@@ -468,14 +468,6 @@ const SignupBusiness = () => {
                         placeholder="Business Name"
                         value={formData.businessName}
                         onChange={(e) => updateFormData({ businessName: e.target.value })}
-                        required
-                        className="w-full px-4 py-2.5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none dark:text-white"
-                    />
-                    <input
-                        type="text"
-                        placeholder="Business ID Number"
-                        value={formData.registrationNumber}
-                        onChange={(e) => updateFormData({ registrationNumber: e.target.value })}
                         required
                         className="w-full px-4 py-2.5 bg-white dark:bg-slate-700 border border-gray-200 dark:border-slate-600 rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none dark:text-white"
                     />
