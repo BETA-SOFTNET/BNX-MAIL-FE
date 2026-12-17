@@ -218,7 +218,9 @@ const SignupMobileVerify = () => {
                             Mobile Number
                         </label>
                         <PhoneInput
-                            country={'us'}
+                            country={'in'}
+                            onlyCountries={['in']}
+                            countryCodeEditable={false}
                             value={formData.mobileNumber}
                             onChange={(phone) => {
                                 setError('');
@@ -228,7 +230,7 @@ const SignupMobileVerify = () => {
                                     mobileOtp: ''
                                 });
                             }}
-                            enableSearch={true}
+                            enableSearch={false}
                             containerClass="!w-full"
                             inputClass="!w-full !px-4 !py-3 !pl-[50px] !bg-gray-50 dark:!bg-slate-700 !border !border-gray-200 dark:!border-slate-600 !rounded-xl focus:!ring-2 focus:!ring-indigo-500 !outline-none dark:!text-white !h-[50px] !text-base"
                             buttonClass="!bg-transparent !border-none !left-1"
