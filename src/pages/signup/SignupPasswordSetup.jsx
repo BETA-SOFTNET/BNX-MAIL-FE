@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSignup } from '../../context/SignupContext';
 import { authAPI, emailAPI } from '../../services/api';
-import { MdVisibility, MdVisibilityOff } from 'react-icons/md';
+import { MdVisibility, MdVisibilityOff, MdCheck, MdClose } from 'react-icons/md';
 import toast from 'react-hot-toast';
 
 
@@ -19,15 +19,74 @@ const SignupPasswordSetup = () => {
     const [showPassword, setShowPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
+    const password = formData.password || '';
+    const confirmPassword = formData.confirmPassword || '';
+
+    const passwordRules = [
+        { key: 'length', label: 'Minimum 8 characters', met: password.length >= 8 },
+        { key: 'uppercase', label: 'At least one uppercase letter', met: /[A-Z]/.test(password) },
+        { key: 'lowercase', label: 'At least one lowercase letter', met: /[a-z]/.test(password) },
+        { key: 'number', label: 'At least one number', met: /[0-9]/.test(password) },
+        { key: 'special', label: 'At least one special character', met: /[^A-Za-z0-9\s]/.test(password) },
+        { key: 'noSpaces', label: 'No spaces', met: password.length > 0 && !/\s/.test(password) },
+    ];
+
+    const allPasswordRulesMet = passwordRules.every((rule) => rule.met);
+    const positiveMetCount = passwordRules
+        .filter((rule) => rule.key !== 'noSpaces' && rule.met)
+        .length;
+    const hasSpaces = /\s/.test(password);
+
+    const strengthInfo = (() => {
+        if (!password) {
+            return { label: '', bars: 0, textClass: '', barClass: '' };
+        }
+        if (hasSpaces || positiveMetCount <= 2) {
+            return {
+                label: 'Weak',
+                bars: 1,
+                textClass: 'text-red-600 dark:text-red-400',
+                barClass: 'bg-red-500',
+            };
+        }
+        if (positiveMetCount <= 4) {
+            return {
+                label: 'Medium',
+                bars: 2,
+                textClass: 'text-amber-600 dark:text-amber-400',
+                barClass: 'bg-amber-500',
+            };
+        }
+        if (password.length >= 12) {
+            return {
+                label: 'Very Strong',
+                bars: 4,
+                textClass: 'text-emerald-600 dark:text-emerald-400',
+                barClass: 'bg-emerald-600',
+            };
+        }
+        return {
+            label: 'Strong',
+            bars: 3,
+            textClass: 'text-blue-600 dark:text-blue-400',
+            barClass: 'bg-blue-500',
+        };
+    })();
+
+    const hasConfirmInput = confirmPassword.length > 0;
+    const passwordsMatch = Boolean(password && hasConfirmInput && password === confirmPassword);
+    const passwordsMismatch = Boolean(hasConfirmInput && password !== confirmPassword);
+    const canSubmit = allPasswordRulesMet && passwordsMatch && !loading;
+
     const handleSubmit = async (e) => {
         e.preventDefault();
         setFieldErrors({ password: '', confirmPassword: '', general: '' });
 
         const errors = {};
-        if (!formData.password || formData.password.length < 8) {
-            errors.password = 'Password must be at least 8 characters';
+        if (!allPasswordRulesMet) {
+            errors.password = 'Please satisfy all password requirements';
         }
-        if (formData.password !== formData.confirmPassword) {
+        if (!passwordsMatch) {
             errors.confirmPassword = 'Passwords do not match';
         }
 
@@ -177,6 +236,51 @@ const SignupPasswordSetup = () => {
                             {fieldErrors.password}
                         </p>
                     )}
+
+                    {password.length > 0 && (
+                        <div className="mt-2.5 space-y-2">
+                            {/* Live Password Strength Indicator */}
+                            <div className="space-y-1">
+                                <div className="flex items-center justify-between text-xs">
+                                    <span className="font-medium text-gray-500 dark:text-slate-400">Password strength</span>
+                                    <span className={`font-semibold ${strengthInfo.textClass}`}>{strengthInfo.label}</span>
+                                </div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                    {[1, 2, 3, 4].map((step) => (
+                                        <div
+                                            key={step}
+                                            className={`h-1.5 rounded-full transition-colors ${
+                                                step <= strengthInfo.bars
+                                                    ? strengthInfo.barClass
+                                                    : 'bg-gray-200 dark:bg-slate-600'
+                                            }`}
+                                        />
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* Live Password Requirements Checklist */}
+                            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                                {passwordRules.map((rule) => (
+                                    <li
+                                        key={rule.key}
+                                        className={`flex items-center gap-1.5 text-xs font-medium ${
+                                            rule.met
+                                                ? 'text-emerald-600 dark:text-emerald-400'
+                                                : 'text-red-500 dark:text-red-400'
+                                        }`}
+                                    >
+                                        {rule.met ? (
+                                            <MdCheck size={14} className="shrink-0" />
+                                        ) : (
+                                            <MdClose size={14} className="shrink-0" />
+                                        )}
+                                        <span>{rule.label}</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        </div>
+                    )}
                 </div>
                 
                 <div>
@@ -186,14 +290,18 @@ const SignupPasswordSetup = () => {
                     <div className="relative flex items-center">
                         <input
                             type={showConfirmPassword ? "text" : "password"}
-                            value={formData.confirmPassword}
+                            value={confirmPassword}
                             onChange={(e) => {
                                 setFieldErrors(prev => ({ ...prev, confirmPassword: '', general: '' }));
                                 updateFormData({ confirmPassword: e.target.value });
                             }}
                             required
                             className={`w-full px-4 py-3 pr-12 bg-gray-50 dark:bg-slate-700 border ${
-                                fieldErrors.confirmPassword ? 'border-red-500 ring-1 ring-red-500' : 'border-gray-200 dark:border-slate-600 focus:ring-2 focus:ring-indigo-500'
+                                fieldErrors.confirmPassword || passwordsMismatch
+                                    ? 'border-red-500 ring-1 ring-red-500'
+                                    : passwordsMatch
+                                    ? 'border-emerald-500 ring-1 ring-emerald-500'
+                                    : 'border-gray-200 dark:border-slate-600 focus:ring-2 focus:ring-indigo-500'
                             } rounded-xl outline-none dark:text-white transition-all`}
                         />
                         <button
@@ -206,9 +314,16 @@ const SignupPasswordSetup = () => {
                             {showConfirmPassword ? <MdVisibilityOff size={20} /> : <MdVisibility size={20} />}
                         </button>
                     </div>
-                    {fieldErrors.confirmPassword && (
+                    {(fieldErrors.confirmPassword || passwordsMismatch) && (
                         <p className="text-red-600 dark:text-red-400 text-xs font-medium mt-1.5 flex items-center gap-1">
-                            {fieldErrors.confirmPassword}
+                            <MdClose size={14} className="shrink-0" />
+                            <span>{fieldErrors.confirmPassword || 'Passwords do not match'}</span>
+                        </p>
+                    )}
+                    {!fieldErrors.confirmPassword && passwordsMatch && (
+                        <p className="text-emerald-600 dark:text-emerald-400 text-xs font-medium mt-1.5 flex items-center gap-1">
+                            <MdCheck size={14} className="shrink-0" />
+                            <span>Passwords match</span>
                         </p>
                     )}
                 </div>
@@ -223,8 +338,8 @@ const SignupPasswordSetup = () => {
                     </button>
                     <button
                         type="submit"
-                        disabled={loading}
-                        className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-lg hover:shadow-xl transition-all hover:-translate-y-0.5 disabled:opacity-50"
+                        disabled={!canSubmit}
+                        className="px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-bold rounded-xl shadow-lg hover:shadow-xl transition-all hover:-translate-y-0.5 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:hover:shadow-lg"
                     >
                         {loading ? 'Creating Account...' : 'Complete Setup'}
                     </button>
