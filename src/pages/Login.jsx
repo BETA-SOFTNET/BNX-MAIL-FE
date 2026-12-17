@@ -380,6 +380,11 @@ const Login = () => {
                                         Create one for free
                                     </Link>
                                 </div>
+                                <div className="pt-2 text-center text-xs text-gray-500 dark:text-slate-400">
+                                    <Link to="/delete-account" className="hover:text-red-600 dark:hover:text-red-400 hover:underline transition-colors">
+                                        Request Account &amp; Data Deletion
+                                    </Link>
+                                </div>
                             </div>
                         </motion.form>
                     )}

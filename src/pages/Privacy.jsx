@@ -1,4 +1,4 @@
-﻿import React from "react";
+import React from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 
@@ -97,7 +97,13 @@ const Privacy = () => {
             <p>You have control over your data:</p>
             <ul className="list-disc pl-6 space-y-2 mt-4">
               <li><strong>Access & Update:</strong> You can view and edit your profile information in the app settings.</li>
-              <li><strong>Account Deletion:</strong> You may request to delete your account at any time, which will remove your data from our active systems.</li>
+              <li>
+                <strong>Account Deletion:</strong> You may{' '}
+                <Link to="/delete-account" className="text-blue-600 dark:text-blue-400 hover:underline font-medium">
+                  request to delete your account
+                </Link>{' '}
+                at any time, which will remove your data from our active systems.
+              </li>
               <li><strong>Opt-Out:</strong> You can manage notification preferences and biometric settings within the application.</li>
             </ul>
           </section>
