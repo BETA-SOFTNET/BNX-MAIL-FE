@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useSignup } from '../../context/SignupContext';
 import { authAPI } from '../../services/api';
@@ -31,6 +31,34 @@ const SignupMobileVerify = () => {
     const [loading, setLoading] = useState(false);
     const [resending, setResending] = useState(false);
     const [error, setError] = useState(location.state?.mobileError || '');
+    const phoneWrapperRef = useRef(null);
+
+    useEffect(() => {
+        if (!formData.mobileNumber || !String(formData.mobileNumber).startsWith('+91')) {
+            const digits = String(formData.mobileNumber || '').replace(/\D/g, '').slice(0, 10);
+            updateFormData({ mobileNumber: '+91' + digits });
+        }
+    }, []);
+
+    useEffect(() => {
+        const wrapper = phoneWrapperRef.current;
+        if (!wrapper) return;
+
+        const blockNonIndiaSelection = (e) => {
+            const countryEl = e.target?.closest?.('.country');
+            if (countryEl && countryEl.getAttribute('data-country-code') !== 'in') {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        };
+
+        wrapper.addEventListener('mousedown', blockNonIndiaSelection, true);
+        wrapper.addEventListener('click', blockNonIndiaSelection, true);
+        return () => {
+            wrapper.removeEventListener('mousedown', blockNonIndiaSelection, true);
+            wrapper.removeEventListener('click', blockNonIndiaSelection, true);
+        };
+    }, [step]);
 
     useEffect(() => {
         if (location.state?.mobileError) {
@@ -44,16 +72,31 @@ const SignupMobileVerify = () => {
         setError('');
 
         const mobile = (formData.mobileNumber || '').trim();
-        if (!mobile || mobile === '+') {
+        const digitsOnly = mobile.replace(/\D/g, '');
+        const localDigits = digitsOnly.startsWith('91') ? digitsOnly.slice(2) : digitsOnly;
+
+        if (!localDigits) {
             const err = 'Mobile number is required';
             setError(err);
             toast.error(err);
             return;
         }
 
+        if (!/^[6-9]\d{9}$/.test(localDigits)) {
+            const err = 'Please enter a valid 10-digit Indian mobile number';
+            setError(err);
+            toast.error(err);
+            return;
+        }
+
+        const normalizedMobile = `+91${localDigits}`;
+        if (normalizedMobile !== mobile) {
+            updateFormData({ mobileNumber: normalizedMobile });
+        }
+
         setLoading(true);
         try {
-            const response = await authAPI.sendMobileOtp({ mobile });
+            const response = await authAPI.sendMobileOtp({ mobile: normalizedMobile });
 
             // Handle if backend returns 200 OK but success is false
             if (response.data && response.data.success === false) {
@@ -213,24 +256,51 @@ const SignupMobileVerify = () => {
 
             {step === 'MOBILE' ? (
                 <form onSubmit={handleSendOtp} className="space-y-4">
-                    <div>
+                    <div ref={phoneWrapperRef} className="bnx-india-only-phone relative">
+                        <style>{`
+                            .bnx-india-only-phone .country-list .country:not([data-country-code="in"]) {
+                                opacity: 0.45 !important;
+                                color: #9ca3af !important;
+                                cursor: not-allowed !important;
+                                background-color: transparent !important;
+                            }
+                            .bnx-india-only-phone .country-list .country:not([data-country-code="in"]) .dial-code {
+                                color: #9ca3af !important;
+                            }
+                            .bnx-india-only-phone .country-list .country[data-country-code="in"] {
+                                cursor: pointer !important;
+                                font-weight: 600;
+                            }
+                        `}</style>
                         <label className="block text-sm font-semibold text-gray-700 dark:text-slate-300 mb-1">
                             Mobile Number
                         </label>
                         <PhoneInput
                             country={'in'}
-                            onlyCountries={['in']}
                             countryCodeEditable={false}
-                            value={formData.mobileNumber}
-                            onChange={(phone) => {
+                            value={formData.mobileNumber || '+91'}
+                            onChange={(phone, countryData) => {
                                 setError('');
+                                if (countryData?.countryCode && countryData.countryCode !== 'in') {
+                                    const prevDigits = String(formData.mobileNumber || '').replace(/\D/g, '').replace(/^91/, '').slice(0, 10);
+                                    updateFormData({
+                                        mobileNumber: '+91' + prevDigits,
+                                    });
+                                    return;
+                                }
+                                const digits = String(phone || '').replace(/\D/g, '');
+                                const localDigits = (digits.startsWith('91') ? digits.slice(2) : digits).slice(0, 10);
                                 updateFormData({
-                                    mobileNumber: '+' + phone,
+                                    mobileNumber: '+91' + localDigits,
                                     mobileVerified: false,
                                     mobileOtp: ''
                                 });
                             }}
-                            enableSearch={false}
+                            inputProps={{
+                                inputMode: 'numeric',
+                                autoComplete: 'tel-national',
+                            }}
+                            enableSearch={true}
                             containerClass="!w-full"
                             inputClass="!w-full !px-4 !py-3 !pl-[50px] !bg-gray-50 dark:!bg-slate-700 !border !border-gray-200 dark:!border-slate-600 !rounded-xl focus:!ring-2 focus:!ring-indigo-500 !outline-none dark:!text-white !h-[50px] !text-base"
                             buttonClass="!bg-transparent !border-none !left-1"
