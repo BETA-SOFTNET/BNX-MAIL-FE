@@ -745,28 +745,6 @@ const Groups = () => {
                         >
                             All ({archivedChats.length + filteredArchivedMessages.length})
                         </button>
-                        <button
-                            type="button"
-                            onClick={() => setArchiveSourceFilter('COLAB')}
-                            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                                archiveSourceFilter === 'COLAB'
-                                    ? 'bg-blue-600 text-white shadow-xs'
-                                    : 'bg-white/60 dark:bg-gray-800/60 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/60'
-                            }`}
-                        >
-                            Colab Conversations ({archivedChats.length})
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setArchiveSourceFilter('MESSAGE')}
-                            className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
-                                archiveSourceFilter === 'MESSAGE'
-                                    ? 'bg-blue-600 text-white shadow-xs'
-                                    : 'bg-white/60 dark:bg-gray-800/60 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700/60'
-                            }`}
-                        >
-                            Messages ({filteredArchivedMessages.length})
-                        </button>
                     </div>
                 )}
             </div>
