@@ -28,7 +28,8 @@ import {
   mergeRecipientSuggestions,
   applyRecipientSuggestion,
   recordSentRecipient,
-  isValidEmailAddress
+  isValidEmailAddress,
+  normalizeRecipientList,
 } from "../utils/recipientSuggestions";
 
 
@@ -487,8 +488,24 @@ const ComposePage = () => {
     setError("");
     setSuccess("");
 
-    if (!formData.to) {
+    const toResult = normalizeRecipientList(formData.to, "", contacts);
+    const ccResult = normalizeRecipientList(formData.cc, "", contacts);
+    const bccResult = normalizeRecipientList(formData.bcc, "", contacts);
+
+    if (!toResult.recipientString && toResult.invalidEntries.length === 0) {
       setError("Recipient email is required");
+      return;
+    }
+    if (toResult.invalidEntries.length > 0) {
+      setError(`Invalid recipient email address: "${toResult.invalidEntries[0]}"`);
+      return;
+    }
+    if (ccResult.invalidEntries.length > 0) {
+      setError(`Invalid recipient email address: "${ccResult.invalidEntries[0]}"`);
+      return;
+    }
+    if (bccResult.invalidEntries.length > 0) {
+      setError(`Invalid recipient email address: "${bccResult.invalidEntries[0]}"`);
       return;
     }
 
@@ -512,7 +529,7 @@ const ComposePage = () => {
       );
 
       const payload = {
-        to: formData.to,
+        to: toResult.recipientString,
         subject: formData.subject,
         body: formData.body,
         isHtml: true,
@@ -522,8 +539,8 @@ const ComposePage = () => {
         starred: isStarredDraft,
       };
 
-      if (formData.cc) payload.cc = formData.cc;
-      if (formData.bcc) payload.bcc = formData.bcc;
+      if (ccResult.recipientString) payload.cc = ccResult.recipientString;
+      if (bccResult.recipientString) payload.bcc = bccResult.recipientString;
 
       const { undoDelay: effectiveUndoDelay } = buildUndoSendRequestMeta(DEFAULT_UNDO_SEND_DELAY_SECONDS);
 
@@ -533,9 +550,9 @@ const ComposePage = () => {
       const rawComposeSnapshot = {
         editorType: 'floating',
         replyMode: 'compose',
-        to: formData.to,
-        cc: formData.cc,
-        bcc: formData.bcc,
+        to: toResult.recipientString,
+        cc: ccResult.recipientString,
+        bcc: bccResult.recipientString,
         subject: formData.subject,
         body: formData.body,
         attachments: [],

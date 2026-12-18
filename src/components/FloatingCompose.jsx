@@ -64,7 +64,10 @@ import {
   recordSentRecipient,
   parseRecipientChips,
   formatRecipientChips,
-  isValidEmailAddress
+  isValidEmailAddress,
+  isValidRecipientEntry,
+  extractCleanEmail,
+  normalizeRecipientList,
 } from "../utils/recipientSuggestions";
 import { isBusinessAccount } from "../utils/accountUtils";
 
@@ -632,8 +635,10 @@ const ComposeWindow = ({
     const field = typeof maybeEmail === 'string' ? fieldOrEmail : 'to';
     const emailToAdd = typeof maybeEmail === 'string' ? maybeEmail : fieldOrEmail;
     if (!emailToAdd) return;
-    const clean = emailToAdd.trim();
-    if (!clean) return;
+    const rawClean = String(emailToAdd).trim();
+    if (!rawClean) return;
+
+    const clean = extractCleanEmail(rawClean) || rawClean;
 
     const isCasbox = (composeMode === "chat" || composeMode === "casbox") && field === 'to';
     if (isCasbox && isExternalEmailDomain(clean)) {
@@ -644,7 +649,7 @@ const ComposeWindow = ({
 
     // Require complete valid email or existing contact match
     const isExisting = (contacts || []).some((c) => c.email?.toLowerCase() === clean.toLowerCase());
-    if (!isExisting && !isValidEmailAddress(clean)) {
+    if (!isExisting && !isValidRecipientEntry(rawClean)) {
       toast.error("Please enter a complete, valid email address (e.g. name@example.com)");
       return;
     }
@@ -782,10 +787,11 @@ const ComposeWindow = ({
             toast.error(CASBOX_RECIPIENT_ERROR);
             return;
           }
-          const isExisting = (contacts || []).some((c) => c.email?.toLowerCase() === addr.toLowerCase());
-          if (isExisting || isValidEmailAddress(addr)) {
-            if (!newChips.some((c) => c.toLowerCase() === addr.toLowerCase())) {
-              newChips.push(addr);
+          const normalizedAddr = extractCleanEmail(addr) || addr;
+          const isExisting = (contacts || []).some((c) => c.email?.toLowerCase() === normalizedAddr.toLowerCase());
+          if (isExisting || isValidRecipientEntry(addr)) {
+            if (!newChips.some((c) => c.toLowerCase() === normalizedAddr.toLowerCase())) {
+              newChips.push(normalizedAddr);
             }
           }
         });
@@ -2311,21 +2317,34 @@ const ComposeWindow = ({
     setError("");
     setSuccess("");
 
-    let currentTo = (formData.to || "").trim();
-    const allToChips = parseRecipientChips(currentTo);
-    if (toInputValue && toInputValue.trim()) {
-      const pendingInput = toInputValue.trim();
-      if (!allToChips.some(c => c.toLowerCase() === pendingInput.toLowerCase())) {
-        allToChips.push(pendingInput);
+    const isCasboxSend = composeMode === "chat" || composeMode === "casbox";
+    let cleanTo = "";
+    let allToChips = [];
+    let toResult = null;
+    if (isCasboxSend) {
+      let currentTo = (formData.to || "").trim();
+      allToChips = parseRecipientChips(currentTo);
+      if (toInputValue && toInputValue.trim()) {
+        const pendingInput = toInputValue.trim();
+        if (!allToChips.some(c => c.toLowerCase() === pendingInput.toLowerCase())) {
+          allToChips.push(pendingInput);
+        }
+        setToInputValue("");
       }
-      setToInputValue("");
+      cleanTo = allToChips.join(", ");
+    } else {
+      toResult = normalizeRecipientList(formData.to, toInputValue, contacts);
+      allToChips = toResult.recipients;
+      cleanTo = toResult.recipientString;
+      if (toInputValue && toInputValue.trim() && toResult.invalidEntries.length === 0) {
+        setToInputValue("");
+      }
     }
-    const cleanTo = allToChips.join(", ");
     if (cleanTo && cleanTo !== formData.to) {
       setFormData(prev => ({ ...prev, to: cleanTo }));
     }
 
-    if (!cleanTo) {
+    if (!cleanTo && (!toResult || toResult.invalidEntries.length === 0)) {
       setError("Recipient email is required");
       toast.error("Recipient email is required");
       sendingRef.current = false;
@@ -2458,19 +2477,42 @@ const ComposeWindow = ({
       return;
     }
 
-    // Validate email format for each recipient in To
-    const emailRegex = /^[A-Za-z0-9+_.-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
-    const invalidRecipient = allToChips.find(addr => {
-      const cleanAddr = addr.includes('<') ? (addr.match(/<([^>]+)>/)?.[1] || addr) : addr;
-      return !emailRegex.test(cleanAddr.trim());
-    });
-    if (invalidRecipient) {
-      const errTxt = `Invalid recipient email address: "${invalidRecipient}"`;
+    // Validate email format for To, CC, and BCC
+    const invalidTo = toResult?.invalidEntries?.[0] || allToChips.find((addr) => !isValidRecipientEntry(addr));
+    if (invalidTo) {
+      const errTxt = `Invalid recipient email address: "${invalidTo}"`;
       setError(errTxt);
       toast.error(errTxt);
       sendingRef.current = false;
       setSending(false);
       return;
+    }
+
+    const ccResult = normalizeRecipientList(formData.cc, ccInputValue, contacts);
+    if (ccResult.invalidEntries.length > 0) {
+      const errTxt = `Invalid recipient email address: "${ccResult.invalidEntries[0]}"`;
+      setError(errTxt);
+      toast.error(errTxt);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+    const bccResult = normalizeRecipientList(formData.bcc, bccInputValue, contacts);
+    if (bccResult.invalidEntries.length > 0) {
+      const errTxt = `Invalid recipient email address: "${bccResult.invalidEntries[0]}"`;
+      setError(errTxt);
+      toast.error(errTxt);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+    if (ccInputValue && ccInputValue.trim()) setCcInputValue("");
+    if (bccInputValue && bccInputValue.trim()) setBccInputValue("");
+    if (ccResult.recipientString !== (formData.cc || "")) {
+      setFormData((prev) => ({ ...prev, cc: ccResult.recipientString }));
+    }
+    if (bccResult.recipientString !== (formData.bcc || "")) {
+      setFormData((prev) => ({ ...prev, bcc: bccResult.recipientString }));
     }
 
     if (uploading || activeUploadsCountRef.current > 0 || (attachmentsRef.current || []).some((a) => a.uploading)) {
@@ -2558,8 +2600,8 @@ const ComposeWindow = ({
       finalBody = '<p>&nbsp;</p>';
     }
 
-    const cleanCc = formData.cc ? parseRecipientChips(formData.cc).join(", ") : "";
-    const cleanBcc = formData.bcc ? parseRecipientChips(formData.bcc).join(", ") : "";
+    const cleanCc = ccResult.recipientString;
+    const cleanBcc = bccResult.recipientString;
 
     const cleanAttachments = buildCleanAttachmentsPayload(latestAttachments);
 
@@ -2628,7 +2670,6 @@ const ComposeWindow = ({
 
     const executeSend = async () => {
       try {
-        let response;
         if (currentDraftId) {
           try {
             await mailAPI.createDbDraft({
@@ -2637,14 +2678,11 @@ const ComposeWindow = ({
               subject: clampDraftSubject(payload.subject, "(No Subject)"),
               isHtml: true
             });
-            response = await mailAPI.send(payload);
           } catch (dbDraftErr) {
             console.warn("createDbDraft failed, falling back to direct send:", dbDraftErr);
-            response = await mailAPI.send(payload);
           }
-        } else {
-          response = await mailAPI.send(payload);
         }
+        const response = await mailAPI.send(payload);
 
         if (response.data?.success) {
           closeCompose();
@@ -2795,22 +2833,15 @@ const ComposeWindow = ({
     setError("");
     setSuccess("");
 
-    // If user typed in recipient input but didn't press enter/tab before scheduling
-    let currentTo = formData.to;
-    if (toInputValue.trim()) {
-      const parts = toInputValue.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
-      if (parts.length > 0) {
-        const existing = parseRecipientChips(formData.to);
-        const combined = Array.from(new Set([...existing, ...parts]));
-        currentTo = combined.join(", ");
-        setFormData(prev => ({ ...prev, to: currentTo }));
-        setToInputValue("");
-      }
+    const toScheduleResult = normalizeRecipientList(formData.to, toInputValue, contacts);
+    const cleanTo = toScheduleResult.recipientString;
+    if (toInputValue && toInputValue.trim() && toScheduleResult.invalidEntries.length === 0) {
+      setToInputValue("");
     }
-
-    const allToChips = parseRecipientChips(currentTo);
-    const cleanTo = allToChips.join(", ");
-    if (!cleanTo) {
+    if (cleanTo && cleanTo !== formData.to) {
+      setFormData((prev) => ({ ...prev, to: cleanTo }));
+    }
+    if (!cleanTo && toScheduleResult.invalidEntries.length === 0) {
       setError("Recipient email is required");
       toast.error("Recipient email is required");
       sendingRef.current = false;
@@ -2827,14 +2858,27 @@ const ComposeWindow = ({
       return;
     }
 
-    // Validate email format for each recipient in To
-    const emailRegex = /^[A-Za-z0-9+_.-]+@([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$/;
-    const invalidRecipient = allToChips.find(addr => {
-      const cleanAddr = addr.includes('<') ? (addr.match(/<([^>]+)>/)?.[1] || addr) : addr;
-      return !emailRegex.test(cleanAddr.trim());
-    });
-    if (invalidRecipient) {
-      const errTxt = `Invalid recipient email address: "${invalidRecipient}"`;
+    if (toScheduleResult.invalidEntries.length > 0) {
+      const errTxt = `Invalid recipient email address: "${toScheduleResult.invalidEntries[0]}"`;
+      setError(errTxt);
+      toast.error(errTxt);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+
+    const ccScheduleResult = normalizeRecipientList(formData.cc, ccInputValue, contacts);
+    if (ccScheduleResult.invalidEntries.length > 0) {
+      const errTxt = `Invalid recipient email address: "${ccScheduleResult.invalidEntries[0]}"`;
+      setError(errTxt);
+      toast.error(errTxt);
+      sendingRef.current = false;
+      setSending(false);
+      return;
+    }
+    const bccScheduleResult = normalizeRecipientList(formData.bcc, bccInputValue, contacts);
+    if (bccScheduleResult.invalidEntries.length > 0) {
+      const errTxt = `Invalid recipient email address: "${bccScheduleResult.invalidEntries[0]}"`;
       setError(errTxt);
       toast.error(errTxt);
       sendingRef.current = false;
@@ -2865,8 +2909,8 @@ const ComposeWindow = ({
       finalBody = '<p>&nbsp;</p>';
     }
 
-    const cleanCc = formData.cc ? parseRecipientChips(formData.cc).join(", ") : "";
-    const cleanBcc = formData.bcc ? parseRecipientChips(formData.bcc).join(", ") : "";
+    const cleanCc = ccScheduleResult.recipientString;
+    const cleanBcc = bccScheduleResult.recipientString;
 
     const cleanAttachments = buildCleanAttachmentsPayload(attachmentsRef.current || []);
 

@@ -40,18 +40,32 @@ export const getInitials = (nameOrEmail) => {
   return clean[0].toUpperCase();
 };
 
-export const splitAddresses = (str) => {
-  if (!str) return [];
+export const splitAddresses = (input) => {
+  if (!input) return [];
+  if (Array.isArray(input)) {
+    return input.flatMap((item) => splitAddresses(item));
+  }
+  if (typeof input === 'object') {
+    const addr = input.email || input.address || input.value || input.recipientEmail || input.recipient;
+    if (!addr || typeof addr !== 'string') return [];
+    const cleanAddr = addr.trim();
+    const displayName = typeof input.name === 'string' ? input.name.trim() : '';
+    if (displayName && displayName.toLowerCase() !== cleanAddr.toLowerCase() && !cleanAddr.includes('<')) {
+      return [`"${displayName.replace(/"/g, '')}" <${cleanAddr}>`];
+    }
+    return [cleanAddr];
+  }
+  const str = String(input);
   const items = [];
   let current = '';
   let inQuotes = false;
-  let inAngle = false;
+  let angleDepth = 0;
   for (let i = 0; i < str.length; i++) {
     const char = str[i];
-    if (char === '"') inQuotes = !inQuotes;
-    else if (char === '<') inAngle = true;
-    else if (char === '>') inAngle = false;
-    else if ((char === ',' || char === ';') && !inQuotes && !inAngle) {
+    if (char === '"' && (i === 0 || str[i - 1] !== '\\')) inQuotes = !inQuotes;
+    else if (!inQuotes && char === '<') angleDepth += 1;
+    else if (!inQuotes && char === '>' && angleDepth > 0) angleDepth -= 1;
+    else if ((char === ',' || char === ';' || char === '\n' || char === '\r') && !inQuotes && angleDepth === 0) {
       if (current.trim()) items.push(current.trim());
       current = '';
       continue;
@@ -59,19 +73,69 @@ export const splitAddresses = (str) => {
     current += char;
   }
   if (current.trim()) items.push(current.trim());
-  return items;
+
+  // Recombine unquoted "Last, First <email@domain.com>" fragments split across ','
+  const merged = [];
+  for (let i = 0; i < items.length; i++) {
+    const token = items[i];
+    if (
+      !token.includes('@') &&
+      !token.includes('<') &&
+      !token.includes('>') &&
+      i + 1 < items.length &&
+      /<[^>]*@[^>]*>/.test(items[i + 1])
+    ) {
+      merged.push(`${token}, ${items[i + 1]}`);
+      i += 1;
+    } else {
+      merged.push(token);
+    }
+  }
+  return merged;
+};
+
+export const extractCleanEmail = (raw) => {
+  if (!raw) return '';
+  if (typeof raw === 'object') {
+    return extractCleanEmail(raw.email || raw.address || raw.value || raw.recipientEmail || raw.recipient || '');
+  }
+  let str = String(raw).trim();
+  if (!str) return '';
+  const angleMatch = str.match(/<([^<>]+)>\s*$/);
+  if (angleMatch && angleMatch[1]) {
+    str = angleMatch[1].trim();
+  }
+  if (/^mailto:/i.test(str)) {
+    str = str.slice('mailto:'.length).trim();
+  }
+  if (str.length >= 2 && ((str.startsWith('"') && str.endsWith('"')) || (str.startsWith("'") && str.endsWith("'")))) {
+    str = str.slice(1, -1).trim();
+  }
+  if (str.startsWith('<') && str.endsWith('>')) {
+    str = str.slice(1, -1).trim();
+  }
+  return str;
 };
 
 export const parseAddress = (addr) => {
   if (!addr) return null;
+  if (typeof addr === 'object') {
+    const email = extractCleanEmail(addr).toLowerCase();
+    if (!email || !email.includes('@')) return null;
+    const rawName = typeof addr.name === 'string' ? addr.name.trim() : '';
+    return {
+      name: rawName || email.split('@')[0],
+      email
+    };
+  }
   const str = String(addr).trim();
   if (!str) return null;
 
   // Pattern: "Display Name" <email@domain.com> or Display Name <email@domain.com>
-  const angleMatch = str.match(/^(?:["']?([^"'<]+)["']?\s*)?<([^>]+)>$/);
+  const angleMatch = str.match(/^(.*)<([^<>]+)>\s*$/);
   if (angleMatch) {
-    const name = (angleMatch[1] || '').trim();
-    const email = (angleMatch[2] || '').trim().toLowerCase();
+    const name = (angleMatch[1] || '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+    const email = extractCleanEmail(angleMatch[2]).toLowerCase();
     if (email && email.includes('@')) {
       return {
         name: name || email.split('@')[0],
@@ -81,7 +145,7 @@ export const parseAddress = (addr) => {
   }
 
   // Plain email or raw string
-  const cleanEmail = str.replace(/["'<>]/g, '').trim().toLowerCase();
+  const cleanEmail = extractCleanEmail(str).toLowerCase();
   if (cleanEmail && cleanEmail.includes('@')) {
     const name = cleanEmail.split('@')[0];
     return { name, email: cleanEmail };
@@ -206,6 +270,51 @@ export const isValidEmailAddress = (email) => {
   if (domainParts.length < 2) return false;
   const tld = domainParts[domainParts.length - 1];
   return typeof tld === 'string' && tld.length >= 2;
+};
+
+export const isValidRecipientEntry = (entry) => {
+  const clean = extractCleanEmail(entry);
+  return isValidEmailAddress(clean);
+};
+
+/**
+ * Splits, extracts, validates, and deduplicates recipient inputs (chips + optional trailing input).
+ * Handles plain emails, "Display Name <email>", multiple recipients, whitespace, arrays, and objects.
+ */
+export const normalizeRecipientList = (chipsInput, trailingInput = '', contacts = []) => {
+  const rawTokens = [
+    ...splitAddresses(chipsInput || ''),
+    ...splitAddresses(trailingInput || ''),
+  ];
+  const seen = new Set();
+  const recipients = [];
+  const invalidEntries = [];
+
+  rawTokens.forEach((rawToken) => {
+    const trimmedToken = typeof rawToken === 'string' ? rawToken.trim() : '';
+    if (!trimmedToken) return;
+    if (/^(null|undefined|\[\]|""|<>)$/i.test(trimmedToken)) return;
+
+    const cleanEmail = extractCleanEmail(trimmedToken);
+    const isExistingContact = (contacts || []).some(
+      (c) => c && c.email && cleanEmail && c.email.toLowerCase() === cleanEmail.toLowerCase()
+    );
+    if (cleanEmail && (isExistingContact || isValidEmailAddress(cleanEmail))) {
+      const key = cleanEmail.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        recipients.push(cleanEmail);
+      }
+    } else {
+      invalidEntries.push(trimmedToken);
+    }
+  });
+
+  return {
+    recipients,
+    recipientString: recipients.join(', '),
+    invalidEntries,
+  };
 };
 
 export const getCategoryPriority = (category) => {
@@ -465,7 +574,8 @@ export const parseRecipientChips = (inputStr) => {
   const list = [];
   addrs.forEach(a => {
     const parsed = parseAddress(a);
-    const clean = parsed?.email || a.replace(/["'<>]/g, '').trim();
+    const fallback = typeof a === 'string' ? a.replace(/["'<>]/g, '').trim() : extractCleanEmail(a);
+    const clean = parsed?.email || fallback;
     if (clean && !seen.has(clean.toLowerCase())) {
       seen.add(clean.toLowerCase());
       list.push(clean);
@@ -890,18 +1000,21 @@ export const resolveEffectiveRecipientList = (chipsInput, trailingInput = '', co
 
   const trailing = typeof trailingInput === 'string' ? trailingInput.trim() : '';
   if (trailing) {
-    const cleanTrailing = trailing.replace(/[,;]+$/, '').trim();
-    if (cleanTrailing) {
+    const trailingTokens = splitAddresses(trailing.replace(/[,;]+$/, '').trim());
+    for (const rawToken of trailingTokens) {
+      const cleanToken = extractCleanEmail(rawToken) || rawToken.trim();
       const isExistingContact = (contacts || []).some(
-        (c) => c && c.email && c.email.toLowerCase() === cleanTrailing.toLowerCase()
+        (c) => c && c.email && cleanToken && c.email.toLowerCase() === cleanToken.toLowerCase()
       );
-      if (isExistingContact || isValidEmailAddress(cleanTrailing)) {
-        if (!seen.has(cleanTrailing.toLowerCase())) {
-          seen.add(cleanTrailing.toLowerCase());
-          recipients.push(cleanTrailing);
+      if (cleanToken && (isExistingContact || isValidEmailAddress(cleanToken))) {
+        const key = cleanToken.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          recipients.push(cleanToken);
         }
       } else {
-        invalidTrailing = cleanTrailing;
+        invalidTrailing = rawToken.trim();
+        break;
       }
     }
   }

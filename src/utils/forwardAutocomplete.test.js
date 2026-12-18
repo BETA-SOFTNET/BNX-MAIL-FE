@@ -5,6 +5,10 @@ import {
   filterOutExistingRecipients,
   resolveEffectiveRecipientList,
   parseRecipientChips,
+  extractCleanEmail,
+  isValidRecipientEntry,
+  normalizeRecipientList,
+  splitAddresses,
 } from "./recipientSuggestions.js";
 
 const sampleContacts = [
@@ -81,6 +85,50 @@ const sampleContacts = [
     sampleContacts
   );
   assert.equal(resolvedInvalidTrailing.invalidTrailing, "not-an-email");
+
+  // Display name format is accepted cleanly in Forward / trailing inputs
+  const resolvedDisplayName = resolveEffectiveRecipientList(
+    "alice@bnxmail.com",
+    "\"Dr. Bob\" <bob+test@gmail.com>",
+    sampleContacts
+  );
+  assert.equal(resolvedDisplayName.invalidTrailing, "");
+  assert.equal(resolvedDisplayName.recipientString, "alice@bnxmail.com, bob+test@gmail.com");
+}
+
+// 5. normalizeRecipientList & splitAddresses handle display names, quoted commas, objects, semicolons, and empty fields
+{
+  const parsed = normalizeRecipientList(
+    "\"Doe, John\" <john@example.com>; alice@bnxmail.com, user+tag@gmail.com",
+    "Dr. Carol <carol@bnxmail.com>",
+    sampleContacts
+  );
+  assert.deepEqual(parsed.invalidEntries, []);
+  assert.deepEqual(parsed.recipients, [
+    "john@example.com",
+    "alice@bnxmail.com",
+    "user+tag@gmail.com",
+    "carol@bnxmail.com",
+  ]);
+
+  const unquotedComma = splitAddresses("Doe, John <john@example.com>, alice@bnxmail.com");
+  assert.deepEqual(unquotedComma, ["Doe, John <john@example.com>", "alice@bnxmail.com"]);
+
+  const objInput = normalizeRecipientList([{ email: "ext@outlook.com", name: "Ext User" }]);
+  assert.deepEqual(objInput.invalidEntries, []);
+  assert.deepEqual(objInput.recipients, ["ext@outlook.com"]);
+
+  const emptyOpt = normalizeRecipientList(" , ; ");
+  assert.deepEqual(emptyOpt.invalidEntries, []);
+  assert.equal(emptyOpt.recipientString, "");
+
+  const badInput = normalizeRecipientList("valid@gmail.com, bad-address");
+  assert.deepEqual(badInput.recipients, ["valid@gmail.com"]);
+  assert.deepEqual(badInput.invalidEntries, ["bad-address"]);
+
+  assert.equal(extractCleanEmail("Support: BNX <support@bnxmail.com>"), "support@bnxmail.com");
+  assert.equal(isValidRecipientEntry("User & Co <team&co@example.com>"), true);
+  assert.equal(isValidRecipientEntry("invalid@nodomain"), false);
 }
 
 console.log("forwardAutocomplete tests passed!");

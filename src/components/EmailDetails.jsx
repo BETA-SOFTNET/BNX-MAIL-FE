@@ -104,6 +104,10 @@ import {
   mergeRecipientSuggestions,
   parseRecipientChips,
   isValidEmailAddress,
+  isValidRecipientEntry,
+  extractCleanEmail,
+  splitAddresses,
+  normalizeRecipientList,
   recordSentRecipient,
   filterOutExistingRecipients,
   resolveEffectiveRecipientList,
@@ -569,11 +573,7 @@ const EmailDetails = ({
 
   const normalizedSender = normalizeEmail(email?.from);
 
-  const cleanSenderEmail = email?.from
-    ? (email.from.includes("<")
-        ? email.from.split("<")[1].split(">")[0].trim()
-        : email.from.trim())
-    : "";
+  const cleanSenderEmail = extractCleanEmail(email?.from);
 
   const isSystemEmail = cleanSenderEmail.toLowerCase().includes("mailer-daemon") || 
                         cleanSenderEmail.toLowerCase().includes("postmaster") || 
@@ -1749,15 +1749,16 @@ const EmailDetails = ({
     const clean = String(emailToAdd).trim();
     if (!clean) return;
 
-    const isExisting = (forwardContacts || []).some((c) => c.email?.toLowerCase() === clean.toLowerCase());
-    if (!isExisting && !isValidEmailAddress(clean)) {
+    const isExisting = (forwardContacts || []).some((c) => c.email?.toLowerCase() === (extractCleanEmail(clean) || clean).toLowerCase());
+    if (!isExisting && !isValidRecipientEntry(clean)) {
       toast.error("Please enter a complete, valid email address (e.g. name@example.com)");
       return;
     }
 
-    const exists = forwardRecipientChips.some((c) => c.toLowerCase() === clean.toLowerCase());
+    const chipEmail = extractCleanEmail(clean) || clean;
+    const exists = forwardRecipientChips.some((c) => c.toLowerCase() === chipEmail.toLowerCase());
     if (!exists) {
-      const updated = [...forwardRecipientChips, clean];
+      const updated = [...forwardRecipientChips, chipEmail];
       setForwardTo(updated.join(", "));
     }
 
@@ -1887,13 +1888,12 @@ const EmailDetails = ({
     const collected = [];
     const addRaw = (rawList) => {
       if (!rawList) return;
-      String(rawList)
-        .split(",")
+      splitAddresses(rawList)
         .map((s) => s.trim())
         .filter(Boolean)
         .forEach((entry) => {
-          const norm = normalizeEmail(entry);
-          if (norm && !seen.has(norm)) {
+          const norm = extractCleanEmail(entry).toLowerCase();
+          if (norm && isValidEmailAddress(norm) && !seen.has(norm)) {
             seen.add(norm);
             collected.push(norm);
           }
@@ -2762,6 +2762,22 @@ const EmailDetails = ({
       toast.error("Recipient email is required");
       return;
     }
+    const recipientCheck = normalizeRecipientList(recipient, "", forwardContacts);
+    if (recipientCheck.invalidEntries.length > 0 || !recipientCheck.recipientString) {
+      toast.error(`Invalid recipient email address: "${recipientCheck.invalidEntries[0] || recipient}"`);
+      return;
+    }
+    recipient = recipientCheck.recipientString;
+
+    let normalizedReplyCc = "";
+    if (replyMode === 'replyAll' && replyCc && replyCc.trim()) {
+      const ccCheck = normalizeRecipientList(replyCc, "", forwardContacts);
+      if (ccCheck.invalidEntries.length > 0) {
+        toast.error(`Invalid recipient email address: "${ccCheck.invalidEntries[0]}"`);
+        return;
+      }
+      normalizedReplyCc = ccCheck.recipientString;
+    }
     if (uploading || activeUploadsCountRef.current > 0 || (attachmentsRef.current || []).some((a) => a.uploading)) {
       toast.error("Please wait for files to finish uploading");
       return;
@@ -2820,7 +2836,7 @@ const EmailDetails = ({
       const cleanAttachments = buildCleanAttachmentsPayload(readyAttachments);
 
       const { inReplyTo, references } = buildReplyHeaders(email);
-      const ccHeader = replyMode === 'replyAll' ? (replyCc || '').trim() : '';
+      const ccHeader = replyMode === 'replyAll' ? normalizedReplyCc : '';
 
       const payload = {
         to: recipient,
