@@ -2979,6 +2979,7 @@ const EmailDetails = ({
               isPendingUndo: isQueuedPending && Boolean(resolvedSendId),
             },
             wasStarred: false,
+            rawComposeSnapshot,
             emailData: sentEmailData,
           });
         } else if (fetchEmails) {

@@ -7,6 +7,11 @@ import toast from 'react-hot-toast';
 import { useNotificationPreferences } from './NotificationPreferenceContext';
 import { refreshAccessToken, parseJwt, isSessionInvalidated, isTerminalAuthError } from '../services/api';
 import { getAccessToken, getRefreshToken, getActiveEmail, getSessionGeneration, isAuthRoute, normalizeEmailKey, isJwtExpired } from '../utils/tokenStorage';
+import {
+    MAX_STOMP_AUTH_FAILURES,
+    classifyStompBrokerError,
+    computeStompReconnectDelay,
+} from '../utils/stompLifecycle';
 
 const SocketContext = createContext();
 
@@ -71,6 +76,7 @@ export const SocketProvider = ({ children }) => {
 
     // Lifecycle, single-timer, and generation tracking refs
     const clientRef = useRef(null);
+    const notificationSubRef = useRef(null);
     const isConnectingRef = useRef(false);
     const isConnectedRef = useRef(false);
     isConnectedRef.current = isConnected;
@@ -188,13 +194,12 @@ export const SocketProvider = ({ children }) => {
     const scheduleReconnect = useCallback(() => {
         if (!isAuthenticatedRef.current || isAuthRoute() || isSessionInvalidated()) return;
         if (!getAccessToken() && !getRefreshToken()) return;
-        if (stompAuthFailuresRef.current >= 3) return;
+        if (stompAuthFailuresRef.current >= MAX_STOMP_AUTH_FAILURES) return;
         if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
         if (reconnectTimerRef.current) return; // Only ONE reconnect timer at a time!
 
         const attempts = reconnectAttemptsRef.current;
-        // Exponential backoff: 3s, 6s, 12s, up to max 30s
-        const delay = Math.min(3000 * Math.pow(2, Math.min(attempts, 4)), 30000);
+        const delay = computeStompReconnectDelay(attempts);
         reconnectAttemptsRef.current += 1;
 
         // If native WebSocket fails repeatedly (e.g. proxy resets connection), switch to SockJS fallback
@@ -221,7 +226,11 @@ export const SocketProvider = ({ children }) => {
             return;
         }
 
-        // Clean up previous client safely before creating a new one
+        // Clean up previous notification subscription and client safely before creating a new one
+        if (notificationSubRef.current) {
+            try { notificationSubRef.current.unsubscribe(); } catch (e) { }
+            notificationSubRef.current = null;
+        }
         if (existingClient) {
             safeDeactivate(existingClient);
             clientRef.current = null;
@@ -277,6 +286,10 @@ export const SocketProvider = ({ children }) => {
             },
             beforeConnect: async () => {
                 if (!isAuthenticatedRef.current || isSessionInvalidated() || currentGen !== generationRef.current) {
+                    isConnectingRef.current = false;
+                    if (clientRef.current === client) {
+                        clientRef.current = null;
+                    }
                     safeDeactivate(client);
                     return;
                 }
@@ -286,17 +299,27 @@ export const SocketProvider = ({ children }) => {
                         currentToken = await refreshAccessToken(currentToken);
                     } catch (e) {
                         if (isSessionInvalidated() || isTerminalAuthError(e)) {
+                            isConnectingRef.current = false;
                             clearReconnectTimer();
+                            if (clientRef.current === client) {
+                                clientRef.current = null;
+                            }
                             safeDeactivate(client);
                             return;
                         }
                     }
                 }
-                if (currentToken) {
-                    client.connectHeaders = {
-                        Authorization: `Bearer ${currentToken}`
-                    };
+                if (!currentToken) {
+                    isConnectingRef.current = false;
+                    if (clientRef.current === client) {
+                        clientRef.current = null;
+                    }
+                    safeDeactivate(client);
+                    return;
                 }
+                client.connectHeaders = {
+                    Authorization: `Bearer ${currentToken}`
+                };
             },
             connectionTimeout: 10000,
             reconnectDelay: 0, // Disabled built-in loop; controlled by exponential backoff scheduleReconnect
@@ -316,16 +339,20 @@ export const SocketProvider = ({ children }) => {
         });
 
         client.onConnect = (frame) => {
+            if (currentGen !== generationRef.current || clientRef.current !== client) return;
             isConnectingRef.current = false;
-            if (currentGen !== generationRef.current) return;
             reconnectAttemptsRef.current = 0;
             stompAuthFailuresRef.current = 0;
             clearReconnectTimer();
             setIsConnected(true);
 
-            // Subscribe to personal notifications
+            // Replace any prior personal notification subscription cleanly to prevent duplicate listeners
+            if (notificationSubRef.current) {
+                try { notificationSubRef.current.unsubscribe(); } catch (e) { }
+                notificationSubRef.current = null;
+            }
             try {
-                client.subscribe('/user/topic/notifications', (message) => {
+                notificationSubRef.current = client.subscribe('/user/topic/notifications', (message) => {
                     try {
                         const data = JSON.parse(message.body);
                         handlePersonalNotification(data);
@@ -349,35 +376,39 @@ export const SocketProvider = ({ children }) => {
         };
 
         client.onStompError = async (frame) => {
+            if (currentGen !== generationRef.current || clientRef.current !== client) return;
             isConnectingRef.current = false;
-            if (currentGen !== generationRef.current) return;
             setIsConnected(false);
 
-            const errorMsg = frame?.headers?.message || '';
-            const lowerError = errorMsg.toLowerCase();
-            const isExplicitAuthError =
-                lowerError.includes('unauthorized') ||
-                lowerError.includes('authentication') ||
-                lowerError.includes('expired') ||
-                lowerError.includes('invalid');
-            const isSessionClosed = lowerError.includes('session closed');
+            const {
+                errorMsg,
+                isExplicitAuthError,
+                isSessionClosed,
+                countsTowardAuthFailureLimit,
+                shouldAttemptTokenRefresh,
+            } = classifyStompBrokerError(frame?.headers?.message || '');
 
             if (isSessionInvalidated() || !isAuthenticatedRef.current) {
                 clearReconnectTimer();
+                clientRef.current = null;
                 safeDeactivate(client);
                 return;
             }
 
-            if (isExplicitAuthError || isSessionClosed) {
+            if (countsTowardAuthFailureLimit) {
                 stompAuthFailuresRef.current += 1;
                 if (stompAuthFailuresRef.current <= 2) {
-                    console.warn('STOMP broker reported error:', errorMsg);
+                    console.warn('STOMP broker reported auth error:', errorMsg);
+                }
+            } else if (isSessionClosed) {
+                if (reconnectAttemptsRef.current <= 1) {
+                    console.debug('STOMP session closed by broker/proxy; scheduling clean reconnect.');
                 }
             } else {
-                console.error('STOMP broker reported error:', errorMsg);
+                console.warn('STOMP broker reported error:', errorMsg);
             }
 
-            // Coordinate STOMP auth failures with the centralized refresh mechanism without creating refresh storms.
+            // Coordinate STOMP auth failures with centralized single-flight refresh without creating refresh storms.
             const currentToken = getAccessToken();
             const tokenNeedsRefresh = !currentToken || isJwtExpired(currentToken, 30000);
             const now = Date.now();
@@ -385,7 +416,7 @@ export const SocketProvider = ({ children }) => {
                 !isSessionInvalidated() &&
                 isAuthenticatedRef.current &&
                 Boolean(getRefreshToken()) &&
-                (isExplicitAuthError || tokenNeedsRefresh) &&
+                (shouldAttemptTokenRefresh || tokenNeedsRefresh) &&
                 (now - lastStompRefreshAttemptRef.current > 10000);
 
             if (canAttemptRefresh) {
@@ -401,27 +432,38 @@ export const SocketProvider = ({ children }) => {
                 } catch (e) {
                     if (isSessionInvalidated() || isTerminalAuthError(e)) {
                         clearReconnectTimer();
+                        clientRef.current = null;
                         safeDeactivate(client);
                         return;
                     }
                 }
             }
 
-            if (stompAuthFailuresRef.current >= 3) {
-                clearReconnectTimer();
+            if (currentGen !== generationRef.current || clientRef.current !== client) {
                 safeDeactivate(client);
                 return;
             }
 
-            if (currentGen === generationRef.current && isAuthenticatedRef.current && !isSessionInvalidated()) {
+            // Always tear down the dead client before scheduling reconnect so `client.active` does not block connectSocket()
+            clientRef.current = null;
+            safeDeactivate(client);
+
+            if (stompAuthFailuresRef.current >= MAX_STOMP_AUTH_FAILURES) {
+                clearReconnectTimer();
+                return;
+            }
+
+            if (isAuthenticatedRef.current && !isSessionInvalidated()) {
                 scheduleReconnect();
             }
         };
 
-        client.onWebSocketError = (event) => {
+        client.onWebSocketError = () => {
+            if (currentGen !== generationRef.current || clientRef.current !== client) return;
             isConnectingRef.current = false;
-            if (currentGen !== generationRef.current) return;
             setIsConnected(false);
+            clientRef.current = null;
+            safeDeactivate(client);
             if (!useSockJsFallbackRef.current) {
                 useSockJsFallbackRef.current = true;
             }
@@ -429,9 +471,11 @@ export const SocketProvider = ({ children }) => {
         };
 
         client.onWebSocketClose = () => {
+            if (currentGen !== generationRef.current || clientRef.current !== client) return;
             isConnectingRef.current = false;
-            if (currentGen !== generationRef.current) return;
             setIsConnected(false);
+            clientRef.current = null;
+            safeDeactivate(client);
             if (!useSockJsFallbackRef.current) {
                 useSockJsFallbackRef.current = true;
             }
@@ -439,8 +483,8 @@ export const SocketProvider = ({ children }) => {
         };
 
         client.onDisconnect = () => {
+            if (currentGen !== generationRef.current || clientRef.current !== client) return;
             isConnectingRef.current = false;
-            if (currentGen !== generationRef.current) return;
             setIsConnected(false);
         };
 
@@ -535,6 +579,10 @@ export const SocketProvider = ({ children }) => {
             clearReconnectTimer();
             isConnectingRef.current = false;
             stompAuthFailuresRef.current = 0;
+            if (notificationSubRef.current) {
+                try { notificationSubRef.current.unsubscribe(); } catch (e) { }
+                notificationSubRef.current = null;
+            }
             if (clientRef.current) {
                 safeDeactivate(clientRef.current);
                 clientRef.current = null;
@@ -585,6 +633,10 @@ export const SocketProvider = ({ children }) => {
             clearReconnectTimer();
             isConnectingRef.current = false;
             messageQueueRef.current = [];
+            if (notificationSubRef.current) {
+                try { notificationSubRef.current.unsubscribe(); } catch (e) { }
+                notificationSubRef.current = null;
+            }
             if (clientRef.current) {
                 safeDeactivate(clientRef.current);
                 clientRef.current = null;

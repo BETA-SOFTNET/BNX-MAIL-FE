@@ -7536,7 +7536,69 @@ export const MailProvider = ({ children }) => {
         }
     }, [fetchEmails, fetchEmailsSilently, fetchLabelEmails, invalidateCache, isEmailStarred, user?.email, updateSentEmailLabels, patchAllMailState, upsertIntoAllMailState]);
 
-    const handleEmailSent = useCallback(async ({ draftId, draftUid, imapDraftUid, sentEmail, wasStarred, emailData } = {}) => {
+    const restoreComposeEditorFromSnapshot = useCallback((backendData = {}, snapshot = {}) => {
+        const restoredTo = backendData.to || snapshot.to || '';
+        const restoredCc = backendData.cc || snapshot.cc || '';
+        const restoredBcc = backendData.bcc || snapshot.bcc || '';
+        const restoredSubject = backendData.subject || snapshot.subject || '';
+        const restoredBody = backendData.body || snapshot.body || '';
+        const restoredReplyMode = backendData.replyMode || snapshot.replyMode || 'compose';
+        const restoredAttachments = (backendData.attachments && backendData.attachments.length > 0)
+            ? backendData.attachments
+            : (snapshot.attachments || []);
+        const restoredDraftId = backendData.draftId || snapshot.draftId || null;
+        const restoredDraftUid = backendData.draftUid || snapshot.draftUid || null;
+        const restoredInReplyTo = backendData.inReplyTo || snapshot.inReplyTo || undefined;
+        const restoredReferences = backendData.references || snapshot.references || undefined;
+
+        let handledInlineRestore = false;
+        if (snapshot.editorType === 'inline' && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+            const restoreEvent = new CustomEvent('bnx-restore-inline-reply', {
+                detail: {
+                    handled: false,
+                    sourceEmailUid: backendData.sourceEmailUid || snapshot.sourceEmailUid || snapshot.originalEmail?.uid || null,
+                    replyMode: restoredReplyMode === 'compose' ? 'reply' : restoredReplyMode,
+                    to: restoredTo,
+                    cc: restoredCc,
+                    forwardTo: snapshot.forwardTo || restoredTo,
+                    subject: restoredSubject,
+                    body: restoredBody,
+                    attachments: restoredAttachments,
+                    draftId: restoredDraftId,
+                    draftUid: restoredDraftUid,
+                    inReplyTo: restoredInReplyTo || '',
+                },
+            });
+            window.dispatchEvent(restoreEvent);
+            handledInlineRestore = Boolean(restoreEvent.detail?.handled);
+        }
+
+        if (!handledInlineRestore && typeof openCompose === 'function') {
+            openCompose({
+                restorePending: true,
+                mode: snapshot.mode || 'mail',
+                replyTo: (restoredReplyMode === 'reply' || restoredReplyMode === 'replyAll')
+                    ? (snapshot.replyTo || restoredTo)
+                    : undefined,
+                forward: restoredReplyMode === 'forward' ? (snapshot.forward || true) : undefined,
+                to: restoredTo,
+                cc: restoredCc,
+                bcc: restoredBcc,
+                subject: restoredSubject,
+                body: restoredBody,
+                quotedMessage: snapshot.quotedMessage || '',
+                attachments: restoredAttachments,
+                draftId: restoredDraftId,
+                draftUid: restoredDraftUid,
+                inReplyTo: restoredInReplyTo,
+                references: restoredReferences,
+                originalEmail: snapshot.originalEmail || undefined,
+                isStarred: Boolean(backendData.isStarred || snapshot.isStarred),
+            });
+        }
+    }, [openCompose]);
+
+    const handleEmailSent = useCallback(async ({ draftId, draftUid, imapDraftUid, sentEmail, wasStarred, emailData, rawComposeSnapshot } = {}) => {
         const rawStatus = String(sentEmail?.status || '').toUpperCase();
         const sentUid = sentEmail?.uid !== undefined && sentEmail?.uid !== null
             ? String(sentEmail.uid)
@@ -7601,7 +7663,21 @@ export const MailProvider = ({ children }) => {
                 }
                 if (st === 'FAILED') {
                     deferredSendTimersRef.current.delete(sendIdKey);
-                    toast.error(pendingPayload.errorMessage || 'Failed to deliver email');
+                    const pendingItem = (pendingUndoSendsRef.current || []).find((p) => String(p.sendId) === sendIdKey);
+                    const nextPending = (pendingUndoSendsRef.current || []).filter((p) => String(p.sendId) !== sendIdKey);
+                    pendingUndoSendsRef.current = nextPending;
+                    setPendingUndoSends(nextPending);
+                    setViewedSentEmail((prev) => (prev?.sendId === sendIdKey ? null : prev));
+                    toast.error(pendingPayload.errorMessage || 'Failed to deliver email', { id: 'send-email-toast' });
+                    restoreComposeEditorFromSnapshot(
+                        pendingPayload,
+                        rawComposeSnapshot || pendingItem?.rawComposeSnapshot || {
+                            editorType: 'floating',
+                            ...(emailData || {}),
+                            draftId,
+                            draftUid,
+                        }
+                    );
                     return;
                 }
                 finalized = true;
@@ -7655,7 +7731,7 @@ export const MailProvider = ({ children }) => {
         }, rawDelayMs + 700);
 
         deferredSendTimersRef.current.set(sendIdKey, { cleanupTimer, refreshTimer: null });
-    }, [commitDeliveredEmailEffects, user]);
+    }, [commitDeliveredEmailEffects, restoreComposeEditorFromSnapshot, user]);
 
 const updateDraftInState = useCallback((targetId, updatedFields) => {
     if (!targetId) return;
@@ -8072,69 +8148,7 @@ const handleUndoSend = useCallback(async (sendId) => {
 
             const backendData = res.data.data || {};
             const snapshot = targetItem?.rawComposeSnapshot || {};
-
-            const restoredTo = backendData.to || snapshot.to || '';
-            const restoredCc = backendData.cc || snapshot.cc || '';
-            const restoredBcc = backendData.bcc || snapshot.bcc || '';
-            const restoredSubject = backendData.subject || snapshot.subject || '';
-            const restoredBody = backendData.body || snapshot.body || '';
-            const restoredReplyMode = backendData.replyMode || snapshot.replyMode || 'compose';
-            const restoredAttachments = (backendData.attachments && backendData.attachments.length > 0)
-                ? backendData.attachments
-                : (snapshot.attachments || []);
-            const restoredDraftId = backendData.draftId || snapshot.draftId || null;
-            const restoredDraftUid = backendData.draftUid || snapshot.draftUid || null;
-            const restoredInReplyTo = backendData.inReplyTo || snapshot.inReplyTo || undefined;
-            const restoredReferences = backendData.references || snapshot.references || undefined;
-
-            let handledInlineRestore = false;
-            if (snapshot.editorType === 'inline' && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-                const restoreEvent = new CustomEvent('bnx-restore-inline-reply', {
-                    detail: {
-                        handled: false,
-                        sourceEmailUid: backendData.sourceEmailUid || snapshot.sourceEmailUid || snapshot.originalEmail?.uid || null,
-                        replyMode: restoredReplyMode === 'compose' ? 'reply' : restoredReplyMode,
-                        to: restoredTo,
-                        cc: restoredCc,
-                        forwardTo: snapshot.forwardTo || restoredTo,
-                        subject: restoredSubject,
-                        body: restoredBody,
-                        attachments: restoredAttachments,
-                        draftId: restoredDraftId,
-                        draftUid: restoredDraftUid,
-                        inReplyTo: restoredInReplyTo || '',
-                    },
-                });
-                window.dispatchEvent(restoreEvent);
-                handledInlineRestore = Boolean(restoreEvent.detail?.handled);
-            }
-
-            if (!handledInlineRestore) {
-                const doOpenCompose = openComposeRef.current || openCompose;
-                if (typeof doOpenCompose === 'function') {
-                    doOpenCompose({
-                        restorePending: true,
-                        mode: snapshot.mode || 'mail',
-                        replyTo: (restoredReplyMode === 'reply' || restoredReplyMode === 'replyAll')
-                            ? (snapshot.replyTo || restoredTo)
-                            : undefined,
-                        forward: restoredReplyMode === 'forward' ? (snapshot.forward || true) : undefined,
-                        to: restoredTo,
-                        cc: restoredCc,
-                        bcc: restoredBcc,
-                        subject: restoredSubject,
-                        body: restoredBody,
-                        quotedMessage: snapshot.quotedMessage || '',
-                        attachments: restoredAttachments,
-                        draftId: restoredDraftId,
-                        draftUid: restoredDraftUid,
-                        inReplyTo: restoredInReplyTo,
-                        references: restoredReferences,
-                        originalEmail: snapshot.originalEmail || undefined,
-                        isStarred: Boolean(backendData.isStarred || snapshot.isStarred),
-                    });
-                }
-            }
+            restoreComposeEditorFromSnapshot(backendData, snapshot);
         } else {
             const rawMsg = res.data?.message || '';
             const friendlyMsg = /pending email not found/i.test(rawMsg)

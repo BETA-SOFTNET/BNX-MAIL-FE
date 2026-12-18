@@ -36,7 +36,7 @@ import {
 } from "../utils/searchUtils";
 import { getEmailPreviewSnippet } from "../utils/htmlUtils";
 import { resolveProfilePictureUrl } from "../utils/accountUtils";
-import { clearAvatarCache } from "../utils/profileAvatarCache";
+import { clearAvatarCache, isAvatarUrlFailed, markAvatarUrlFailed } from "../utils/profileAvatarCache";
 
 const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSidebar, onToggleBitToolSidebar, isBitToolSidebarOpen = false, onOpenNotes, isDesktopSidebarOpen = true }) => {
   const { t } = useTranslation();
@@ -65,7 +65,16 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
   const otherSessions = allSessions.filter(sess => sess && typeof sess === 'object' && sess.email && sess.email !== user?.email);
 
   const [showDropdown, setShowDropdown] = useState(false);
+  const [, setFailedAvatarTick] = useState(0);
   const dropdownRef = useRef(null);
+  const getUsableAvatarUrl = (rawUrl) => {
+    const resolved = resolveProfilePictureUrl(rawUrl);
+    return resolved && !isAvatarUrlFailed(resolved) ? resolved : "";
+  };
+  const handleAvatarImgError = (failedUrl, email = null) => {
+    markAvatarUrlFailed(failedUrl, email);
+    setFailedAvatarTick((n) => n + 1);
+  };
   const [showAppLauncher, setShowAppLauncher] = useState(false);
   const [showDateFilterDropdown, setShowDateFilterDropdown] = useState(false);
   const [showCustomCalendar, setShowCustomCalendar] = useState(false);
@@ -597,12 +606,15 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                   >
                     {/* Sender Profile Image / Avatar */}
                     <div className="shrink-0">
-                      {resolveProfilePictureUrl(e.avatarUrl) ? (
+                      {getUsableAvatarUrl(e.avatarUrl) ? (
                         <img
-                          src={resolveProfilePictureUrl(e.avatarUrl)}
+                          src={getUsableAvatarUrl(e.avatarUrl)}
                           alt={personName}
                           className="w-8 h-8 rounded-full object-cover border border-gray-200 dark:border-gray-700 shadow-xs"
-                          onError={(err) => { err.currentTarget.style.display = 'none'; }}
+                          onError={(err) => {
+                            err.currentTarget.style.display = 'none';
+                            handleAvatarImgError(getUsableAvatarUrl(e.avatarUrl) || e.avatarUrl, personEmail);
+                          }}
                         />
                       ) : (
                         <div className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs bg-blue-500 text-white shadow-xs select-none">
@@ -977,10 +989,10 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
               onClick={() => setShowDropdown(!showDropdown)}
               className="flex items-center gap-1.5 sm:gap-2 p-1 sm:pr-2.5 lg:pr-3 rounded-full bg-white/10 hover:bg-white/20 transition-all border border-transparent hover:border-white/20 cursor-pointer"
             >
-              {resolveProfilePictureUrl(user?.profilePictureUrl) ? (
+              {getUsableAvatarUrl(user?.profilePictureUrl) ? (
                 <>
                   <img
-                    src={resolveProfilePictureUrl(user.profilePictureUrl)}
+                    src={getUsableAvatarUrl(user.profilePictureUrl)}
                     alt="Profile"
                     className="h-7 w-7 sm:h-8 sm:w-8 rounded-full object-cover shadow-sm border border-white/20 shrink-0"
                     onError={(e) => {
@@ -988,6 +1000,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                       if (e.currentTarget.nextElementSibling) {
                         e.currentTarget.nextElementSibling.style.display = "flex";
                       }
+                      handleAvatarImgError(getUsableAvatarUrl(user?.profilePictureUrl) || user?.profilePictureUrl, user?.email);
                     }}
                   />
                   <div
@@ -1040,10 +1053,10 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                   />
 
                   <div className="relative inline-block group cursor-pointer mb-2.5" onClick={() => fileInputRef.current?.click()}>
-                    {resolveProfilePictureUrl(user?.profilePictureUrl) ? (
+                    {getUsableAvatarUrl(user?.profilePictureUrl) ? (
                       <>
                         <img
-                          src={resolveProfilePictureUrl(user.profilePictureUrl)}
+                          src={getUsableAvatarUrl(user.profilePictureUrl)}
                           alt={user?.username}
                           className={`w-16 h-16 rounded-full object-cover border-2 border-primary/20 ${uploadingAvatar ? 'opacity-50' : 'group-hover:opacity-80 transition-opacity'}`}
                           onError={(e) => {
@@ -1051,6 +1064,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                             if (e.currentTarget.nextElementSibling) {
                               e.currentTarget.nextElementSibling.style.display = "flex";
                             }
+                            handleAvatarImgError(getUsableAvatarUrl(user?.profilePictureUrl) || user?.profilePictureUrl, user?.email);
                           }}
                         />
                         <div
@@ -1110,10 +1124,10 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                         className="flex items-center justify-between px-4 py-2.5 hover:bg-gray-50 dark:hover:bg-gray-800/50 cursor-pointer transition-all border-b last:border-b-0 dark:border-gray-800/30"
                       >
                         <div className="flex items-center gap-2.5 truncate">
-                          {resolveProfilePictureUrl(sess.profilePictureUrl) ? (
+                          {getUsableAvatarUrl(sess.profilePictureUrl) ? (
                             <>
                               <img
-                                src={resolveProfilePictureUrl(sess.profilePictureUrl)}
+                                src={getUsableAvatarUrl(sess.profilePictureUrl)}
                                 alt={sess.username}
                                 className="w-7 h-7 rounded-full object-cover shrink-0"
                                 onError={(e) => {
@@ -1121,6 +1135,7 @@ const NavBar = ({ searchQuery, setSearchQuery, onOpenMenu, onToggleDesktopSideba
                                   if (e.currentTarget.nextElementSibling) {
                                     e.currentTarget.nextElementSibling.style.display = "flex";
                                   }
+                                  handleAvatarImgError(getUsableAvatarUrl(sess.profilePictureUrl) || sess.profilePictureUrl, sess.email);
                                 }}
                               />
                               <div

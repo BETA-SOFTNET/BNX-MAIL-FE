@@ -2740,6 +2740,7 @@ const ComposeWindow = ({
                 isPendingUndo: Boolean(resolvedSendId && isQueuedPending),
               },
               wasStarred: isStarredDraft,
+              rawComposeSnapshot,
               emailData: {
                 from: user?.email,
                 senderEmail: user?.email,
@@ -2762,6 +2763,8 @@ const ComposeWindow = ({
               }
             });
           }
+        } else {
+          throw new Error(response?.data?.message || "Failed to send email");
         }
       } catch (err) {
         console.error("Draft send error:", err);

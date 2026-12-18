@@ -157,4 +157,23 @@ import { mergeRecipientSuggestions, filterRecipientSuggestions } from "./recipie
   assert.equal(res.needsDatabaseLookup, false);
 }
 
+// Test 6: Failed URL tracking normalizes origin variants and clears cached email lookup
+{
+  clearAvatarCache();
+  seedAvatarCache("carol@bnxmail.com", "https://api.bnxmail.com/api/users/profile-picture/carol@bnxmail.com?v=1");
+  markAvatarUrlFailed(
+    "https://api.bnxmail.com/api/users/profile-picture/carol@bnxmail.com?v=1",
+    "carol@bnxmail.com"
+  );
+  assert.equal(
+    isAvatarUrlFailed("/api/users/profile-picture/carol@bnxmail.com?v=1"),
+    true
+  );
+  assert.equal(
+    isAvatarUrlFailed("https://api.bnxmail.com/api/users/profile-picture/carol@bnxmail.com?v=2"),
+    false
+  );
+  assert.equal(getCachedAvatar("carol@bnxmail.com").avatarUrl, null);
+}
+
 console.log("profileAvatarDisplay tests passed!");

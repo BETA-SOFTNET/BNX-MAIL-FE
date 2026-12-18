@@ -80,15 +80,37 @@ export const clearAvatarCache = (email = null) => {
   failedUrlCache.clear();
 };
 
-export const markAvatarUrlFailed = (url) => {
+const normalizeFailedAvatarUrlKey = (url) => {
+  if (typeof url !== "string" || !url.trim()) return "";
+  const trimmed = url.trim();
+  const profilePicIdx = trimmed.indexOf("/api/users/profile-picture/");
+  if (profilePicIdx !== -1) {
+    return trimmed.slice(profilePicIdx);
+  }
+  return trimmed;
+};
+
+export const markAvatarUrlFailed = (url, email = null) => {
+  const canonicalKey = normalizeFailedAvatarUrlKey(url);
+  if (canonicalKey) {
+    failedUrlCache.add(canonicalKey);
+  }
   if (typeof url === "string" && url.trim()) {
     failedUrlCache.add(url.trim());
+  }
+  if (email) {
+    const emailKey = normalizeAvatarEmail(email);
+    if (emailKey) {
+      seedAvatarCache(emailKey, null);
+    }
   }
 };
 
 export const isAvatarUrlFailed = (url) => {
   if (typeof url !== "string" || !url.trim()) return false;
-  return failedUrlCache.has(url.trim());
+  const trimmed = url.trim();
+  const canonicalKey = normalizeFailedAvatarUrlKey(trimmed);
+  return failedUrlCache.has(trimmed) || (canonicalKey ? failedUrlCache.has(canonicalKey) : false);
 };
 
 export const doesUserMatchEmail = (user, email) => {
@@ -124,12 +146,13 @@ export const fetchDeduplicatedUserAvatar = async (email, mailAPI) => {
     try {
       const res = await mailAPI.lookupUser(key);
       const data = res?.data?.data ?? (res?.data && res.data.email ? res.data : null);
-      const url =
+      const resolvedUrl =
         data?.avatarUrl ||
         data?.profilePictureUrl ||
         data?.profilePicture ||
         data?.avatar ||
         null;
+      const url = resolvedUrl && !isAvatarUrlFailed(resolvedUrl) ? resolvedUrl : null;
       seedAvatarCache(key, url);
       return url;
     } catch {

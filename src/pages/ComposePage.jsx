@@ -585,6 +585,7 @@ const ComposePage = () => {
               isPendingUndo: Boolean(resolvedSendId && isQueuedPending),
             },
             wasStarred: isStarredDraft,
+            rawComposeSnapshot,
             emailData: {
               ...formData,
               isHtml: true,
@@ -594,6 +595,8 @@ const ComposePage = () => {
           });
         }
         navigate("/inbox");
+      } else {
+        throw new Error(response?.data?.message || "Failed to send email");
       }
     } catch (err) {
       setError(err.response?.data?.message || "Failed to send email");
