@@ -150,7 +150,8 @@ export const SocketProvider = ({ children }) => {
                         fetchEmails(sendActiveFolder, true);
                     }
                 } else if (data.status === 'failed') {
-                    toast.error('Failed to send email');
+                    console.error('[SocketContext][send_progress] Failed to send email:', data);
+                    toast.error(data?.message || data?.error || 'Failed to send email');
                 }
                 break;
             case 'snooze_wake':
