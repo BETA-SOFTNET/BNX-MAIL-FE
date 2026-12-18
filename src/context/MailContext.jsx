@@ -7654,7 +7654,7 @@ export const MailProvider = ({ children }) => {
                     deferredSendTimersRef.current.delete(sendIdKey);
                     return;
                 }
-                if ((st === 'PENDING_UNDO' || st === 'SENDING') && attempt < 12) {
+                if ((st === 'PENDING_UNDO' || st === 'SENDING') && attempt < 30) {
                     const retryDelay = st === 'PENDING_UNDO' ? 1200 : 1500;
                     const retryTimer = setTimeout(() => pollUntilDelivered(attempt + 1), retryDelay);
                     const existing = deferredSendTimersRef.current.get(sendIdKey) || {};
@@ -7680,6 +7680,11 @@ export const MailProvider = ({ children }) => {
                     );
                     return;
                 }
+                if (st !== 'SENT') {
+                    // Never treat an unconfirmed/queued state as completed delivery after polling exhaustion
+                    deferredSendTimersRef.current.delete(sendIdKey);
+                    return;
+                }
                 finalized = true;
                 deferredSendTimersRef.current.delete(sendIdKey);
                 const mergedSentEmail = {
@@ -7687,7 +7692,7 @@ export const MailProvider = ({ children }) => {
                     ...pendingPayload,
                     uid: pendingPayload.sentUid || sentEmail?.uid || null,
                     sentUid: pendingPayload.sentUid || sentEmail?.sentUid || null,
-                    status: st || 'SENT',
+                    status: 'SENT',
                 };
                 setViewedSentEmail((prev) => {
                     if (!prev || prev.sendId !== sendIdKey) return prev;
@@ -7712,17 +7717,13 @@ export const MailProvider = ({ children }) => {
                     runCleanup: true,
                 });
             } catch {
-                finalized = true;
+                if (attempt < 4 && deferredSendTimersRef.current.has(sendIdKey)) {
+                    const retryTimer = setTimeout(() => pollUntilDelivered(attempt + 1), 1500);
+                    const existing = deferredSendTimersRef.current.get(sendIdKey) || {};
+                    deferredSendTimersRef.current.set(sendIdKey, { ...existing, cleanupTimer: retryTimer });
+                    return;
+                }
                 deferredSendTimersRef.current.delete(sendIdKey);
-                await commitDeliveredEmailEffects({
-                    draftId,
-                    draftUid,
-                    imapDraftUid,
-                    sentEmail,
-                    wasStarred,
-                    emailData,
-                    runCleanup: true,
-                });
             }
         };
 
