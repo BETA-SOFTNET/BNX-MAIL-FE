@@ -2767,7 +2767,14 @@ const ComposeWindow = ({
           throw new Error(response?.data?.message || "Failed to send email");
         }
       } catch (err) {
-        console.error("Draft send error:", err);
+        console.error("[SendEmail][FloatingCompose] Error details:", {
+          message: err?.message,
+          status: err?.response?.status,
+          responseData: err?.response?.data,
+          requestUrl: err?.config?.url,
+          requestPayload: err?.config?.data,
+          error: err,
+        });
         const errorMsg = err.response?.data?.message || err.response?.data?.error || err.message || "Failed to send email";
         setError(errorMsg);
         toast.error(errorMsg);

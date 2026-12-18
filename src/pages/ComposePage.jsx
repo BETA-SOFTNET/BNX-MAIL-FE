@@ -599,6 +599,15 @@ const ComposePage = () => {
         throw new Error(response?.data?.message || "Failed to send email");
       }
     } catch (err) {
+      console.error("[SendEmail][ComposePage] Error details:", {
+        message: err?.message,
+        status: err?.response?.status,
+        responseData: err?.response?.data,
+        requestUrl: err?.config?.url,
+        requestPayload: err?.config?.data,
+        formData: { to: formData?.to, cc: formData?.cc, bcc: formData?.bcc, subject: formData?.subject },
+        error: err,
+      });
       setError(err.response?.data?.message || "Failed to send email");
     } finally {
       setSending(false);

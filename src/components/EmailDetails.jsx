@@ -2989,7 +2989,14 @@ const EmailDetails = ({
         throw new Error(res.data?.message || "Failed to send email");
       }
     } catch (err) {
-      console.error("Failed to send inline reply/forward:", err);
+      console.error("[SendEmail][EmailDetails] Error details:", {
+        message: err?.message,
+        status: err?.response?.status,
+        responseData: err?.response?.data,
+        requestUrl: err?.config?.url,
+        requestPayload: err?.config?.data,
+        error: err,
+      });
       toast.error(err.response?.data?.message || err.message || "Failed to send email", { id: toastId });
     } finally {
       sendingReplyRef.current = false;
