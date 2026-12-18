@@ -579,13 +579,13 @@ const CommentMessageItem = React.memo(({
   if (!hasText && atts.length === 0) return null;
 
   return (
-    <div className="flex justify-start animate-in fade-in slide-in-from-bottom-2 duration-300 comment-card printable-item print:mb-3">
-      <div className="max-w-[85%] sm:max-w-[75%] print:max-w-full flex flex-col items-start min-w-0">
-        <span className="text-[10px] font-bold mb-1 ml-2 opacity-60 print:opacity-100 print:text-gray-700 print:text-[11px]" style={{ color: theme.subText }}>
+    <div className={`flex ${isMe ? 'justify-end' : 'justify-start'} animate-in fade-in slide-in-from-bottom-2 duration-300 comment-card printable-item print:mb-3`}>
+      <div className={`max-w-[85%] sm:max-w-[75%] print:max-w-full flex flex-col ${isMe ? 'items-end' : 'items-start'} min-w-0`}>
+        <span className={`text-[10px] font-bold mb-1 opacity-60 print:opacity-100 print:text-gray-700 print:text-[11px] ${isMe ? 'mr-2 text-right' : 'ml-2 text-left'}`} style={{ color: theme.subText }}>
           {senderName}
         </span>
-        <div className="flex flex-col w-fit max-w-full min-w-0 print:w-full">
-          <div className="flex items-center gap-1.5 group/comment max-w-full min-w-0">
+        <div className={`flex flex-col w-fit max-w-full min-w-0 print:w-full ${isMe ? 'items-end' : 'items-start'}`}>
+          <div className={`flex items-center gap-1.5 group/comment max-w-full min-w-0 ${isMe ? 'flex-row-reverse' : ''}`}>
             <div 
               className={`px-4 py-2.5 rounded-2xl shadow-sm relative min-w-0 max-w-full overflow-hidden print:rounded-xl print:border print:border-gray-300 print:bg-white print:text-black print:shadow-none ${
                 isMe 
@@ -634,7 +634,7 @@ const CommentMessageItem = React.memo(({
 
           {/* Timestamp outside and below the bubble */}
           <div 
-            className="text-[9px] mt-1 opacity-60 font-medium select-none text-gray-500 dark:text-gray-400 self-end mr-2 text-right print:opacity-100 print:text-gray-500 flex items-center gap-1"
+            className={`text-[9px] mt-1 opacity-60 font-medium select-none text-gray-500 dark:text-gray-400 print:opacity-100 print:text-gray-500 flex items-center gap-1 ${isMe ? 'self-end mr-2 text-right' : 'self-start ml-2 text-left'}`}
           >
             <span>{formatTime(msg.timestamp)}</span>
             {msg.isOptimistic && <span>• sending...</span>}
