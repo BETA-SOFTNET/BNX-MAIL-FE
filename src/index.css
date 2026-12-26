@@ -33,6 +33,17 @@
     overflow: hidden;
   }
 
+  /* Allow natural document vertical scrolling on the public BNX Mail landing page */
+  html.bnx-landing-scroll,
+  html.bnx-landing-scroll body,
+  html.bnx-landing-scroll #root {
+    height: auto;
+    min-height: 100%;
+    overflow-x: clip;
+    overflow-y: auto;
+    scroll-behavior: smooth;
+  }
+
   body {
     @apply antialiased text-slate-900 bg-background-light transition-colors duration-300;
   }

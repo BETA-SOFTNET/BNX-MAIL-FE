@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Mail,
@@ -96,6 +96,14 @@ const WHY_CHOOSE_ITEMS = [
 const Landing = () => {
   const navigate = useNavigate();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const rootEl = document.documentElement;
+    rootEl.classList.add("bnx-landing-scroll");
+    return () => {
+      rootEl.classList.remove("bnx-landing-scroll");
+    };
+  }, []);
 
   const scrollToSection = (id) => {
     setMobileMenuOpen(false);
@@ -242,7 +250,7 @@ const Landing = () => {
         {/* Hero Section */}
         <section
           id="home"
-          className="relative overflow-hidden bg-gradient-to-b from-blue-50/80 via-white to-white pt-14 pb-20 sm:pt-20 sm:pb-28"
+          className="relative overflow-hidden scroll-mt-20 bg-gradient-to-b from-blue-50/80 via-white to-white pt-14 pb-20 sm:pt-20 sm:pb-28"
         >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
@@ -376,7 +384,7 @@ const Landing = () => {
         </section>
 
         {/* Features Section */}
-        <section id="features" className="py-20 bg-white border-t border-slate-100">
+        <section id="features" className="scroll-mt-20 py-20 bg-white border-t border-slate-100">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="text-center max-w-2xl mx-auto mb-14 space-y-3">
               <span className="text-xs font-bold uppercase tracking-widest text-[#135bec]">
@@ -415,7 +423,7 @@ const Landing = () => {
         </section>
 
         {/* Why Choose BNX Mail Section */}
-        <section id="about" className="py-20 bg-gradient-to-b from-blue-50/60 to-white border-t border-blue-100/60">
+        <section id="about" className="scroll-mt-20 py-20 bg-gradient-to-b from-blue-50/60 to-white border-t border-blue-100/60">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <div className="text-center max-w-2xl mx-auto mb-12 space-y-3">
               <span className="text-xs font-bold uppercase tracking-widest text-[#135bec]">
@@ -476,7 +484,7 @@ const Landing = () => {
       </main>
 
       {/* Footer */}
-      <footer id="contact" className="bg-slate-900 text-slate-300 border-t border-slate-800">
+      <footer id="contact" className="scroll-mt-20 bg-slate-900 text-slate-300 border-t border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-8 pb-10 border-b border-slate-800">
             <div className="md:col-span-2 space-y-3">
