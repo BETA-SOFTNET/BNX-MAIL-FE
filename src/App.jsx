@@ -13,6 +13,7 @@ import { lazyRetry } from "./utils/lazyRetry";
 import Login from "./pages/Login";
 
 /* Lazy-loaded authenticated workspace shell & public/secondary pages */
+const Landing = lazyRetry(() => import("./pages/Landing"), "Landing");
 const AuthenticatedShell = lazyRetry(() => import("./components/AuthenticatedShell"), "AuthenticatedShell");
 const ForgotPassword = lazyRetry(() => import("./pages/ForgotPassword"), "ForgotPassword");
 const CreateMailbox = lazyRetry(() => import("./pages/CreateMailbox"), "CreateMailbox");
@@ -160,6 +161,7 @@ const App = () => (
             <ErrorBoundary>
               <React.Suspense fallback={<PageLoader />}>
                 <Routes>
+                  <Route path="/" element={<Landing />} />
                   <Route path="/login" element={<Login />} />
                   <Route path="/register" element={<Navigate to="/signup/selection" replace />} />
 
