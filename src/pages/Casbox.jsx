@@ -4412,10 +4412,14 @@ const Casbox = () => {
 
   const handleCombineRowClick = (item) => {
     if (!item?.msg) return;
-    const { msg, isSent } = item;
-    const targetId = msg?.id !== undefined && msg?.id !== null ? msg.id : msg?.uid;
-    if (!isSent && targetId) {
-      markMessagesAsSeen([targetId]);
+    const { msg, messages: convoMsgs } = item;
+    const msgsToCheck = Array.isArray(convoMsgs) && convoMsgs.length > 0 ? convoMsgs : [msg];
+    const unreadReceivedIds = msgsToCheck
+      .filter((m) => !isCurrentUser(m?.senderEmail || m?.sender))
+      .map((m) => (m?.id !== undefined && m?.id !== null ? m.id : m?.uid))
+      .filter((id) => id !== undefined && id !== null);
+    if (unreadReceivedIds.length > 0) {
+      markMessagesAsSeen(unreadReceivedIds);
     }
     handleSelectMessage(msg);
   };
@@ -5386,50 +5390,67 @@ const Casbox = () => {
     setForwardSearchTerm("");
   }, [forwardingMessage, selectedForwardContactEmails, isSendingForward, cleanMessageBody, getDisplayName, selectedMessage, getOtherUserEmail, availableForwardContacts]);
 
-  // Unified all-messages list for Combine tab (only accepted conversations, excluding requests & archive)
+  // Contact-grouped conversations list for Combine tab (one conversation per contact pair)
   const unifiedCombineMessages = useMemo(() => {
     if (!messagesConversations || messagesConversations.length === 0) return [];
 
-    const seenIds = new Set();
+    const seenContacts = new Set();
     const list = [];
 
     for (let g = 0; g < messagesConversations.length; g++) {
       const grp = messagesConversations[g];
       const msgs = grp.messages || [];
+      const seenMsgKeys = new Set();
+      const convoMsgs = [];
+
       for (let i = 0; i < msgs.length; i++) {
-        const msg = msgs[i];
-        const id = msg.id ?? msg.uid ?? `${msg.timestamp}-${msg.senderEmail || msg.sender}-${msg.receiverEmail || msg.receiver}-${msg.body}`;
-        const dedupeKey = getCasboxCanonicalMessageKey(msg) || String(id);
-        if (seenIds.has(dedupeKey)) continue;
-        if (deletedMessageIds.has(id) || deletedMessageIds.has(String(id))) continue;
-        if (isMsgArchived(msg)) continue;
-        seenIds.add(dedupeKey);
-
-        const sender = normalizeEmail(msg.senderEmail || msg.sender);
-        const receiver = normalizeEmail(msg.receiverEmail || msg.receiver);
-        if (!sender || !receiver) continue;
-
-        const isMe = isCurrentUser(sender);
-        const rawContact = isMe
-          ? (msg.receiverEmail || msg.receiver || grp.contact)
-          : (msg.senderEmail || msg.sender || grp.contact);
-        if (!rawContact) continue;
-
-        const contactNorm = normalizeEmail(rawContact);
-        const ts = getTimestampMs(msg.timestamp);
-
-        list.push({
-          msg,
-          id,
-          isSent: isMe,
-          contact: rawContact,
-          contactNorm,
-          timestampMs: ts,
-        });
+        const m = msgs[i];
+        const mId = m.id ?? m.uid ?? `${m.timestamp}-${m.senderEmail || m.sender}-${m.receiverEmail || m.receiver}-${m.body}`;
+        const dedupeKey = getCasboxCanonicalMessageKey(m) || String(mId);
+        if (seenMsgKeys.has(dedupeKey)) continue;
+        if (deletedMessageIds.has(mId) || deletedMessageIds.has(String(mId))) continue;
+        if (isMsgArchived(m)) continue;
+        seenMsgKeys.add(dedupeKey);
+        convoMsgs.push(m);
       }
+
+      if (convoMsgs.length === 0) continue;
+
+      convoMsgs.sort((a, b) => getTimestampMs(b.timestamp) - getTimestampMs(a.timestamp));
+      const latestMsg = convoMsgs[0];
+
+      const sender = normalizeEmail(latestMsg.senderEmail || latestMsg.sender);
+      const receiver = normalizeEmail(latestMsg.receiverEmail || latestMsg.receiver);
+      if (!sender || !receiver) continue;
+
+      const isMe = isCurrentUser(sender);
+      const rawContact = grp.contact || (isMe
+        ? (latestMsg.receiverEmail || latestMsg.receiver)
+        : (latestMsg.senderEmail || latestMsg.sender));
+      if (!rawContact) continue;
+
+      const contactNorm = grp.contactNorm || normalizeEmail(rawContact);
+      const contactLocal = grp.contactLocal || (contactNorm.includes('@') ? contactNorm.split('@')[0] : contactNorm);
+      const contactKey = contactNorm.includes('@') ? contactNorm : contactLocal;
+      if (seenContacts.has(contactKey) || (contactLocal && seenContacts.has(contactLocal))) continue;
+      seenContacts.add(contactKey);
+      if (contactLocal) seenContacts.add(contactLocal);
+
+      const ts = getTimestampMs(latestMsg.timestamp);
+
+      list.push({
+        msg: latestMsg,
+        id: contactKey,
+        isSent: isMe,
+        contact: rawContact,
+        contactNorm,
+        timestampMs: ts,
+        messages: convoMsgs,
+        unreadCount: grp.unreadCount ?? 0,
+      });
     }
 
-    // Sort ALL messages globally using the existing message timestamp - newest at top
+    // Sort conversations using the latest message timestamp - newest at top
     list.sort((a, b) => b.timestampMs - a.timestampMs);
     return list;
   }, [messagesConversations, isCurrentUser, deletedMessageIds, isMsgArchived]);
@@ -5438,9 +5459,10 @@ const Casbox = () => {
     if (!unifiedCombineMessages || unifiedCombineMessages.length === 0) return [];
     if (!isCasboxFiltering) return unifiedCombineMessages;
     const nowMs = Date.now();
-    return unifiedCombineMessages.filter((item) =>
-      matchesCasboxSearchAndDate(item.msg, { ...casboxFilterOptions, nowMs })
-    );
+    return unifiedCombineMessages.filter((item) => {
+      const msgs = Array.isArray(item.messages) && item.messages.length > 0 ? item.messages : [item.msg];
+      return msgs.some((m) => matchesCasboxSearchAndDate(m, { ...casboxFilterOptions, nowMs }));
+    });
   }, [unifiedCombineMessages, isCasboxFiltering, casboxFilterOptions]);
 
   const headerComponent = (
