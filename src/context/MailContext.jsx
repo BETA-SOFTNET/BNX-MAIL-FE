@@ -3958,7 +3958,7 @@ export const MailProvider = ({ children }) => {
             }
         }
         if (!targetEmail && pagesCache.current) {
-            for (const f of ['inbox', 'all-inbox', 'starred', 'sent', 'draft', 'drafts', 'archive', 'all-mail', 'allmail']) {
+            for (const f of ['inbox', 'all-inbox', 'starred', 'sent', 'draft', 'drafts', 'archive', 'spam', 'all-mail', 'allmail']) {
                 if (pagesCache.current[f]) {
                     for (const p of Object.values(pagesCache.current[f])) {
                         if (Array.isArray(p)) {
@@ -3973,9 +3973,6 @@ export const MailProvider = ({ children }) => {
 
         // 2. Toggle star status in frontend localStorage
         const emailFolder = isTargetDraft ? 'draft' : normalizeFolderName(targetEmail?.folderName || targetFolder, targetEmail);
-        if (isSpamEmailItem(targetEmail, emailFolder)) {
-            return;
-        }
         const starKey = getEmailStarKey(strUid, emailFolder, targetEmail);
         const isCurrentlyStarred = isEmailStarred(strUid, emailFolder, targetEmail);
         const nextStarred = !isCurrentlyStarred;
@@ -4047,6 +4044,7 @@ export const MailProvider = ({ children }) => {
             nextSet.delete(`draft:${strUid}`);
             nextSet.delete(`drafts:${strUid}`);
             nextSet.delete(`archive:${strUid}`);
+            nextSet.delete(`spam:${strUid}`);
             for (const id of Array.from(nextSet)) {
                 if (id === strUid || id.endsWith(`:${strUid}`)) {
                     nextSet.delete(id);
@@ -4216,7 +4214,9 @@ export const MailProvider = ({ children }) => {
 
         // 6. Persist star status in backend database via existing API (skip frontend-only scheduled folder)
         if (targetFolder !== 'scheduled' && emailFolder !== 'scheduled') {
-            const backendFolder = targetFolder === 'draft' ? 'Drafts' : (targetEmail?.folderName || targetFolder || 'INBOX');
+            const backendFolder = targetFolder === 'draft'
+                ? 'Drafts'
+                : (targetEmail?.folderName || (targetFolder === 'spam' ? 'Spam' : targetFolder) || 'INBOX');
             mailAPI.toggleStar(strUid, backendFolder)
                 .then(() => {
                     bumpFolderMutationVersion(['starred']);

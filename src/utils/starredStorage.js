@@ -19,6 +19,7 @@ export const getUserKey = (prefix, userEmail) => {
  */
 export const normalizeFolderName = (folder, email = null) => {
   if (email && (email.isDraft === true || email.draft === true)) return 'draft';
+  if (email && (email.isSpam === true || email.spam === true)) return 'spam';
   if (!folder) return '';
   const f = String(folder).trim().toLowerCase();
   if (f.includes('draft')) return 'draft';
@@ -154,7 +155,6 @@ export const collectSpamIdentitySets = (spamListOrCache) => {
 
 export const isExcludedFromStarred = (email, userEmail, folder = '', liveSpamIdentities = null) => {
   if (!email && !folder) return false;
-  if (isSpamEmailItem(email, folder)) return true;
 
   const msgId = normalizeStarMessageId(email?.messageId || email?.msgId);
   if (liveSpamIdentities) {
