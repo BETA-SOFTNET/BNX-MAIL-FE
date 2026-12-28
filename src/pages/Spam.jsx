@@ -157,6 +157,7 @@ const Spam = ({ searchQuery }) => {
         setSelectedEmailOverride(null);
         setSelectedEmailUid(null);
       }}
+      onStar={(uid, f) => handleToggleStar(uid, f || "spam", selectedEmail)}
       onReply={handleReply}
       onForward={handleForward}
       onApplyLabel={handleApplyLabel}
@@ -238,6 +239,7 @@ const Spam = ({ searchQuery }) => {
           selectedEmailId={selectedEmail?.uid}
           onSelectEmail={handleSelectEmail}
           onDelete={(uid) => handleMoveToTrash(uid, "spam")}
+          onStar={(uid, f) => handleToggleStar(uid, f || "spam")}
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
           isSpam={true}

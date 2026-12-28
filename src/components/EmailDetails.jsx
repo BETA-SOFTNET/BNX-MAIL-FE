@@ -3599,24 +3599,26 @@ const EmailDetails = ({
             <MdPrint size={20} />
           </button>
 
+          {!isTrashMode && (
+            <button
+              onClick={handleStarClick}
+              className="p-2 rounded-full cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+              title={isStarred ? t("common.unstar", "Unstar") : t("common.star", "Star")}
+              aria-label={isStarred ? "Unstar email" : "Star email"}
+            >
+              <MdStar
+                size={20}
+                className={
+                  isStarred
+                    ? "text-yellow-500 fill-current drop-shadow-sm"
+                    : "text-gray-400 dark:text-gray-500"
+                }
+              />
+            </button>
+          )}
+
           {!isTrashMode && !isSpamMode && (
             <>
-              <button
-                onClick={handleStarClick}
-                className="p-2 rounded-full cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-                title={isStarred ? t("common.unstar", "Unstar") : t("common.star", "Star")}
-                aria-label={isStarred ? "Unstar email" : "Star email"}
-              >
-                <MdStar
-                  size={20}
-                  className={
-                    isStarred
-                      ? "text-yellow-500 fill-current drop-shadow-sm"
-                      : "text-gray-400 dark:text-gray-500"
-                  }
-                />
-              </button>
-
               {canUseImportantOption && (
                 <button
                   type="button"

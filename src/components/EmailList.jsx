@@ -452,7 +452,7 @@ const EmailList = ({
                   </div>
 
                   {/* Star Button */}
-                  {!isRowTrash && !isRowSpam && (
+                  {!isRowTrash && (
                     <div className="flex items-center shrink-0" onClick={(e) => e.stopPropagation()}>
                       {(() => {
                         const isDraft = email.folderName?.toLowerCase() === "draft" ||

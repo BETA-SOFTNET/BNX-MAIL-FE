@@ -2196,25 +2196,26 @@ export const MailProvider = ({ children }) => {
             }
         });
 
-        // Spam emails MUST be included in All Mail (never marked starred)
-        const allMailSpamIdentities = collectSpamIdentitySets(
-            spamRes.success && Array.isArray(spamRes.emails) ? spamRes.emails : pagesCache.current?.['spam']
-        );
+        // Spam emails MUST be included in All Mail (preserve starred status)
         if (spamRes.success && Array.isArray(spamRes.emails)) {
-            mergedEmails.push(...spamRes.emails.map(e => ({
-                ...e,
-                folderName: e.folderName || 'Spam',
-                isSpam: true,
-                spam: true,
-                starred: false,
-                isStarred: false
-            })));
+            mergedEmails.push(...spamRes.emails.map(e => {
+                const uidStr = String(e.uid ?? e.id ?? '');
+                const folderName = e.folderName || 'Spam';
+                const isStarredSpam = isEmailStarred(uidStr, folderName, e);
+                return {
+                    ...e,
+                    folderName,
+                    isSpam: true,
+                    spam: true,
+                    starred: isStarredSpam,
+                    isStarred: isStarredSpam
+                };
+            }));
         }
 
-        // Starred emails (server + local starred drafts), excluding Spam items
+        // Starred emails (server + local starred drafts + starred spam)
         if (starredRes.success && Array.isArray(starredRes.emails)) {
             mergedEmails.push(...starredRes.emails
-                .filter(e => !isExcludedFromStarred(e, user?.email, e.folderName, allMailSpamIdentities))
                 .map(e => {
                     const isDraft = e.isDraft === true || e.draft === true || e.folderName?.toLowerCase()?.includes('draft');
                     return {
@@ -2232,7 +2233,6 @@ export const MailProvider = ({ children }) => {
             if (!email) return;
             const fLower = (email.folderName || '').toLowerCase();
             if (fLower === 'trash' || fLower === 'deleted' || email.isTrash || email.deleted) return;
-            if (isExcludedFromStarred(email, user?.email, email.folderName, allMailSpamIdentities)) return;
             const uidStr = String(email.uid ?? email.id ?? '');
             const isDraft = email.isDraft === true || email.draft === true || fLower.includes('draft');
             const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
@@ -2556,8 +2556,7 @@ export const MailProvider = ({ children }) => {
             const uidStr = String(m.uid ?? m.id ?? '');
             const isDraftItem = isDraftFolder || Boolean(m.isDraft || m.draft || m.folderName?.toLowerCase()?.includes('draft'));
             const f = isDraftItem ? 'draft' : (m.folderName || folderKey);
-            const isSpamItem = folderKey === 'spam' || isSpamEmailItem(m, f) || isExcludedFromStarred(m, user?.email, f, liveSpamIdentities);
-            const isStarred = isSpamItem ? false : (folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m));
+            const isStarred = folderKey === 'starred' ? true : isEmailStarred(uidStr, f, m);
             const isImportant = isEmailImportant(uidStr, m, f);
             const isMarkedRead = matchesReadOverrideSet(readUidsRef.current, uidStr, f, m);
             const isMarkedUnread = matchesReadOverrideSet(unreadUidsRef.current, uidStr, f, m);
@@ -2628,11 +2627,8 @@ export const MailProvider = ({ children }) => {
             normalizedEmails = filterDuplicateSpamEmails(normalizedEmails);
         }
 
-        let excludedStarredSpamCount = 0;
+        const excludedStarredSpamCount = 0;
         if (folderKey === 'starred') {
-            const beforeStarFilter = normalizedEmails.length;
-            normalizedEmails = normalizedEmails.filter(m => !isExcludedFromStarred(m, user?.email, m.folderName || 'starred', liveSpamIdentities));
-            excludedStarredSpamCount = Math.max(0, beforeStarFilter - normalizedEmails.length);
             normalizedEmails = deduplicateStarredEmails(normalizedEmails);
         }
 
@@ -2876,35 +2872,6 @@ export const MailProvider = ({ children }) => {
 
         if (folderKey === 'trash' || folderKey === 'spam') {
             normalizedEmails.forEach(m => removeStoredImportantEmail(m.uid ?? m.id, user?.email, m));
-            if (folderKey === 'spam' && normalizedEmails.length > 0) {
-                let updatedStarSet = null;
-                normalizedEmails.forEach((m) => {
-                    const uStr = String(m.uid ?? m.id ?? '');
-                    addSpamStarredExclusions(uStr, user?.email, 'spam', m);
-                    updatedStarSet = removeStarredEntriesForEmail(uStr, user?.email, 'spam', m);
-                });
-                if (updatedStarSet) {
-                    setStarredIds(updatedStarSet);
-                    starredIdsRef.current = updatedStarSet;
-                }
-                if (pagesCache.current?.['starred']) {
-                    const spamIds = collectSpamIdentitySets(normalizedEmails);
-                    let removedFromStarCache = 0;
-                    Object.keys(pagesCache.current['starred']).forEach((pKey) => {
-                        if (!Array.isArray(pagesCache.current['starred'][pKey])) return;
-                        const before = pagesCache.current['starred'][pKey].length;
-                        pagesCache.current['starred'][pKey] = pagesCache.current['starred'][pKey].filter((sm) => {
-                            const smMid = normalizeMessageId(sm?.messageId);
-                            if (smMid && spamIds.mids.has(smMid)) return false;
-                            return !isSpamEmailItem(sm, sm?.folderName);
-                        });
-                        removedFromStarCache += Math.max(0, before - pagesCache.current['starred'][pKey].length);
-                    });
-                    if (removedFromStarCache > 0 && typeof pagesCache.current['starred_total'] === 'number') {
-                        pagesCache.current['starred_total'] = Math.max(0, pagesCache.current['starred_total'] - removedFromStarCache);
-                    }
-                }
-            }
         }
 
         let calculatedTotal = normalizedEmails.length;
@@ -6899,21 +6866,15 @@ export const MailProvider = ({ children }) => {
             // Execute backend API first so any failure preserves Starred & original state intact
             await mailAPI.markSpam(uid, folder);
 
-            // 1. Immediately exclude & remove from Starred persistence (localStorage + state)
-            addSpamStarredExclusions(strUid, user?.email, spamSourceFolder || reqFolderNorm, spamItem);
-            const nextStarredSet = removeStarredEntriesForEmail(strUid, user?.email, spamSourceFolder || reqFolderNorm, spamItem);
-            starredIdsRef.current = nextStarredSet;
-            setStarredIds(nextStarredSet);
-
-            // 2. Remove from Important and Snoozed storage
+            // 1. Remove from Important and Snoozed storage (preserve starred status)
             removeStoredImportantEmail(strUid, getEffectiveUserIdentity(), spamItem);
             removeSnoozedEmail(user?.email, strUid);
 
-            // 3. Immediately update active folder state & total count
+            // 2. Immediately update active folder state & total count
             if (isAllMailActive) {
                 patchAllMailState(
                     m => matchesMarkedSpam(m, 'all-mail'),
-                    m => ({ ...m, folderName: 'Spam', isSpam: true, spam: true, starred: false, isStarred: false })
+                    m => ({ ...m, folderName: 'Spam', isSpam: true, spam: true })
                 );
             } else if (curLower !== 'spam') {
                 const prevSnapshot = Array.isArray(emailsRef.current) ? emailsRef.current : [];

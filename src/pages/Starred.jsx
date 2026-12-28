@@ -77,9 +77,6 @@ const Starred = ({ searchQuery }) => {
     if (fLower === 'archive' || fLower === 'archived' || e.isArchived === true || e.archived === true) {
       return false;
     }
-    if (isSpamEmailItem(e, e.folderName) || isExcludedFromStarred(e, user?.email, e.folderName || 'starred')) {
-      return false;
-    }
 
     // 1. Must be genuinely starred
     const isDraft = isDraftEmail(e);
