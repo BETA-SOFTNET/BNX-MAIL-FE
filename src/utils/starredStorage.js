@@ -518,10 +518,6 @@ export const isEmailIdStarred = (uid, userEmail, folder = '', email = null) => {
   const isDraft = folder === 'draft' || folder === 'drafts' || email?.isDraft === true || email?.draft === true || email?.folderName?.toLowerCase()?.includes('draft');
   const currentFolder = isDraft ? 'draft' : normalizeFolderName(folder || email?.folderName, email);
 
-  if (isSpamEmailItem(email, currentFolder) || isExcludedFromStarred(email, userEmail, currentFolder)) {
-    return false;
-  }
-
   // If checking draft, check draft-specific overrides/storage for Draft folder UI
   if (currentFolder === 'draft') {
     const idSet = getStoredStarredIds(userEmail);
