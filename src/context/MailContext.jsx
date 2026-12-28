@@ -1777,7 +1777,6 @@ export const MailProvider = ({ children }) => {
         const storedMap = getStoredStarredEmailsMap(user?.email);
         const currentStarredIds = getStoredStarredIds(user?.email);
         const nextStarredIds = new Set(currentStarredIds);
-        const liveSpamIdentities = collectSpamIdentitySets(pagesCache.current?.['spam']);
         let excludedApiCount = 0;
 
         // 1. Merge in server starred emails if API succeeded (authoritative server body, attachments, labels)
@@ -1794,15 +1793,6 @@ export const MailProvider = ({ children }) => {
                 const uidStr = String(item.uid ?? item.id ?? '');
                 const normFolder = isDraft ? 'draft' : normalizeFolderName(item.folderName || 'inbox', item);
                 const starKey = getEmailStarKey(uidStr, normFolder, item);
-
-                if (isExcludedFromStarred(item, user?.email, normFolder, liveSpamIdentities)) {
-                    excludedApiCount += 1;
-                    if (starKey) nextStarredIds.delete(starKey);
-                    const itemMid = normalizeMessageId(item.messageId);
-                    if (itemMid) nextStarredIds.delete(`mid:${itemMid}`);
-                    removeStarredEntriesForEmail(uidStr, user?.email, normFolder, item);
-                    return;
-                }
 
                 if (starKey) {
                     nextStarredIds.add(starKey);
@@ -1828,10 +1818,6 @@ export const MailProvider = ({ children }) => {
                 const isArchivedItem = email.folderName?.toLowerCase() === 'archive' || email.folderName?.toLowerCase() === 'archived' || email.isArchived === true || email.archived === true || Boolean(findStoredArchiveOrigin(user?.email, email, uidStr));
                 if (isTrash || isArchivedItem) return;
                 const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
-
-                if (isExcludedFromStarred(email, user?.email, normFolder, liveSpamIdentities)) {
-                    return;
-                }
 
                 if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
                     rawStarredList.push({
@@ -4231,9 +4217,16 @@ export const MailProvider = ({ children }) => {
         // 6. Persist star status in backend database via existing API (skip frontend-only scheduled folder)
         if (targetFolder !== 'scheduled' && emailFolder !== 'scheduled') {
             const backendFolder = targetFolder === 'draft' ? 'Drafts' : (targetEmail?.folderName || targetFolder || 'INBOX');
-            mailAPI.toggleStar(strUid, backendFolder).catch(err => {
-                console.warn('[Star] Failed to sync star status to backend:', err?.message || err);
-            });
+            mailAPI.toggleStar(strUid, backendFolder)
+                .then(() => {
+                    bumpFolderMutationVersion(['starred']);
+                    if (currentFolderRef.current?.toLowerCase() !== 'starred') {
+                        fetchEmailsSilently('starred');
+                    }
+                })
+                .catch(err => {
+                    console.warn('[Star] Failed to sync star status to backend:', err?.message || err);
+                });
         }
     }, [emails, user, isEmailStarred]);
 
