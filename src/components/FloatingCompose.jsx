@@ -489,6 +489,8 @@ const ComposeWindow = ({
   }, [writingSuggestions]);
 
   const signatureInjectedRef = useRef(false);
+  const defaultSignatureAppliedRef = useRef(false);
+  const [signaturesLoaded, setSignaturesLoaded] = useState(false);
   const lastComposeDataRef = useRef(null);
   const quillRef = useRef(null);
   const focusedFieldRef = useRef(null);
@@ -1338,6 +1340,8 @@ const ComposeWindow = ({
   useEffect(() => {
     if (!isComposeOpen) {
       signatureInjectedRef.current = false;
+      defaultSignatureAppliedRef.current = false;
+      setSignaturesLoaded(false);
       lastComposeDataRef.current = null;
       originalDraftSnapshotRef.current = null;
       isEditingExistingDraftRef.current = false;
@@ -1428,6 +1432,8 @@ const ComposeWindow = ({
         }
       } catch (e) {
         console.error("Failed to load settings for compose", e);
+      } finally {
+        if (active) setSignaturesLoaded(true);
       }
     };
     fetchSettings();
@@ -1659,6 +1665,7 @@ const ComposeWindow = ({
       if (composeChanged) {
         lastComposeDataRef.current = composeData;
         signatureInjectedRef.current = false;
+        defaultSignatureAppliedRef.current = false;
         preloadedForwardKeyRef.current = null;
         // Always reset Read Receipt per compose/reply/forward/draft session so it is opt-in only
         setRequestReadReceipt(false);
@@ -1891,6 +1898,85 @@ const ComposeWindow = ({
       setSuccess("");
     }
   }, [composeData, isComposeOpen, signatures]);
+
+  /* ---------------- AUTO-INSERT DEFAULT SIGNATURE ---------------- */
+  useEffect(() => {
+    if (!isComposeOpen || !signaturesLoaded || defaultSignatureAppliedRef.current || !signatureInjectedRef.current) {
+      return;
+    }
+    const isCasboxCompose =
+      composeMode === "casbox" ||
+      composeMode === "chat" ||
+      composeData?.mode === "casbox" ||
+      composeData?.mode === "chat";
+    if (isCasboxCompose) {
+      defaultSignatureAppliedRef.current = true;
+      return;
+    }
+    if (composeData?.draft || composeData?.restorePending) {
+      defaultSignatureAppliedRef.current = true;
+      return;
+    }
+
+    const extractSigPlainText = (html) => {
+      if (!html || typeof html !== "string") return "";
+      return html
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    };
+    const hasMeaningfulSignature = (html) => {
+      if (!html || typeof html !== "string") return false;
+      return extractSigPlainText(html).length > 0 || /<img\b/i.test(html);
+    };
+
+    const defaultSig =
+      signatures.find((s) => s?.isDefault && hasMeaningfulSignature(s?.content)) ||
+      (signatures.length === 1 && hasMeaningfulSignature(signatures[0]?.content) ? signatures[0] : null);
+
+    defaultSignatureAppliedRef.current = true;
+    if (!defaultSig?.content) return;
+
+    const sigContent = defaultSig.content;
+    const sigPlain = extractSigPlainText(sigContent);
+
+    setFormData((prev) => {
+      const currentBody = prev?.body || "";
+      const currentPlain = extractSigPlainText(currentBody);
+      if (
+        (sigPlain && currentPlain.includes(sigPlain)) ||
+        currentBody.includes(sigContent)
+      ) {
+        return prev;
+      }
+
+      const isEmptyBody =
+        !currentBody ||
+        !currentBody.trim() ||
+        currentBody === "<p><br></p>" ||
+        currentBody === "<p></p>";
+
+      let nextBody;
+      if (composeData?.forward && !isEmptyBody) {
+        nextBody = `<p><br></p><p><br></p>${sigContent}<br/>${currentBody}`;
+      } else if (isEmptyBody) {
+        nextBody = `<p><br></p><p><br></p>${sigContent}`;
+      } else {
+        nextBody = `${currentBody}<br/><br/>${sigContent}`;
+      }
+
+      const nextForm = { ...prev, body: nextBody };
+      formDataRef.current = nextForm;
+      if (isEmptyBody || composeData?.forward) {
+        initialFormDataRef.current = {
+          ...(initialFormDataRef.current || nextForm),
+          body: nextBody,
+        };
+      }
+      return nextForm;
+    });
+  }, [isComposeOpen, signaturesLoaded, signatures, composeData, composeMode]);
 
   const handleApplyTemplate = (template) => {
     const confirmApply =
