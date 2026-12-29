@@ -1926,6 +1926,15 @@ const ComposeWindow = ({
         .replace(/\s+/g, " ")
         .trim();
     };
+    const normalizeSignatureHtml = (raw) => {
+      if (!raw || typeof raw !== "string") return "";
+      const hasBlockOrBreakHtml = /<(p|div|br|li|ul|ol|h[1-6]|blockquote|table)\b/i.test(raw);
+      if (hasBlockOrBreakHtml) return raw;
+      return raw
+        .split(/\r?\n/)
+        .map((line) => `<p>${line.trim() === "" ? "<br>" : line}</p>`)
+        .join("");
+    };
     const hasMeaningfulSignature = (html) => {
       if (!html || typeof html !== "string") return false;
       return extractSigPlainText(html).length > 0 || /<img\b/i.test(html);
@@ -1938,7 +1947,7 @@ const ComposeWindow = ({
     defaultSignatureAppliedRef.current = true;
     if (!defaultSig?.content) return;
 
-    const sigContent = defaultSig.content;
+    const sigContent = normalizeSignatureHtml(defaultSig.content);
     const sigPlain = extractSigPlainText(sigContent);
 
     setFormData((prev) => {
@@ -4867,7 +4876,10 @@ const ComposeWindow = ({
                               key={s.id}
                               type="button"
                               onClick={() => {
-                                setFormData(prev => ({ ...prev, body: prev.body + `<br/><br/>${s.content}` }));
+                                const sigHtml = /<(p|div|br|li|ul|ol|h[1-6]|blockquote|table)\b/i.test(s.content || "")
+                                  ? s.content
+                                  : String(s.content || "").split(/\r?\n/).map((l) => `<p>${l.trim() === "" ? "<br>" : l}</p>`).join("");
+                                setFormData(prev => ({ ...prev, body: (prev.body || "") + `<br/><br/>${sigHtml}` }));
                                 setShowSignaturesMenu(false);
                               }}
                               className="w-full text-left px-2.5 py-1.5 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors truncate text-gray-800 dark:text-gray-200 cursor-pointer flex justify-between items-center"
@@ -5105,7 +5117,10 @@ const ComposeWindow = ({
                                 key={s.id}
                                 type="button"
                                 onClick={() => {
-                                  setFormData(prev => ({ ...prev, body: prev.body + `<br/><br/>${s.content}` }));
+                                  const sigHtml = /<(p|div|br|li|ul|ol|h[1-6]|blockquote|table)\b/i.test(s.content || "")
+                                    ? s.content
+                                    : String(s.content || "").split(/\r?\n/).map((l) => `<p>${l.trim() === "" ? "<br>" : l}</p>`).join("");
+                                  setFormData(prev => ({ ...prev, body: (prev.body || "") + `<br/><br/>${sigHtml}` }));
                                   setShowSignaturesMenu(false);
                                 }}
                                 className="w-full text-left px-2.5 py-1.5 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/5 transition-colors truncate text-gray-800 dark:text-gray-200 cursor-pointer flex justify-between items-center"

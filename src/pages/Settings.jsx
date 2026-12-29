@@ -1692,6 +1692,13 @@ const Settings = () => {
   const setDefaultSignature = async (id) => {
     try {
       setLoading(true);
+      const target = signatures.find((s) => s.id === id);
+      if (target) {
+        await signatureAPI.updateSignature(id, {
+          name: target.name,
+          content: target.content,
+        });
+      }
       await signatureAPI.setDefaultSignature(id);
       setSignatures(prev => prev.map(s => ({ ...s, isDefault: s.id === id })));
     } catch {
