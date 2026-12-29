@@ -378,13 +378,13 @@ const Landing = () => {
               <img
                 src={betaLogo}
                 alt="BETA"
-                className="h-7 sm:h-8 w-auto object-contain transition-transform duration-200 group-hover:scale-105"
+                className="h-9 sm:h-11 w-auto object-contain transition-transform duration-200 group-hover:scale-105"
               />
             </a>
           </div>
 
           {/* Desktop Nav */}
-          <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600 xl:ml-12">
             {[
               { id: "home", label: "Home" },
               { id: "features", label: "Features" },
