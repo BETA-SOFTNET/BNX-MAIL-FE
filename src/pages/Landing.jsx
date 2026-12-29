@@ -366,7 +366,7 @@ const Landing = () => {
       {/* 1. NAVIGATION BAR */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-blue-100/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div className="flex items-center shrink-0">
             <a
               href="https://beta-softnet.com/"
               target="_blank"
@@ -380,26 +380,6 @@ const Landing = () => {
                 alt="BETA"
                 className="h-7 sm:h-8 w-auto object-contain transition-transform duration-200 group-hover:scale-105"
               />
-            </a>
-
-            <span className="h-5 w-px bg-slate-200 shrink-0" aria-hidden="true" />
-
-            <a
-              href="#home"
-              onClick={(e) => {
-                e.preventDefault();
-                scrollToSection("home");
-              }}
-              className="flex items-center gap-2.5 group shrink-0"
-            >
-              <img
-                src={logo}
-                alt="BNX Mail"
-                className="h-9 w-auto object-contain transition-transform duration-200 group-hover:scale-105"
-              />
-              <span className="text-xl font-extrabold tracking-tight text-slate-900">
-                BNX<span className="text-[#135bec]">mail</span>
-              </span>
             </a>
           </div>
 
