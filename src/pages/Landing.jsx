@@ -365,7 +365,7 @@ const Landing = () => {
     <div className="min-h-screen flex flex-col bg-white text-slate-900 selection:bg-blue-100 selection:text-blue-900">
       {/* 1. NAVIGATION BAR */}
       <header className="sticky top-0 z-50 bg-white/95 backdrop-blur-md border-b border-blue-100/80">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-4">
+        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 sm:h-18 flex items-center justify-between gap-4">
           <div className="flex items-center shrink-0">
             <a
               href="https://beta-softnet.com/"
@@ -384,7 +384,7 @@ const Landing = () => {
           </div>
 
           {/* Desktop Nav */}
-          <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600 xl:ml-12">
+          <nav className="hidden xl:flex items-center gap-6 text-sm font-medium text-slate-600 xl:absolute xl:left-1/2 xl:-translate-x-1/2">
             {[
               { id: "home", label: "Home" },
               { id: "features", label: "Features" },
