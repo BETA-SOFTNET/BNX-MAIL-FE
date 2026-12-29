@@ -41,7 +41,7 @@ import {
   CalendarClock,
 } from "lucide-react";
 import logo from "../assets/bnx-remove.png";
-import betaLogo from "../assets/beta2.png";
+import betaLogo from "../assets/beta-logo.png";
 
 const FEATURES = [
   {
