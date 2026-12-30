@@ -2455,10 +2455,20 @@ export const MailProvider = ({ children }) => {
             });
         }
 
+        const taggedApiImportant = (apiImportantEmails || []).map((item) => {
+            if (!item || typeof item !== 'object') return item;
+            return {
+                ...item,
+                _fromImportantApi: true,
+                isImportant: true,
+                important: true,
+            };
+        });
+
         const storedMap = getStoredImportantEmailsMap(activeUser);
         const candidates = [
+            ...taggedApiImportant,
             ...inboxEmails,
-            ...apiImportantEmails,
             ...Array.from(storedMap.values()),
         ];
 
@@ -2469,17 +2479,37 @@ export const MailProvider = ({ children }) => {
             const uidStr = String(item.uid ?? item.id ?? '').trim();
             const mid = normalizeMessageId(item.messageId);
             const weakFp = !mid ? getWeakFingerprint(item) : '';
-            if (
-                (uidStr && pendingInboxDeleteUids.has(uidStr)) ||
-                (mid && excludedMids.has(mid)) ||
-                (weakFp && excludedFingerprints.has(weakFp))
-            ) {
+            const isTrashOrSpamOrSnoozedOrArchived = Boolean(
+                item.isTrash === true ||
+                item.isDeleted === true ||
+                item.deleted === true ||
+                item.isSpam === true ||
+                item.spam === true ||
+                item.isArchive === true ||
+                item.archived === true ||
+                item.isSnoozed === true ||
+                item.snoozed === true ||
+                ['trash', 'deleted', 'spam', 'junk', 'archive', 'archived', 'snoozed'].includes(
+                    normalizeFolderName(item.folderName || '', item)
+                )
+            );
+            if (isTrashOrSpamOrSnoozedOrArchived) {
                 removeStoredImportantEmail(uidStr, activeUser, item);
                 return;
             }
-            if (isExcludedFromImportant(item, activeUser)) {
+            if (uidStr && pendingInboxDeleteUids.has(uidStr)) {
                 removeStoredImportantEmail(uidStr, activeUser, item);
                 return;
+            }
+            if (!item._fromImportantApi) {
+                if ((mid && excludedMids.has(mid)) || (weakFp && excludedFingerprints.has(weakFp))) {
+                    removeStoredImportantEmail(uidStr, activeUser, item);
+                    return;
+                }
+                if (isExcludedFromImportant(item, activeUser)) {
+                    removeStoredImportantEmail(uidStr, activeUser, item);
+                    return;
+                }
             }
             const normFolder = normalizeFolderName(item.folderName || 'inbox', item);
             if (!isEmailClassifiedImportant(uidStr, normFolder, item, activeUser, importantIdsRef.current)) {

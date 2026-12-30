@@ -727,7 +727,7 @@ export const removeStoredImportantEmail = (uid, userOrEmail, email = null) => {
 };
 
 export const isEmailClassifiedImportant = (uid, folder = '', email = null, userOrEmail = null, importantIdsSet = null) => {
-  if (email && isExcludedFromImportant(email, userOrEmail)) {
+  if (email && !email._fromImportantApi && isExcludedFromImportant(email, userOrEmail)) {
     return false;
   }
 
@@ -739,7 +739,7 @@ export const isEmailClassifiedImportant = (uid, folder = '', email = null, userO
     return true;
   }
 
-  if (email && (email.isImportant === true || email.important === true)) {
+  if (email && (email._fromImportantApi === true || email.isImportant === true || email.important === true)) {
     return true;
   }
 
@@ -779,13 +779,15 @@ export const buildSortedImportantEmailList = (
 
   const visible = emailsList.filter((e) => {
     if (!e) return false;
-    if (isExcludedFromImportant(e, user)) return false;
-    if (typeof isEmailImportantEligible === 'function' && !isEmailImportantEligible(e, viewFolder)) {
-      return false;
+    if (!e._fromImportantApi) {
+      if (isExcludedFromImportant(e, user)) return false;
+      if (typeof isEmailImportantEligible === 'function' && !isEmailImportantEligible(e, viewFolder)) {
+        return false;
+      }
     }
     const isItemImp = typeof isEmailImportant === 'function'
       ? isEmailImportant(e.uid ?? e.id, e, e.folderName || viewFolder)
-      : false;
+      : Boolean(e._fromImportantApi || e.isImportant || e.important);
     if (!isItemImp) return false;
     if (typeof matchesDateFilter === 'function' && !matchesDateFilter(e)) {
       return false;
