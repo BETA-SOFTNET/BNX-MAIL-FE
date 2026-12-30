@@ -2,7 +2,7 @@ import React, { createContext, useState, useContext, useEffect, useCallback, use
 import { mailAPI, api, isSessionInvalidated, isMailboxAuthError, isTerminalAuthError, isImapConnectionLimitError, getImapCooldownRemainingMs, clearImapCooldown } from '../services/api';
 import { API_ENDPOINTS } from '../Data/constants';
 import { useAuth } from './AuthContext';
-import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute } from '../utils/tokenStorage';
+import { getSessionGeneration, getActiveEmail, normalizeEmailKey, isAuthRoute, getAccessToken } from '../utils/tokenStorage';
 import { useTheme } from './ThemeContext';
 import { filterDuplicateSpamEmails } from '../utils/spamFilter';
 import { isClientPaginatedFolder, normalizeCanonicalFolderKey } from '../utils/paginationSelection';
@@ -1785,7 +1785,8 @@ export const MailProvider = ({ children }) => {
                 const isDraft = item.isDraft === true || item.draft === true || item.folderName?.toLowerCase()?.includes('draft');
                 const isTrash = item.folderName?.toLowerCase() === 'trash' || item.isTrash === true || item.deleted === true;
                 const isArchivedItem = item.folderName?.toLowerCase() === 'archive' || item.folderName?.toLowerCase() === 'archived' || item.isArchived === true || item.archived === true;
-                if (isTrash || isArchivedItem) {
+                const isSnoozedItem = item.isSnoozed === true || item.snoozed === true || item.folderName?.toLowerCase() === 'snoozed' || getSnoozeMetadata(item, user?.email)?.status === 'snoozed';
+                if (isTrash || isArchivedItem || isSnoozedItem) {
                     excludedApiCount += 1;
                     return;
                 }
@@ -1816,7 +1817,8 @@ export const MailProvider = ({ children }) => {
                 const isTrash = email.folderName?.toLowerCase() === 'trash' || email.isTrash === true || email.deleted === true;
                 const uidStr = String(email.uid ?? email.id ?? '');
                 const isArchivedItem = email.folderName?.toLowerCase() === 'archive' || email.folderName?.toLowerCase() === 'archived' || email.isArchived === true || email.archived === true || Boolean(findStoredArchiveOrigin(user?.email, email, uidStr));
-                if (isTrash || isArchivedItem) return;
+                const isSnoozedItem = email.isSnoozed === true || email.snoozed === true || email.folderName?.toLowerCase() === 'snoozed' || getSnoozeMetadata(email, user?.email)?.status === 'snoozed';
+                if (isTrash || isArchivedItem || isSnoozedItem) return;
                 const normFolder = isDraft ? 'draft' : (normalizeFolderName(email.folderName, email) || 'inbox');
 
                 if (isEmailIdStarred(uidStr, user?.email, normFolder, email)) {
@@ -4636,7 +4638,7 @@ export const MailProvider = ({ children }) => {
         }
     }, [user?.email, getEffectiveUserIdentity, computeImportantUnreadCount, invalidateCache]);
 
-    const commitPendingDelete = useCallback(async () => {
+    const commitPendingDelete = useCallback(async ({ keepalive = false } = {}) => {
         const pending = pendingUndoDeleteRef.current;
         if (!pending) return;
 
@@ -4646,13 +4648,24 @@ export const MailProvider = ({ children }) => {
         setPendingUndoDelete(null);
 
         const items = pending.items || [];
+        const baseUrl = api?.defaults?.baseURL || '';
+        const token = keepalive ? getAccessToken() : null;
+
         for (const item of items) {
             try {
                 const rawF = (item.folder || item.email?.folderName || 'INBOX').toLowerCase();
                 const apiFolder = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'].includes(rawF)
                     ? (item.email?.folderName && !['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'].includes(item.email.folderName.toLowerCase()) ? item.email.folderName : 'INBOX')
                     : (item.folder || 'INBOX');
-                await mailAPI.trash(item.uid, apiFolder);
+                if (keepalive && typeof fetch === 'function') {
+                    fetch(`${baseUrl}${API_ENDPOINTS.MAIL.MOVE_TRASH}/${item.uid}?folder=${encodeURIComponent(apiFolder)}`, {
+                        method: 'POST',
+                        keepalive: true,
+                        headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    }).catch(() => {});
+                } else {
+                    await mailAPI.trash(item.uid, apiFolder);
+                }
             } catch (err) {
                 console.warn(`Failed to commit move-to-trash for email ${item.uid}:`, err);
             }
@@ -4661,11 +4674,14 @@ export const MailProvider = ({ children }) => {
             }
         }
 
-        invalidateCache('trash');
-        invalidateCache('unread');
-        invalidateCache('inbox');
-        if (pending.folder) invalidateCache(pending.folder);
-        if (currentFolderRef.current) invalidateCache(currentFolderRef.current);
+        if (!keepalive) {
+            invalidateCache('trash');
+            invalidateCache('unread');
+            invalidateCache('inbox');
+            invalidateCache('starred');
+            if (pending.folder) invalidateCache(pending.folder);
+            if (currentFolderRef.current) invalidateCache(currentFolderRef.current);
+        }
     }, [invalidateCache, user?.email]);
 
     const handleUndoDelete = useCallback(() => {
@@ -4682,6 +4698,23 @@ export const MailProvider = ({ children }) => {
 
         itemsToRestore.forEach(item => {
             unmarkSelfSentDeletedFromInbox(item.uid, user?.email);
+            if (item.wasStarred && item.email) {
+                const sUid = String(item.email.uid ?? item.email.id ?? item.uid);
+                const origFolder = normalizeFolderName(item.email.folderName || item.folder || 'inbox', item.email) || 'inbox';
+                const starKey = getEmailStarKey(sUid, origFolder, item.email);
+                const restoredStarObj = { ...item.email, starred: true, isStarred: true };
+                saveStoredStarredEmail(restoredStarObj, user?.email, origFolder);
+                if (starKey) {
+                    const nextSet = new Set(getStoredStarredIds(user?.email));
+                    nextSet.add(starKey);
+                    saveStoredStarredIds(nextSet, user?.email);
+                    starredIdsRef.current = nextSet;
+                    setStarredIds(nextSet);
+                }
+            }
+            if (item.wasImportant && item.email) {
+                saveStoredImportantEmail({ ...item.email, isImportant: true, important: true }, getEffectiveUserIdentity());
+            }
         });
 
         // Sort items by original index ascending so restoring them in order preserves exact positions
@@ -4690,6 +4723,9 @@ export const MailProvider = ({ children }) => {
 
         const itemsForCurrentView = sortedItems.filter(item => {
             const sUid = String(item.email?.uid ?? item.email?.id ?? item.uid);
+            if (curLower === 'starred') {
+                return Boolean(item.wasStarred);
+            }
             if (curLower === 'unread') {
                 return !isEmailRead(sUid, item.email);
             }
@@ -4715,12 +4751,15 @@ export const MailProvider = ({ children }) => {
             setTotalEmails(prev => prev + itemsForCurrentView.length);
         }
 
-        // Keep cached folders (e.g. inbox, unread) synchronized with restored emails
+        // Keep cached folders (e.g. inbox, unread, starred) synchronized with restored emails
         sortedItems.forEach(item => {
             const originKey = (item.email?.folderName || item.fKey || 'inbox').toLowerCase();
             const targetCacheKeys = ['unread', 'all-inbox', 'allinbox'].includes(originKey) ? ['inbox'] : [originKey];
             if (!isEmailRead(String(item.email?.uid ?? item.email?.id ?? item.uid), item.email)) {
                 targetCacheKeys.push('unread');
+            }
+            if (item.wasStarred && !targetCacheKeys.includes('starred')) {
+                targetCacheKeys.push('starred');
             }
             targetCacheKeys.forEach(cKey => {
                 if (pagesCache.current[cKey]?.[1] && Array.isArray(pagesCache.current[cKey][1])) {
@@ -4810,16 +4849,19 @@ export const MailProvider = ({ children }) => {
             if (idx !== -1) {
                 const removed = currentList[idx];
                 removedFromCurrentCount += 1;
+                const removedFolder = removed.folderName || tItem.folder || targetFolder;
                 itemsToTrash.push({
                     email: removed,
                     uid: tItem.uid,
-                    folder: removed.folderName || tItem.folder || targetFolder,
-                    fKey: (removed.folderName || tItem.folder || targetFolder).toLowerCase(),
+                    folder: removedFolder,
+                    fKey: removedFolder.toLowerCase(),
                     index: idx,
+                    wasStarred: Boolean(removed?.starred || removed?.isStarred || isEmailStarred(sUid, removedFolder, removed)),
+                    wasImportant: Boolean(removed?.isImportant || removed?.important || isEmailImportant(sUid, removed, removedFolder)),
                     wasUnread: Boolean(
                         removed &&
-                        !matchesReadOverrideSet(readUidsRef.current, sUid, removed.folderName || tItem.folder || targetFolder, removed) &&
-                        (matchesReadOverrideSet(unreadUidsRef.current, sUid, removed.folderName || tItem.folder || targetFolder, removed) || (!removed.isRead && !removed.read))
+                        !matchesReadOverrideSet(readUidsRef.current, sUid, removedFolder, removed) &&
+                        (matchesReadOverrideSet(unreadUidsRef.current, sUid, removedFolder, removed) || (!removed.isRead && !removed.read))
                     )
                 });
                 currentList.splice(idx, 1);
@@ -4849,6 +4891,8 @@ export const MailProvider = ({ children }) => {
                     folder: resolvedFolder,
                     fKey: resolvedFolder.toLowerCase(),
                     index: 0,
+                    wasStarred: Boolean(resolvedEmail?.starred || resolvedEmail?.isStarred || isEmailStarred(sUid, resolvedFolder, resolvedEmail)),
+                    wasImportant: Boolean(resolvedEmail?.isImportant || resolvedEmail?.important || isEmailImportant(sUid, resolvedEmail, resolvedFolder)),
                     wasUnread: Boolean(
                         fallbackEmail &&
                         !matchesReadOverrideSet(readUidsRef.current, sUid, resolvedFolder, fallbackEmail) &&
@@ -4865,8 +4909,16 @@ export const MailProvider = ({ children }) => {
 
         const trashUids = new Set(itemsToTrash.map(it => String(it.uid)));
         const trashMsgIds = new Set(itemsToTrash.map(it => normalizeMessageId(it.email?.messageId)).filter(Boolean));
-        itemsToTrash.forEach(it => removeStoredImportantEmail(it.uid, user?.email, it.email));
+        itemsToTrash.forEach(it => {
+            removeStoredImportantEmail(it.uid, user?.email, it.email);
+            if (it.wasStarred) {
+                const updatedStarredSet = removeStarredEntriesForEmail(it.uid, user?.email, it.folder, it.email);
+                starredIdsRef.current = updatedStarredSet;
+                setStarredIds(updatedStarredSet);
+            }
+        });
         invalidateCache('important');
+        invalidateCache('starred');
         patchAllMailState(
             m => trashUids.has(String(m.uid ?? m.id)) || (m.messageId && trashMsgIds.has(normalizeMessageId(m.messageId))),
             null
@@ -4972,7 +5024,7 @@ export const MailProvider = ({ children }) => {
     useEffect(() => {
         const handleBeforeUnload = () => {
             if (pendingUndoDeleteRef.current) {
-                commitPendingDelete();
+                commitPendingDelete({ keepalive: true });
             }
         };
         window.addEventListener('beforeunload', handleBeforeUnload);
@@ -5031,10 +5083,15 @@ export const MailProvider = ({ children }) => {
         }
         const curLower = currentFolderRef.current?.toLowerCase() || '';
         const isInSnoozedFolder = curLower === 'snoozed' || targetFolder.toLowerCase() === 'snoozed' || Boolean(passedEmailObj?.isSnoozed);
+        const virtualFolders = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'];
+        const resolvedOriginFolder = virtualFolders.includes(targetFolder.toLowerCase())
+            ? (passedEmailObj?.originalFolderName ||
+                (passedEmailObj?.folderName && !virtualFolders.includes(passedEmailObj.folderName.toLowerCase()) ? passedEmailObj.folderName : 'INBOX'))
+            : targetFolder;
         const originalFolderName = isInSnoozedFolder
             ? (passedEmailObj?.originalFolderName || 'INBOX')
-            : targetFolder;
-        const apiFolder = isInSnoozedFolder ? 'Snoozed' : targetFolder;
+            : resolvedOriginFolder;
+        const apiFolder = isInSnoozedFolder ? 'Snoozed' : resolvedOriginFolder;
 
         const strUid = String(uid);
 
@@ -5074,9 +5131,14 @@ export const MailProvider = ({ children }) => {
         const prevIsRead = typeof isEmailRead === 'function'
             ? isEmailRead(strUid, snoozedItem)
             : Boolean(snoozedItem?.isRead ?? snoozedItem?.read);
+        const prevIsStarred = Boolean(
+            snoozedItem?.starred ||
+            snoozedItem?.isStarred ||
+            (typeof isEmailStarred === 'function' && isEmailStarred(strUid, originalFolderName, snoozedItem))
+        );
         const itemWithCurrentRead = snoozedItem
-            ? { ...snoozedItem, isRead: prevIsRead, read: prevIsRead }
-            : { uid: strUid, isRead: prevIsRead, read: prevIsRead };
+            ? { ...snoozedItem, isRead: prevIsRead, read: prevIsRead, starred: prevIsStarred, isStarred: prevIsStarred }
+            : { uid: strUid, isRead: prevIsRead, read: prevIsRead, starred: prevIsStarred, isStarred: prevIsStarred };
 
         bumpFolderMutationVersion(['snoozed', 'inbox', 'all-inbox', 'allmail', 'unread', targetFolder]);
 

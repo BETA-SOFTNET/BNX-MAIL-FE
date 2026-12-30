@@ -17,6 +17,7 @@ import {
 } from "../utils/starredStorage";
 import { useAuth } from "../context/AuthContext";
 import { getDraftAttachments } from "../utils/draftAttachmentStorage";
+import { getSnoozeMetadata } from "../utils/snoozeStorage";
 
 const isDraftEmail = (email) => {
   if (!email) return false;
@@ -75,6 +76,14 @@ const Starred = ({ searchQuery }) => {
   const visibleEmails = emails.filter((e) => {
     const fLower = (e.folderName || '').toLowerCase();
     if (fLower === 'archive' || fLower === 'archived' || e.isArchived === true || e.archived === true) {
+      return false;
+    }
+    if (
+      fLower === 'snoozed' ||
+      e.isSnoozed === true ||
+      e.snoozed === true ||
+      getSnoozeMetadata(e, user?.email)?.status === 'snoozed'
+    ) {
       return false;
     }
 
@@ -239,7 +248,14 @@ const Starred = ({ searchQuery }) => {
       onReply={handleReply}
       onForward={handleForward}
       onApplyLabel={handleApplyLabel}
-      onSnooze={handleSnooze}
+      onSnooze={async (uid, wakeUpAt, folderOrEmail, emailObjOrSilent, silent) => {
+        const ok = await handleSnooze(uid, wakeUpAt, folderOrEmail, emailObjOrSilent, silent);
+        if (ok !== false && String(selectedEmailUid) === String(uid)) {
+          setSelectedEmailOverride(null);
+          setSelectedEmailUid(null);
+        }
+        return ok;
+      }}
     />
   ) : null;
 
