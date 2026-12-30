@@ -251,57 +251,8 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
     }
 
     if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(fKey)) {
-        if (includeLocalAdditions) {
-            selfSentList.forEach(sMail => {
-                if (sMail.deletedFromInbox || sMail.archivedFromInbox) return;
-                const uidStr = String(sMail.uid ?? sMail.id ?? '');
-                const msgId = sMail.messageId ? String(sMail.messageId) : null;
-
-                const existingIdx = result.findIndex(m => {
-                    const mUid = String(m.uid ?? m.id ?? '');
-                    if (uidStr && mUid && mUid === uidStr) return true;
-                    if (msgId && m.messageId && String(m.messageId) === msgId) return true;
-                    if (isSelfSentEmail(m, userEmail) && m.subject && sMail.subject && m.subject.trim() === sMail.subject.trim()) {
-                        const dateA = new Date(m.date || m.receivedDate || m.sentDate || 0).getTime();
-                        const dateB = new Date(sMail.date || sMail.receivedDate || sMail.sentDate || 0).getTime();
-                        if (dateA && dateB && Math.abs(dateA - dateB) < 300000) return true;
-                    }
-                    return false;
-                });
-
-                if (existingIdx >= 0) {
-                    // Preserve confirmed server IMAP UID (UIDs change across Archive/Restore cycles); only backfill if missing
-                    if (!result[existingIdx].uid && sMail.uid) {
-                        result[existingIdx].uid = sMail.uid;
-                        result[existingIdx].id = sMail.uid;
-                    } else if (result[existingIdx].uid && String(result[existingIdx].uid) !== String(sMail.uid)) {
-                        saveStoredSelfSentEmail({ ...sMail, uid: result[existingIdx].uid, id: result[existingIdx].uid }, userEmail);
-                    }
-                } else {
-                    const isMarkedRead = readUids ? readUids.has(uidStr) : false;
-                    const isMarkedUnread = unreadUids ? unreadUids.has(uidStr) : false;
-                    const isRead = !isMarkedUnread && (isMarkedRead || (sMail.isRead !== undefined ? Boolean(sMail.isRead) : false));
-                    const isStarred = typeof isEmailStarredFn === 'function' ? isEmailStarredFn(uidStr, 'inbox', sMail) : Boolean(sMail.starred);
-
-                    if (fKey === 'unread' && isRead) return;
-
-                    result.push({
-                        ...sMail,
-                        folderName: 'INBOX',
-                        isDraft: false,
-                        draft: false,
-                        isRead,
-                        read: isRead,
-                        starred: isStarred,
-                        isStarred: isStarred,
-                        receivedDate: sMail.receivedDate || sMail.sentDate || sMail.date,
-                        date: sMail.receivedDate || sMail.sentDate || sMail.date
-                    });
-                }
-            });
-        }
-
-        // Filter out any items marked deleted or archived from Inbox
+        // Rely on authoritative backend IMAP delivery for self-sent emails in Inbox;
+        // do not inject synthetic localStorage duplicates that collide with real server UIDs/read states.
         const hiddenInboxItems = selfSentList.filter(s => s.deletedFromInbox || s.archivedFromInbox);
         if (hiddenInboxItems.length > 0) {
             const hiddenUids = new Set(hiddenInboxItems.map(s => String(s.uid ?? s.id ?? '')).filter(Boolean));
@@ -315,12 +266,12 @@ export const syncSelfSentEmails = (folder, emailsList, userEmail, isEmailStarred
             });
         }
 
-        // Deduplicate Inbox by canonical key
+        // Deduplicate Inbox by canonical Message-ID or folder-scoped UID
         const seenInboxKeys = new Set();
         result = result.filter(m => {
-            const msgId = m.messageId ? String(m.messageId).trim() : '';
+            const msgId = normalizeMessageId(m.messageId);
             const u = String(m.uid ?? m.id ?? '');
-            const key = msgId ? `msg:${msgId}` : u;
+            const key = msgId ? `msg:${msgId}` : (u ? `${m.folderName || 'INBOX'}:${u}` : '');
             if (!key) return true;
             if (seenInboxKeys.has(key)) return false;
             seenInboxKeys.add(key);
@@ -7335,7 +7286,7 @@ export const MailProvider = ({ children }) => {
                     : null));
 
         let sentEmailObj = null;
-        let inboxEmailObj = null;
+        let isSelfSentDelivery = false;
         const explicitLabels = Array.isArray(emailData?.labels) ? emailData.labels : [];
         const isSentStarred = Boolean(
             wasStarred ||
@@ -7397,19 +7348,7 @@ export const MailProvider = ({ children }) => {
             };
 
             if (isSelfSentEmail(sentEmailObj, userEmail)) {
-                saveStoredSelfSentEmail(sentEmailObj, userEmail);
-                inboxEmailObj = {
-                    ...sentEmailObj,
-                    folderName: 'INBOX',
-                    isDraft: false,
-                    draft: false,
-                    isRead: false,
-                    read: false,
-                    starred: isSentStarred,
-                    isStarred: isSentStarred,
-                    receivedDate: rawSentDate,
-                    date: rawSentDate
-                };
+                isSelfSentDelivery = true;
             }
         }
 
@@ -7427,8 +7366,6 @@ export const MailProvider = ({ children }) => {
                 next = [sentEmailObj, ...next.filter(m => String(m.uid || m.id || '') !== String(sentEmailObj.uid))];
             } else if (cur === 'starred' && isSentStarred && sentEmailObj) {
                 next = [sentEmailObj, ...next.filter(m => String(m.uid || m.id || '') !== String(sentEmailObj.uid))];
-            } else if (['inbox', 'all-inbox', 'allinbox', 'unread'].includes(cur) && inboxEmailObj) {
-                next = [inboxEmailObj, ...next.filter(m => String(m.uid || m.id || '') !== String(inboxEmailObj.uid))];
             }
             return next;
         });
@@ -7477,10 +7414,14 @@ export const MailProvider = ({ children }) => {
         invalidateCache('drafts');
         invalidateCache('starred');
         invalidateCache('sent');
-        if (inboxEmailObj) {
+        if (isSelfSentDelivery) {
             invalidateCache('inbox');
             invalidateCache('all-inbox');
             invalidateCache('allinbox');
+            invalidateCache('unread');
+            if (fetchEmailsSilentlyRef.current) {
+                fetchEmailsSilentlyRef.current('inbox');
+            }
         }
 
         if (targetDraftUids.length > 0 || sentEmailObj) {
