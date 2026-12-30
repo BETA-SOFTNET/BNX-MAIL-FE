@@ -327,18 +327,11 @@ export const isEmailCurrentlySnoozed = (email, userEmail) => {
   const uidStr = String(email.uid ?? email.id ?? '');
   const msgId = normalizeSnoozeMsgId(email.messageId);
 
-  // 3. Check storage for active record
+  // 3. Check storage for active record strictly by UID, originalUid, or Message-ID
   const list = getStoredSnoozedList(userEmail);
   const stored = list.find(item => {
     if (uidStr && (String(item.uid) === uidStr || String(item.originalUid) === uidStr)) return true;
     if (msgId && normalizeSnoozeMsgId(item.messageId) === msgId) return true;
-    if (item.subject && email.subject && item.subject.trim() === email.subject.trim()) {
-      const itemSender = (item.from || '').toLowerCase();
-      const emailSender = (email.from || email.senderEmail || '').toLowerCase();
-      if (itemSender && emailSender && (itemSender.includes(emailSender) || emailSender.includes(itemSender))) {
-        return true;
-      }
-    }
     return false;
   });
 
@@ -420,18 +413,11 @@ export const saveSnoozedEmail = (userEmail, { email, wakeUpAt, originalFolderNam
     }
   };
 
-  // Remove any previous record matching this email by UID, originalUid, messageId, or subject+sender
+  // Remove any previous record matching this email strictly by UID, originalUid, or messageId
   const normMsgId = normalizeSnoozeMsgId(messageId);
   const filtered = existing.filter(item => {
     if (uid && (String(item.uid) === uid || String(item.originalUid) === uid)) return false;
     if (normMsgId && normalizeSnoozeMsgId(item.messageId) === normMsgId) return false;
-    if (item.subject && email.subject && item.subject.trim() === email.subject.trim()) {
-      const itemSender = (item.from || '').toLowerCase();
-      const emailSender = (email.from || email.senderEmail || '').toLowerCase();
-      if (itemSender && emailSender && (itemSender.includes(emailSender) || emailSender.includes(itemSender))) {
-        return false;
-      }
-    }
     return true;
   });
 
@@ -685,11 +671,6 @@ export const reconcileSnoozedWithServer = (apiEmails = [], userEmail, options = 
       const aMsgId = normalizeSnoozeMsgId(apiEmail.messageId);
       if (aUid && (aUid === iUid || aUid === iOrig)) return true;
       if (iMsgId && aMsgId && iMsgId === aMsgId) return true;
-      if (item.subject && apiEmail.subject && item.subject.trim() === apiEmail.subject.trim()) {
-        const iFrom = (item.from || '').toLowerCase();
-        const aFrom = (apiEmail.from || apiEmail.senderEmail || '').toLowerCase();
-        if (iFrom && aFrom && (iFrom.includes(aFrom) || aFrom.includes(iFrom))) return true;
-      }
       return false;
     });
   };
@@ -768,17 +749,10 @@ export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
     const uidStr = String(apiEmail.uid ?? apiEmail.id ?? '');
     const msgId = normalizeSnoozeMsgId(apiEmail.messageId);
 
-    // Match with storage
+    // Match with storage strictly by UID, originalUid, or Message-ID
     const stored = list.find(item => {
       if (uidStr && (String(item.uid) === uidStr || String(item.originalUid) === uidStr)) return true;
       if (msgId && normalizeSnoozeMsgId(item.messageId) === msgId) return true;
-      if (item.subject && apiEmail.subject && item.subject.trim() === apiEmail.subject.trim()) {
-        const itemSender = (item.from || '').toLowerCase();
-        const apiSender = (apiEmail.from || apiEmail.senderEmail || '').toLowerCase();
-        if (itemSender && apiSender && (itemSender.includes(apiSender) || apiSender.includes(itemSender))) {
-          return true;
-        }
-      }
       return false;
     });
 
