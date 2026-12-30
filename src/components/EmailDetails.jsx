@@ -136,6 +136,8 @@ import {
   resolveEmailFolderForAttachment,
   buildCleanAttachmentsPayload,
   hasIncompleteOrMissingServerPath,
+  validateAttachmentFiles,
+  validateSingleAttachmentFile,
 } from "../utils/forwardAttachments";
 import {
   getSnoozeOptions as getStorageSnoozeOptions,
@@ -1183,7 +1185,14 @@ const EmailDetails = ({
     maxHeight: 320,
   });
   const [showReactionPicker, setShowReactionPicker] = useState(false);
-  const [emailReactions, setEmailReactions] = useState([]);
+  const [emailReactions, setEmailReactions] = useState(() =>
+    Array.isArray(email?.reactions) ? email.reactions : []
+  );
+
+  useEffect(() => {
+    setEmailReactions(Array.isArray(email?.reactions) ? email.reactions : []);
+    setShowReactionPicker(false);
+  }, [email?.uid, email?.id, email?.reactions]);
   const senderMoreMenuRef = useRef(null);
   const senderMoreButtonRef = useRef(null);
   const senderMoreDropdownRef = useRef(null);
@@ -2000,6 +2009,13 @@ const EmailDetails = ({
 
   const uploadSingleReplyFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const preparedFile = prepareUploadFile(file);
+    if (!existingTempId) {
+      const sizeCheck = validateSingleAttachmentFile(preparedFile, attachmentsRef.current);
+      if (!sizeCheck.valid) {
+        toast.error(sizeCheck.error);
+        return null;
+      }
+    }
     const tempId = existingTempId || `att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const isImage = isImageFileName(preparedFile.name) || preparedFile.type?.startsWith("image/");
     const localPreviewUrl = isImage && preparedFile instanceof Blob ? URL.createObjectURL(preparedFile) : null;
@@ -2261,7 +2277,11 @@ const EmailDetails = ({
     }
     if (uniqueFiles.length === 0) return;
 
-    await Promise.all(uniqueFiles.map((file) => uploadSingleReplyFile(file)));
+    const { validFiles, errors } = validateAttachmentFiles(uniqueFiles, attachmentsRef.current);
+    errors.forEach(({ message }) => toast.error(message));
+    if (validFiles.length === 0) return;
+
+    await Promise.all(validFiles.map((file) => uploadSingleReplyFile(file)));
   };
 
   const handleRemoveAttachment = async (target) => {

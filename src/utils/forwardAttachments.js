@@ -394,3 +394,54 @@ export const hasIncompleteOrMissingServerPath = (att) => {
   if (!att || att.uploading || att.uploadError) return false;
   return !String(att.filePath || "").trim();
 };
+
+export const MAX_ATTACHMENT_FILE_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB per file (backend multipart limit)
+export const MAX_TOTAL_ATTACHMENTS_SIZE_BYTES = 25 * 1024 * 1024; // 25 MB total per email
+
+export const validateSingleAttachmentFile = (file, existingAttachments = [], pendingValidFiles = []) => {
+  if (!file) return { valid: false, error: "Invalid file selected." };
+  const fileName = file.name || "file";
+  const fileSize = Number(file.size || 0);
+
+  if (fileSize > MAX_ATTACHMENT_FILE_SIZE_BYTES) {
+    const sizeLabel = formatBytesShort(fileSize);
+    return {
+      valid: false,
+      error: `"${fileName}" (${sizeLabel}) exceeds the 10 MB maximum file size limit.`,
+    };
+  }
+
+  const existingTotal = (Array.isArray(existingAttachments) ? existingAttachments : []).reduce(
+    (sum, att) => sum + Number(att?.size || att?.rawFile?.size || 0),
+    0
+  );
+  const pendingTotal = (Array.isArray(pendingValidFiles) ? pendingValidFiles : []).reduce(
+    (sum, f) => sum + Number(f?.size || 0),
+    0
+  );
+
+  if (existingTotal + pendingTotal + fileSize > MAX_TOTAL_ATTACHMENTS_SIZE_BYTES) {
+    return {
+      valid: false,
+      error: `"${fileName}" cannot be attached because total attachments exceed the 25 MB email limit.`,
+    };
+  }
+
+  return { valid: true, error: null };
+};
+
+export const validateAttachmentFiles = (files, existingAttachments = []) => {
+  const validFiles = [];
+  const errors = [];
+
+  for (const file of Array.isArray(files) ? files : []) {
+    const result = validateSingleAttachmentFile(file, existingAttachments, validFiles);
+    if (result.valid) {
+      validFiles.push(file);
+    } else if (result.error) {
+      errors.push({ file, message: result.error });
+    }
+  }
+
+  return { validFiles, errors };
+};

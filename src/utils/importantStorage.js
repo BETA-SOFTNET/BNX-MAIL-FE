@@ -563,12 +563,12 @@ export const recordGenuineEmailOpen = (email, userOrEmail = null, folder = '') =
 
   // Ignore duplicate rapid dispatches / React double-invocations for the same message within 250ms
   if (prevLastOpenedAt > 0 && now - prevLastOpenedAt < 250) {
-    const isImportantNow = manualPref === false ? false : (manualPref === true || wasThresholdMet);
+    const isImportantNow = manualPref === true;
     return {
       recorded: false,
       messageOpenCount: prevMsgCount,
       senderOpenCount: prevSenderCount,
-      thresholdMet: wasThresholdMet,
+      thresholdMet: false,
       becameImportant: false,
       isImportant: isImportantNow,
     };
@@ -597,19 +597,14 @@ export const recordGenuineEmailOpen = (email, userOrEmail = null, folder = '') =
 
   saveImportantInteractions(interactions, userOrEmail);
 
-  const isThresholdMet = nextMsgCount >= threshold || nextSenderCount >= threshold;
-  const isImportantNow = manualPref === false ? false : (manualPref === true || isThresholdMet);
-  const becameImportant = manualPref !== false && !wasThresholdMet && isThresholdMet;
-
-  if (isImportantNow) {
-    saveStoredImportantEmail({ ...email, isImportant: true, important: true }, userOrEmail);
-  }
+  const isImportantNow = manualPref === true;
+  const becameImportant = false;
 
   return {
     recorded: true,
     messageOpenCount: nextMsgCount,
     senderOpenCount: nextSenderCount,
-    thresholdMet: isThresholdMet,
+    thresholdMet: false,
     becameImportant,
     isImportant: isImportantNow,
   };
@@ -744,11 +739,8 @@ export const isEmailClassifiedImportant = (uid, folder = '', email = null, userO
     return true;
   }
 
-  if (email) {
-    const { thresholdMet } = getInteractionCountsForEmail(email, userOrEmail, folder);
-    if (thresholdMet) {
-      return true;
-    }
+  if (email && (email.isImportant === true || email.important === true)) {
+    return true;
   }
 
   if (importantIdsSet && importantIdsSet instanceof Set) {

@@ -1878,12 +1878,19 @@ const Settings = () => {
       }
 
       // 2. Persist authoritative Undo Send Delay & composing fields via PATCH /api/users/settings LAST
-      // Include active notification toggles so earlier PUT /api/settings/* calls do not revert them to @Builder.Default
+      // Include active notification & appearance fields so earlier PUT /api/settings/* calls do not revert them to @Builder.Default
       const effectiveInboxNotif = settingsLoadedRef.current ? inboxNotifications : (notifPreferencesContext?.inboxNotifications ?? inboxNotifications);
       const effectiveSentNotif = settingsLoadedRef.current ? sentNotifications : (notifPreferencesContext?.sentNotifications ?? sentNotifications);
       const effectiveStarredNotif = settingsLoadedRef.current ? starredNotifications : (notifPreferencesContext?.starredNotifications ?? starredNotifications);
       const effectiveSnoozedNotif = settingsLoadedRef.current ? snoozedNotifications : (notifPreferencesContext?.snoozedNotifications ?? snoozedNotifications);
       const effectiveDesktopNotif = settingsLoadedRef.current ? desktopNotifications : (notifPreferencesContext?.desktopNotifications ?? desktopNotifications);
+
+      const preservedWallpaper = normalizeWallpaperPreference(wallpaperPreference ?? selectedWallpaper);
+      const preservedThemeMode = currentThemeName || (themeMode && themeMode !== "System Default" ? themeMode : "Classic");
+      const preservedAccentColor = customAccentColor ?? accentColor ?? null;
+      const preservedFontSize = Number(customFontSize || fontSize || 1.0);
+      const preservedDensity = density || "Default";
+      const preservedReadingPane = globalReadingPaneMode || readingPaneMode || "no_split";
 
       const userSettingsRes = await userAPI.updateSettings({
         undoSendDelay: targetUndoDelay,
@@ -1900,6 +1907,12 @@ const Settings = () => {
         starredNotifications: Boolean(effectiveStarredNotif),
         snoozedNotifications: Boolean(effectiveSnoozedNotif),
         desktopNotifications: Boolean(effectiveDesktopNotif),
+        themeMode: preservedThemeMode,
+        accentColor: preservedAccentColor,
+        fontSize: preservedFontSize,
+        density: preservedDensity,
+        readingPaneMode: preservedReadingPane,
+        wallpaper: preservedWallpaper || "default",
       });
 
       const userSaveSucceeded = Boolean(

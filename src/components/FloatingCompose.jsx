@@ -45,6 +45,8 @@ import {
   fetchOriginalAttachmentFile,
   buildCleanAttachmentsPayload,
   hasIncompleteOrMissingServerPath,
+  validateAttachmentFiles,
+  validateSingleAttachmentFile,
 } from "../utils/forwardAttachments";
 import { mailAPI, api, userAPI, signatureAPI, casboxAPI, settingsAPI, connectionAPI } from "../services/api";
 import { useTheme } from "../context/ThemeContext";
@@ -2081,6 +2083,13 @@ const ComposeWindow = ({
 
   const uploadSingleComposeFile = useCallback(async (file, existingTempId = null, extraMeta = {}) => {
     const preparedFile = prepareUploadFile(file);
+    if (!existingTempId) {
+      const sizeCheck = validateSingleAttachmentFile(preparedFile, attachmentsRef.current);
+      if (!sizeCheck.valid) {
+        toast.error(sizeCheck.error);
+        return null;
+      }
+    }
     const tempId = existingTempId || `cmp-att-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const isImg = isImageFileName(preparedFile.name) || preparedFile.type?.startsWith("image/");
     const localPreviewUrl = isImg && preparedFile instanceof Blob ? URL.createObjectURL(preparedFile) : null;
@@ -2302,7 +2311,11 @@ const ComposeWindow = ({
     }
     if (uniqueFiles.length === 0) return;
 
-    await Promise.all(uniqueFiles.map((file) => uploadSingleComposeFile(file)));
+    const { validFiles, errors } = validateAttachmentFiles(uniqueFiles, attachmentsRef.current);
+    errors.forEach(({ message }) => toast.error(message));
+    if (validFiles.length === 0) return;
+
+    await Promise.all(validFiles.map((file) => uploadSingleComposeFile(file)));
   };
 
   /* ---------------- ATTACHMENT REMOVAL HANDLER ---------------- */

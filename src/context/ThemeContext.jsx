@@ -431,7 +431,7 @@ export const ThemeProvider = ({ children }) => {
 
       const rawDto = res?.data?.data || res?.data || {};
       let resolvedWallpaper = rawDto.wallpaper;
-      if (resolvedWallpaper === undefined || resolvedWallpaper === null) {
+      if (resolvedWallpaper === undefined || resolvedWallpaper === null || String(resolvedWallpaper).trim() === "") {
         try {
           const wpRes = await settingsAPI.getWallpaper();
           if (
@@ -446,7 +446,11 @@ export const ThemeProvider = ({ children }) => {
           ) {
             return null;
           }
-          resolvedWallpaper = wpRes?.data?.wallpaper;
+          resolvedWallpaper =
+            wpRes?.data?.wallpaper ??
+            wpRes?.data?.wallpaperUrl ??
+            wpRes?.data?.data?.wallpaper ??
+            wpRes?.data?.data?.wallpaperUrl;
         } catch { }
       }
 
