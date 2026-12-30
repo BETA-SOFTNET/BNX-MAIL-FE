@@ -5250,7 +5250,10 @@ export const MailProvider = ({ children }) => {
         }
 
         try {
-            await mailAPI.snooze(uid, wakeIso, apiFolder);
+            const snoozeRes = await mailAPI.snooze(uid, wakeIso, apiFolder);
+            if (snoozeRes?.data?.success === false) {
+                throw new Error(snoozeRes?.data?.message || 'Failed to snooze email');
+            }
             fetchEmailsSilently('snoozed');
             if (!isSilent && notifPrefsRef.current?.snoozedNotifications) toast.success('Email snoozed');
             return true;
