@@ -233,7 +233,7 @@ const EmailDetails = ({
   const { sentNotifications } = useNotificationPreferences();
   const { user } = useAuth();
   const { t } = useTranslation();
-  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, totalEmails, currentPage, handlePageChange, dateFilter, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, startUndoSend } = useMail();
+  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, totalEmails, currentPage, handlePageChange, dateFilter, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, handleMarkSpam, startUndoSend } = useMail();
   const pendingPageNavRef = useRef(null);
 
   useEffect(() => {
@@ -3038,9 +3038,17 @@ const EmailDetails = ({
         subject: email.subject || "(No Subject)",
         reason: reportReason
       });
-      toast.success("Report submitted successfully. Our team will review this.");
+      const targetUid = email?.uid ?? email?.id;
+      if (targetUid !== undefined && targetUid !== null && typeof handleMarkSpam === "function" && !isSpamMode) {
+        await handleMarkSpam(targetUid, email?.folderName || currentFolder || "INBOX", true);
+      }
+      toast.success("Reported as spam and moved to Spam folder.");
       setShowReportModal(false);
       setReportReason("");
+      if (!isSpamMode) {
+        if (onBack) onBack();
+        else if (onClose) onClose();
+      }
     } catch (err) {
       console.error("Failed to submit report:", err);
       toast.error("Failed to submit report. Please try again.");
