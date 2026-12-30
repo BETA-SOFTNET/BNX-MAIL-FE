@@ -284,6 +284,33 @@ export const deduplicateSnoozedEmails = (emails = []) => {
  * 2. Not marked unsnoozed or returned.
  * 3. Has an active scheduled wake-up time strictly in the future.
  */
+const parseSnoozeTimestampMs = (rawWake) => {
+  if (rawWake === null || rawWake === undefined) return NaN;
+  if (typeof rawWake === 'number') {
+    return rawWake < 10000000000 ? rawWake * 1000 : rawWake;
+  }
+  if (typeof rawWake === 'string') {
+    const trimmed = rawWake.trim();
+    if (!trimmed) return NaN;
+    if (/^\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      return num < 10000000000 ? num * 1000 : num;
+    }
+    if (trimmed.endsWith('Z') || trimmed.includes('+') || /-\d{2}:\d{2}$/.test(trimmed)) {
+      return new Date(trimmed).getTime();
+    }
+    // Backend stores LocalDateTime created from ISO UTC strings without 'Z'
+    const asUtc = new Date(`${trimmed}Z`).getTime();
+    const asLocal = new Date(trimmed).getTime();
+    const now = Date.now();
+    if (!isNaN(asUtc) && asUtc > now) return asUtc;
+    if (!isNaN(asLocal) && asLocal > now) return asLocal;
+    if (!isNaN(asUtc)) return asUtc;
+    return asLocal;
+  }
+  return new Date(rawWake).getTime();
+};
+
 export const isEmailCurrentlySnoozed = (email, userEmail) => {
   if (!email) return false;
 
@@ -323,7 +350,7 @@ export const isEmailCurrentlySnoozed = (email, userEmail) => {
   // 4. Check email object's own scheduled return timestamp (from API) or authoritative Snoozed folder membership
   const rawWake = email.wakeUpAt || email.snoozedUntil || email.snoozeUntil;
   if (rawWake) {
-    const wakeTime = new Date(rawWake).getTime();
+    const wakeTime = parseSnoozeTimestampMs(rawWake);
     if (!isNaN(wakeTime)) {
       return wakeTime > now;
     }
@@ -793,13 +820,14 @@ export const syncSnoozedList = (apiEmails = [], userEmail, options = {}) => {
       // Email returned by authoritative IMAP Snoozed folder (e.g. fresh session / after logout-login)
       const rawWake = apiEmail.wakeUpAt || apiEmail.snoozedUntil || apiEmail.snoozeUntil;
       if (rawWake) {
-        const parsed = new Date(rawWake).getTime();
+        const parsed = parseSnoozeTimestampMs(rawWake);
         if (!isNaN(parsed) && parsed > now) {
+          const isoWake = new Date(parsed).toISOString();
           result.push({
             ...apiEmail,
-            wakeUpAt: new Date(rawWake).toISOString(),
-            snoozedUntil: new Date(rawWake).toISOString(),
-            snoozeUntil: new Date(rawWake).toISOString(),
+            wakeUpAt: isoWake,
+            snoozedUntil: isoWake,
+            snoozeUntil: isoWake,
             folderName: 'Snoozed',
             isSnoozed: true,
           });

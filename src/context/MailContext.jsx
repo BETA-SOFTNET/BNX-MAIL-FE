@@ -5084,12 +5084,25 @@ export const MailProvider = ({ children }) => {
         const curLower = currentFolderRef.current?.toLowerCase() || '';
         const isInSnoozedFolder = curLower === 'snoozed' || targetFolder.toLowerCase() === 'snoozed' || Boolean(passedEmailObj?.isSnoozed);
         const virtualFolders = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'];
+        const toBackendImapFolder = (f) => {
+            const lower = String(f || '').trim().toLowerCase();
+            if (!lower || lower === 'inbox') return 'INBOX';
+            if (lower === 'sent') return 'Sent';
+            if (lower === 'draft' || lower === 'drafts') return 'Drafts';
+            if (lower === 'spam' || lower === 'junk') return 'Spam';
+            if (lower === 'trash' || lower === 'deleted') return 'Trash';
+            if (lower === 'archive' || lower === 'archived') return 'Archive';
+            if (lower === 'snoozed') return 'Snoozed';
+            return f;
+        };
         const resolvedOriginFolder = virtualFolders.includes(targetFolder.toLowerCase())
-            ? (passedEmailObj?.originalFolderName ||
-                (passedEmailObj?.folderName && !virtualFolders.includes(passedEmailObj.folderName.toLowerCase()) ? passedEmailObj.folderName : 'INBOX'))
-            : targetFolder;
+            ? toBackendImapFolder(
+                passedEmailObj?.originalFolderName ||
+                (passedEmailObj?.folderName && !virtualFolders.includes(passedEmailObj.folderName.toLowerCase()) ? passedEmailObj.folderName : 'INBOX')
+              )
+            : toBackendImapFolder(targetFolder);
         const originalFolderName = isInSnoozedFolder
-            ? (passedEmailObj?.originalFolderName || 'INBOX')
+            ? toBackendImapFolder(passedEmailObj?.originalFolderName || 'INBOX')
             : resolvedOriginFolder;
         const apiFolder = isInSnoozedFolder ? 'Snoozed' : resolvedOriginFolder;
 
