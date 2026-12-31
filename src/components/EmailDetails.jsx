@@ -3970,8 +3970,8 @@ const EmailDetails = ({
                   </span>
                 )}
 
-                {/* Mailbox Badge (conditionally hidden for Inbox, Sent, Trash, and Spam) */}
-                {!email?.isPendingPreview && mailboxFolderLabel && !isSpamMode && !['inbox', 'sent', 'send', 'spam', 'junk'].some(f => mailboxFolderLabel.toLowerCase().includes(f)) && (
+                {/* Mailbox Badge (conditionally hidden for Inbox, Sent, Spam, and Snoozed) */}
+                {!email?.isPendingPreview && mailboxFolderLabel && !isSpamMode && !isSnoozed && String(currentFolder || '').toLowerCase() !== 'snoozed' && !['inbox', 'sent', 'send', 'spam', 'junk', 'snoozed'].some(f => mailboxFolderLabel.toLowerCase().includes(f)) && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium bg-gray-200/90 dark:bg-neutral-700 text-gray-700 dark:text-gray-300 shrink-0 select-none">
                     <span>{mailboxFolderLabel}</span>
                     <button
