@@ -6945,13 +6945,40 @@ export const MailProvider = ({ children }) => {
             return true;
         };
 
+        const virtualFolders = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'];
+        const toBackendImapFolder = (f) => {
+            const lower = String(f || '').trim().toLowerCase();
+            if (!lower || lower === 'inbox') return 'INBOX';
+            if (lower === 'sent' || lower === 'send') return 'Sent';
+            if (lower === 'draft' || lower === 'drafts') return 'Drafts';
+            if (lower === 'spam' || lower === 'junk') return 'Spam';
+            if (lower === 'trash' || lower === 'deleted') return 'Trash';
+            if (lower === 'archive' || lower === 'archived') return 'Archive';
+            if (lower === 'snoozed') return 'Snoozed';
+            return f;
+        };
+        const rawApiFolder = spamItem?.originalFolderName
+            || (spamItem?.folderName && !virtualFolders.includes(String(spamItem.folderName).toLowerCase()) ? spamItem.folderName : '')
+            || (!virtualFolders.includes(String(folder || '').toLowerCase()) ? folder : 'INBOX');
+        const apiFolder = toBackendImapFolder(rawApiFolder || 'INBOX');
+        const wasStarred = isEmailStarred(strUid, spamSourceFolder || apiFolder, spamItem) || reqFolderNorm === 'starred' || curLower === 'starred';
+
         try {
             // Execute backend API first so any failure preserves Starred & original state intact
-            await mailAPI.markSpam(uid, folder);
+            await mailAPI.markSpam(uid, apiFolder);
 
-            // 1. Remove from Important and Snoozed storage (preserve starred status)
+            // 1. Remove from Important, Snoozed, and Starred status after Spam API succeeds
             removeStoredImportantEmail(strUid, getEffectiveUserIdentity(), spamItem);
             removeSnoozedEmail(user?.email, strUid);
+            if (wasStarred) {
+                const updatedStarredSet = removeStarredEntriesForEmail(strUid, user?.email, spamSourceFolder || apiFolder, spamItem);
+                if (updatedStarredSet) {
+                    starredIdsRef.current = updatedStarredSet;
+                    setStarredIds(updatedStarredSet);
+                }
+                addSpamStarredExclusions(strUid, user?.email, spamSourceFolder || apiFolder, spamItem);
+                mailAPI.toggleStar(uid, apiFolder).catch(() => {});
+            }
 
             // 2. Immediately update active folder state & total count
             if (isAllMailActive) {
@@ -7035,6 +7062,7 @@ export const MailProvider = ({ children }) => {
             invalidateCache('inbox');
             invalidateCache('unread');
             invalidateCache('snoozed');
+            invalidateCache('starred');
             if (folder && !['all-mail', 'allmail', 'starred', 'spam'].includes(folder.toLowerCase())) {
                 invalidateCache(folder);
             }
