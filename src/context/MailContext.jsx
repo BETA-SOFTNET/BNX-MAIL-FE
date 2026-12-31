@@ -5341,9 +5341,22 @@ export const MailProvider = ({ children }) => {
                 findCachedEmail(pagesCache.current['allmail']);
 
             const pastIso = new Date(Date.now() - 60000).toISOString();
-            const preferredFolder = targetEmail?.folderName || (currentFolderRef.current?.toLowerCase() === 'snoozed' ? 'SNOOZED' : 'INBOX');
+            const toBackendImapFolder = (f) => {
+                const lower = String(f || '').trim().toLowerCase();
+                if (!lower || lower === 'inbox') return 'INBOX';
+                if (lower === 'sent') return 'Sent';
+                if (lower === 'draft' || lower === 'drafts') return 'Drafts';
+                if (lower === 'spam' || lower === 'junk') return 'Spam';
+                if (lower === 'trash' || lower === 'deleted') return 'Trash';
+                if (lower === 'archive' || lower === 'archived') return 'Archive';
+                if (lower === 'snoozed') return 'Snoozed';
+                return f;
+            };
+            const originalImapFolder = toBackendImapFolder(targetEmail?.originalFolderName || 'INBOX');
+            const rawPreferred = targetEmail?.folderName || (currentFolderRef.current?.toLowerCase() === 'snoozed' ? 'Snoozed' : 'INBOX');
+            const preferredFolder = toBackendImapFolder(rawPreferred);
 
-            // 1. Execute backend unsnooze request (try email's current folder, fallback to INBOX if needed)
+            // 1. Execute backend unsnooze request (try canonical Snoozed / current folder, fallback to original IMAP folder)
             let snoozeRes;
             try {
                 snoozeRes = await mailAPI.snooze(resolvedUid, pastIso, preferredFolder);
@@ -5351,10 +5364,11 @@ export const MailProvider = ({ children }) => {
                     throw new Error(snoozeRes?.data?.message || 'Unsnooze rejected for primary folder');
                 }
             } catch (primaryErr) {
-                if (primaryErr?.response?.status === 401 || preferredFolder.toUpperCase() === 'INBOX') {
+                if (primaryErr?.response?.status === 401 || preferredFolder === originalImapFolder) {
                     throw primaryErr;
                 }
-                snoozeRes = await mailAPI.snooze(resolvedUid, pastIso, 'INBOX');
+                const fallbackUid = targetEmail?.originalUid || resolvedUid;
+                snoozeRes = await mailAPI.snooze(fallbackUid, pastIso, originalImapFolder);
                 if (snoozeRes?.data?.success === false) {
                     throw new Error(snoozeRes?.data?.message || 'Failed to unsnooze email');
                 }

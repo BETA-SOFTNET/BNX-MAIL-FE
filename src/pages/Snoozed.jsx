@@ -220,7 +220,9 @@ const Snoozed = ({ searchQuery }) => {
         if (ok) {
           setSelectedEmailOverride(null);
           setSelectedEmailUid(null);
+          navigate('/inbox');
         }
+        return ok;
       }}
     />
   ) : null;
