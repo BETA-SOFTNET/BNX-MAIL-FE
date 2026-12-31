@@ -1313,10 +1313,27 @@ export const MailProvider = ({ children }) => {
             }
         } else {
             const normTarget = normalizeFolderName(targetFolder);
-            if (!['inbox', 'important', 'all-inbox', 'allinbox', 'unread'].includes(normTarget)) {
+            if (['trash', 'deleted', 'spam', 'junk', 'draft', 'drafts', 'scheduled', 'outbox'].includes(normTarget)) {
                 return false;
             }
         }
+
+        const virtualFolders = ['unread', 'all-inbox', 'allinbox', 'starred', 'important', 'all-mail', 'allmail'];
+        const toBackendImapFolder = (f) => {
+            const lower = String(f || '').trim().toLowerCase();
+            if (!lower || lower === 'inbox') return 'INBOX';
+            if (lower === 'sent' || lower === 'send') return 'Sent';
+            if (lower === 'draft' || lower === 'drafts') return 'Drafts';
+            if (lower === 'spam' || lower === 'junk') return 'Spam';
+            if (lower === 'trash' || lower === 'deleted') return 'Trash';
+            if (lower === 'archive' || lower === 'archived') return 'Archive';
+            if (lower === 'snoozed') return 'Snoozed';
+            return f;
+        };
+        const rawFolderForApi = resolvedEmail?.originalFolderName
+            || (resolvedEmail?.folderName && !virtualFolders.includes(String(resolvedEmail.folderName).toLowerCase()) ? resolvedEmail.folderName : '')
+            || (!virtualFolders.includes(String(targetFolder).toLowerCase()) ? targetFolder : 'INBOX');
+        const apiFolder = toBackendImapFolder(rawFolderForApi);
 
         emailObj = resolvedEmail;
         const targetCanon = getCanonicalReadFolder(targetFolder, emailObj);
@@ -1386,7 +1403,7 @@ export const MailProvider = ({ children }) => {
             if (nextStatus && normalizedEmailObj && !isExcludedFromImportant(normalizedEmailObj, activeUser) && pagesCache.current['important']?.[1]) {
                 const p1 = pagesCache.current['important'][1];
                 if (!p1.some(m => matchesTarget(m, 'important'))) {
-                    pagesCache.current['important'][1] = [{ ...normalizedEmailObj, folderName: normalizedEmailObj.folderName || 'INBOX', isImportant: true, important: true }, ...p1];
+                    pagesCache.current['important'][1] = [{ ...normalizedEmailObj, folderName: normalizedEmailObj.folderName || apiFolder || 'INBOX', isImportant: true, important: true }, ...p1];
                     addedToImportantCache = true;
                 }
             }
@@ -1411,7 +1428,7 @@ export const MailProvider = ({ children }) => {
         invalidateCache('allmail');
 
         try {
-            await mailAPI.toggleImportant(strUid, targetFolder, nextStatus);
+            await mailAPI.toggleImportant(strUid, apiFolder, nextStatus);
         } catch (err) {
             console.error("Failed to update important status:", err);
         }
@@ -2388,13 +2405,12 @@ export const MailProvider = ({ children }) => {
                 }
             });
         };
-        ['trash', 'spam', 'sent', 'draft', 'drafts', 'archive', 'snoozed', 'scheduled'].forEach((fk) => {
+        ['trash', 'spam', 'draft', 'drafts', 'scheduled'].forEach((fk) => {
             const fc = pagesCache.current?.[fk];
             if (fc && typeof fc === 'object') {
                 Object.values(fc).forEach(collectExcluded);
             }
         });
-        collectExcluded(getStoredSelfSentEmails(startedEmail));
         if (pendingUndoDeleteRef.current?.items) {
             pendingUndoDeleteRef.current.items.forEach((it) => {
                 const itFolder = normalizeFolderName(it?.fKey || it?.folder || it?.email?.folderName || '', it?.email);
@@ -2430,21 +2446,22 @@ export const MailProvider = ({ children }) => {
             const uidStr = String(item.uid ?? item.id ?? '').trim();
             const mid = normalizeMessageId(item.messageId);
             const weakFp = !mid ? getWeakFingerprint(item) : '';
-            const isTrashOrSpamOrSnoozedOrArchived = Boolean(
+            const isExcludedFolderState = Boolean(
                 item.isTrash === true ||
                 item.isDeleted === true ||
                 item.deleted === true ||
                 item.isSpam === true ||
                 item.spam === true ||
-                item.isArchive === true ||
-                item.archived === true ||
-                item.isSnoozed === true ||
-                item.snoozed === true ||
-                ['trash', 'deleted', 'spam', 'junk', 'archive', 'archived', 'snoozed'].includes(
+                item.isDraft === true ||
+                item.draft === true ||
+                item.isScheduled === true ||
+                item.scheduled === true ||
+                item.isOutbox === true ||
+                ['trash', 'deleted', 'spam', 'junk', 'draft', 'drafts', 'scheduled', 'outbox'].includes(
                     normalizeFolderName(item.folderName || '', item)
                 )
             );
-            if (isTrashOrSpamOrSnoozedOrArchived) {
+            if (isExcludedFolderState) {
                 removeStoredImportantEmail(uidStr, activeUser, item);
                 return;
             }

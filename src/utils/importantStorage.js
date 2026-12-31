@@ -299,15 +299,10 @@ export const isOutgoingEmailForImportant = (email, userOrEmail = null) => {
 export const isExcludedFromImportant = (email, userOrEmail = null) => {
   if (!email || typeof email !== 'object') return true;
 
-  if (isOutgoingEmailForImportant(email, userOrEmail)) {
-    return true;
-  }
-
-  // Only received Inbox emails are eligible for Important; exclude Trash, Spam, Archive, Snoozed, and all non-Inbox folders
   const rawFolder = String(email.folderName || '').trim();
   if (rawFolder) {
     const normFolder = normalizeFolderName(rawFolder, email);
-    if (normFolder !== 'inbox' && normFolder !== 'important' && normFolder !== 'all-inbox' && normFolder !== 'allinbox' && normFolder !== 'unread') {
+    if (['trash', 'deleted', 'spam', 'junk', 'draft', 'drafts', 'scheduled', 'outbox'].includes(normFolder)) {
       return true;
     }
   }
@@ -318,16 +313,22 @@ export const isExcludedFromImportant = (email, userOrEmail = null) => {
     email.deleted === true ||
     email.isSpam === true ||
     email.spam === true ||
-    email.isArchive === true ||
-    email.archived === true ||
-    email.isSnoozed === true ||
-    email.snoozed === true
+    email.isDraft === true ||
+    email.draft === true ||
+    email.isScheduled === true ||
+    email.scheduled === true ||
+    email.isOutbox === true
   ) {
     return true;
   }
 
+  const statusUpper = String(email.status || '').trim().toUpperCase();
+  if (['PENDING_UNDO', 'SENDING', 'SCHEDULED', 'DRAFT'].includes(statusUpper)) {
+    return true;
+  }
+
   const cat = String(email.category || '').trim().toUpperCase();
-  if (cat === 'SPAM' || cat === 'TRASH' || cat === 'JUNK') {
+  if (['SPAM', 'TRASH', 'JUNK', 'DRAFT', 'DRAFTS', 'SCHEDULED', 'OUTBOX'].includes(cat)) {
     return true;
   }
 
@@ -335,24 +336,16 @@ export const isExcludedFromImportant = (email, userOrEmail = null) => {
 };
 
 export const isEligibleForImportantOption = (email, userOrEmail = null, folder = '') => {
-  if (!email || typeof email !== 'object') return false;
+  if (!email || typeof email !== 'object' || email.isPendingPreview) return false;
 
   if (isExcludedFromImportant(email, userOrEmail)) {
     return false;
   }
 
-  const nonInboxFolders = ['sent', 'draft', 'scheduled', 'outbox', 'trash', 'spam', 'archive', 'snoozed'];
+  const excludedViewFolders = ['trash', 'deleted', 'spam', 'junk', 'draft', 'drafts', 'scheduled', 'outbox'];
   const normViewFolder = folder ? normalizeFolderName(folder, email) : '';
-  if (normViewFolder && nonInboxFolders.includes(normViewFolder)) {
+  if (normViewFolder && excludedViewFolders.includes(normViewFolder)) {
     return false;
-  }
-
-  // Require received Inbox classification (either explicit INBOX/Important/Unread metadata or absent folderName in non-excluded folder)
-  if (email.folderName) {
-    const normEmailFolder = normalizeFolderName(email.folderName, email);
-    if (!['inbox', 'important', 'all-inbox', 'allinbox', 'unread'].includes(normEmailFolder)) {
-      return false;
-    }
   }
 
   return true;
@@ -516,7 +509,7 @@ export const getInteractionCountsForEmail = (email, userOrEmail = null, folder =
 
 export const recordGenuineEmailOpen = (email, userOrEmail = null, folder = '') => {
   const threshold = getImportantOpenThreshold(userOrEmail);
-  if (!email || isExcludedFromImportant(email, userOrEmail)) {
+  if (!email || isExcludedFromImportant(email, userOrEmail) || isOutgoingEmailForImportant(email, userOrEmail)) {
     return {
       recorded: false,
       messageOpenCount: 0,
