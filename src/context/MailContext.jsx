@@ -7086,11 +7086,11 @@ export const MailProvider = ({ children }) => {
         const curLower = currentFolderRef.current?.toLowerCase() || '';
         const isAllMailActive = curLower === 'all-mail' || curLower === 'allmail';
         const activeList = Array.isArray(emailsRef.current) ? [...emailsRef.current] : [];
-        let restoredItem = activeList.find(m => String(m.uid) === strUid || String(m.id) === strUid) || null;
+        let restoredItem = activeList.find(m => String(m.uid ?? m.id) === strUid) || null;
         if (!restoredItem && pagesCache.current?.['spam']) {
             for (const pList of Object.values(pagesCache.current['spam'])) {
                 if (!Array.isArray(pList)) continue;
-                const match = pList.find(m => String(m.uid) === strUid || String(m.id) === strUid);
+                const match = pList.find(m => String(m.uid ?? m.id) === strUid);
                 if (match) {
                     restoredItem = match;
                     break;
@@ -7098,55 +7098,98 @@ export const MailProvider = ({ children }) => {
             }
         }
         const restoredMsgId = normalizeMessageId(restoredItem?.messageId);
+        const matchesRestored = (m) => {
+            if (!m) return false;
+            const mUid = String(m.uid ?? m.id ?? '');
+            if (mUid && mUid === strUid) return true;
+            if (restoredMsgId && normalizeMessageId(m.messageId) === restoredMsgId) return true;
+            return false;
+        };
 
         try {
+            // 1. Execute backend restore-spam API first so failures never drop the email from Spam UI
+            const res = await mailAPI.restoreSpam(uid);
+            if (res?.data?.success === false) {
+                throw new Error(res?.data?.message || 'Failed to restore from spam');
+            }
+
+            // 2. Prevent stale in-flight fetches from overwriting restored state
+            bumpFolderMutationVersion(['spam', 'inbox', 'all-inbox', 'allinbox', 'unread', 'all-mail', 'allmail', 'important']);
+
             removeStoredImportantEmail(strUid, getEffectiveUserIdentity(), restoredItem);
-            invalidateCache('important');
-            if (!isAllMailActive) {
-                const nextActive = activeList.filter(m => String(m.uid) !== strUid && String(m.id) !== strUid);
+            removeSpamStarredExclusions(strUid, user?.email, 'spam', restoredItem);
+
+            // 3. Immediately update active folder state & total count
+            if (isAllMailActive) {
+                patchAllMailState(
+                    matchesRestored,
+                    m => ({ ...m, folderName: 'INBOX', isSpam: false, spam: false })
+                );
+            } else {
+                const prevSnapshot = Array.isArray(emailsRef.current) ? emailsRef.current : [];
+                const nextActive = prevSnapshot.filter(m => !matchesRestored(m));
+                const removedCount = Math.max(0, prevSnapshot.length - nextActive.length);
                 emailsRef.current = nextActive;
                 setEmails(nextActive);
+                if (removedCount > 0 && curLower === 'spam') {
+                    setTotalEmails(prev => Math.max(0, prev - removedCount));
+                }
+                patchAllMailState(
+                    matchesRestored,
+                    m => ({ ...m, folderName: 'INBOX', isSpam: false, spam: false })
+                );
             }
-            patchAllMailState(
-                m => String(m.uid ?? m.id) === strUid || (restoredMsgId && normalizeMessageId(m.messageId) === restoredMsgId),
-                m => ({ ...m, folderName: 'INBOX', isSpam: false, spam: false })
-            );
 
-            if (restoredItem && !restoredItem.isRead) {
+            // 4. Clean cached Spam pages immediately
+            if (pagesCache.current?.['spam']) {
+                let removedInCache = 0;
+                Object.keys(pagesCache.current['spam']).forEach(pKey => {
+                    if (!Array.isArray(pagesCache.current['spam'][pKey])) return;
+                    const beforeLen = pagesCache.current['spam'][pKey].length;
+                    pagesCache.current['spam'][pKey] = pagesCache.current['spam'][pKey].filter(m => !matchesRestored(m));
+                    removedInCache += Math.max(0, beforeLen - pagesCache.current['spam'][pKey].length);
+                });
+                if (removedInCache > 0 && typeof pagesCache.current['spam_total'] === 'number') {
+                    pagesCache.current['spam_total'] = Math.max(0, pagesCache.current['spam_total'] - removedInCache);
+                }
+            }
+
+            // 5. Update unread counts if restored email was unread
+            const wasUnread = restoredItem ? !isEmailRead(strUid, restoredItem) : false;
+            if (wasUnread) {
                 setUnreadCounts(c => ({
                     ...c,
                     spam: Math.max(0, (c.spam || 0) - 1),
                     inbox: (c.inbox || 0) + 1,
-                    unread: (c.unread || 0) + 1
+                    unread: (c.unread || 0) + 1,
+                    allinbox: (c.allinbox || 0) + 1
                 }));
             }
+
+            // 6. Invalidate affected caches and synchronize Inbox & Spam with backend
+            invalidateCache('important');
             invalidateCache('spam');
             invalidateCache('inbox');
             invalidateCache('unread');
-            await mailAPI.restoreSpam(uid);
-            removeSpamStarredExclusions(strUid, user?.email, 'spam', restoredItem);
+            invalidateCache('all-inbox');
+            invalidateCache('allinbox');
+            if (fetchEmailsSilentlyRef.current) {
+                fetchEmailsSilentlyRef.current('inbox');
+                if (curLower === 'spam') {
+                    fetchEmailsSilentlyRef.current('spam');
+                }
+            }
             if (isAllMailActive || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
                 fetchEmailsSilently('all-mail');
             }
             if (!silent) toast.success('Restored from spam');
+            return true;
         } catch (error) {
             console.error('Failed to restore from spam:', error);
-            if (restoredItem) {
-                patchAllMailState(
-                    m => String(m.uid ?? m.id) === strUid || (restoredMsgId && normalizeMessageId(m.messageId) === restoredMsgId),
-                    () => restoredItem
-                );
+            if (!silent) {
+                toast.error(error?.response?.data?.message || error?.message || 'Failed to restore from spam');
             }
-            if (restoredItem && !restoredItem.isRead) {
-                setUnreadCounts(c => ({
-                    ...c,
-                    spam: (c.spam || 0) + 1,
-                    inbox: Math.max(0, (c.inbox || 0) - 1),
-                    unread: Math.max(0, (c.unread || 0) - 1)
-                }));
-            }
-            fetchEmails(currentFolderRef.current, true, currentPageRef.current);
-            if (!silent) toast.error('Failed to restore from spam');
+            throw error;
         }
     };
 
