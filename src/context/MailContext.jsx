@@ -7173,14 +7173,20 @@ export const MailProvider = ({ children }) => {
             invalidateCache('unread');
             invalidateCache('all-inbox');
             invalidateCache('allinbox');
+            invalidateCache('all-mail');
+            invalidateCache('allmail');
+            const syncTasks = [];
             if (fetchEmailsSilentlyRef.current) {
-                fetchEmailsSilentlyRef.current('inbox');
+                syncTasks.push(fetchEmailsSilentlyRef.current('inbox'));
                 if (curLower === 'spam') {
-                    fetchEmailsSilentlyRef.current('spam');
+                    syncTasks.push(fetchEmailsSilentlyRef.current('spam'));
                 }
             }
             if (isAllMailActive || pagesCache.current['all-mail'] || pagesCache.current['allmail']) {
-                fetchEmailsSilently('all-mail');
+                syncTasks.push(fetchEmailsSilently('all-mail'));
+            }
+            if (syncTasks.length > 0) {
+                await Promise.allSettled(syncTasks);
             }
             if (!silent) toast.success('Restored from spam');
             return true;

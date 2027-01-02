@@ -235,7 +235,7 @@ const EmailDetails = ({
   const { sentNotifications } = useNotificationPreferences();
   const { user } = useAuth();
   const { t } = useTranslation();
-  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, totalEmails, currentPage, handlePageChange, dateFilter, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, handleMarkSpam, startUndoSend } = useMail();
+  const { openCompose, labels, fetchLabels, handleRemoveLabel, handleCreateLabel, fetchEmails, currentFolder, totalEmails, currentPage, handlePageChange, dateFilter, handleMarkRead, handleMarkUnread, handleEmailSent, handleApplyLabel, handleSnooze: contextHandleSnooze, handleUnsnooze: contextHandleUnsnooze, isEmailStarred, handleToggleStar, isEmailImportant, isEmailImportantEligible, handleToggleImportant, handleMarkSpam, handleRestoreSpam, startUndoSend } = useMail();
   const pendingPageNavRef = useRef(null);
 
   useEffect(() => {
@@ -3548,6 +3548,7 @@ const EmailDetails = ({
               >
                 Restore
               </button>
+
               <button
                 onClick={() => {
                   onDelete?.(email.uid);
@@ -3602,6 +3603,27 @@ const EmailDetails = ({
                     <MdMarkEmailUnread size={20} />
                   </button>
                 </>
+              )}
+
+              {isSpamMode && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetUid = email?.uid ?? email?.id;
+                    if (targetUid === undefined || targetUid === null || !handleRestoreSpam) return;
+                    try {
+                      await handleRestoreSpam(targetUid);
+                      handleClose();
+                    } catch {
+                      // Error toast handled by handleRestoreSpam; keep email open
+                    }
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-full bg-green-600 text-white hover:bg-green-700 transition-all cursor-pointer shadow-xs flex items-center gap-1.5"
+                  title={t("bulk_actions.restore", "Restore / Move to Inbox")}
+                >
+                  <MdUnarchive size={16} />
+                  <span>{t("common.restore_to_inbox", "Not spam")}</span>
+                </button>
               )}
 
               <button
