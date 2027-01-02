@@ -319,7 +319,7 @@ const Starred = ({ searchQuery }) => {
           selectedIds={selectedIds}
           onToggleSelect={handleToggleSelect}
           totalEmailsOverride={
-            (dateFilter && dateFilter !== 'ALL') || visibleEmails.length < emails.length
+            dateFilter && dateFilter !== 'ALL'
               ? sortedEmails.length
               : (typeof totalEmails === 'number' ? Math.max(sortedEmails.length, totalEmails) : undefined)
           }

@@ -1721,6 +1721,7 @@ export const MailProvider = ({ children }) => {
     const getStarredWithDrafts = useCallback(async (targetPage = 1, pageLimit = limit, force = false, reqConfig = {}) => {
         let apiEmails = [];
         let apiTotalCount = 0;
+        let apiHasMore = false;
         let apiSuccess = false;
 
         try {
@@ -1729,6 +1730,7 @@ export const MailProvider = ({ children }) => {
                 const dataObj = apiRes.data.data;
                 apiEmails = Array.isArray(dataObj) ? dataObj : (dataObj.emails || []);
                 apiTotalCount = typeof dataObj.totalCount === 'number' ? dataObj.totalCount : apiEmails.length;
+                apiHasMore = Boolean(dataObj.hasMore || apiTotalCount > targetPage * pageLimit);
                 apiSuccess = true;
             }
         } catch (err) {
@@ -1812,14 +1814,18 @@ export const MailProvider = ({ children }) => {
         sortEmailsByDateDesc(deduplicatedEmails);
         const unreadCount = deduplicatedEmails.filter(e => !e.isRead && !e.read).length;
 
+        const effectiveApiTotal = Math.max(0, apiTotalCount - excludedApiCount);
+        const resolvedTotalCount = (apiSuccess && (apiHasMore || apiEmails.length >= pageLimit || targetPage > 1))
+            ? Math.max(deduplicatedEmails.length, effectiveApiTotal)
+            : deduplicatedEmails.length;
+
         return {
             data: {
                 success: true,
                 data: {
                     emails: deduplicatedEmails,
-                    totalCount: (targetPage === 1 && deduplicatedEmails.length < limit)
-                        ? deduplicatedEmails.length
-                        : Math.max(deduplicatedEmails.length, Math.max(0, apiTotalCount - excludedApiCount)),
+                    totalCount: resolvedTotalCount,
+                    hasMore: apiHasMore,
                     unreadCount: unreadCount
                 }
             }
